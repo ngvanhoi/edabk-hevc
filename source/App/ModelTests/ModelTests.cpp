@@ -510,6 +510,13 @@ void testEncAppCfgScopeValidation()
     "--QuadtreeTUMaxDepthInter=0",
     "--TransformSkipLog2MaxSize=3",
     "--UnknownOptionFoo=1",
+    "--QP=4294967328",
+    "--SAOEncodingRate=nan",
+    "--SAOEncodingRate=inf",
+    "--SAOEncodingRate=-0.5",
+    "--FrameRate=0",
+    "--LoopFilterBetaOffset_div2=7",
+    "--LoopFilterTcOffset_div2=-7",
   };
   for (const std::string& opt : invalidOpts)
   {
@@ -518,6 +525,15 @@ void testEncAppCfgScopeValidation()
     const bool    ok = parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1", opt },
                                  opts, errMsg);
     TEST_CHECK(!ok);
+    TEST_CHECK(!errMsg.empty());
+  }
+
+  // Short flag parse failure populates non-empty diagnostic
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    TEST_CHECK(!parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1", "-q", "abc" },
+                          opts, errMsg));
     TEST_CHECK(!errMsg.empty());
   }
 }

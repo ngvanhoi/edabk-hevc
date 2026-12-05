@@ -367,14 +367,30 @@ void VLCWriter::codeSliceHeader(const Slice& slice)
       const Int pocLsb     = (slice.poc - slice.lastIDR + (1 << sps.bitsForPOC)) & pocLsbMask;
       writeCode(static_cast<UInt>(pocLsb), sps.bitsForPOC);
 
-      // Intra slice uses local empty RPS (rpsIdx < 0)
-      writeFlag(0u); // short_term_ref_pic_set_sps_flag = 0
-      if (sps.numShortTermRefPicSets > 0u)
+      if (!slice.isIRAP() && sps.numShortTermRefPicSets > 0u)
       {
-        writeFlag(0u); // inter_ref_pic_set_prediction_flag = 0
+        writeFlag(1u); // short_term_ref_pic_set_sps_flag = 1
+        if (sps.numShortTermRefPicSets > 1u)
+        {
+          UInt numBits = 0u;
+          while ((1u << numBits) < sps.numShortTermRefPicSets)
+          {
+            ++numBits;
+          }
+          writeCode(0u, numBits);
+        }
       }
-      writeUvlc(0u); // num_negative_pics = 0
-      writeUvlc(0u); // num_positive_pics = 0
+      else
+      {
+        // IRAP or empty RPS list uses local empty RPS (rpsIdx < 0)
+        writeFlag(0u); // short_term_ref_pic_set_sps_flag = 0
+        if (sps.numShortTermRefPicSets > 0u)
+        {
+          writeFlag(0u); // inter_ref_pic_set_prediction_flag = 0
+        }
+        writeUvlc(0u); // num_negative_pics = 0
+        writeUvlc(0u); // num_positive_pics = 0
+      }
 
       if (sps.spsTemporalMVPEnabled)
       {

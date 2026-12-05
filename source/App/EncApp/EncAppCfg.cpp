@@ -8,6 +8,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -62,9 +65,10 @@ bool parseIntValue(const std::string& val, Int& out)
   {
     return false;
   }
+  errno        = 0;
   char* endPtr = nullptr;
   long  parsed = std::strtol(t.c_str(), &endPtr, 10);
-  if (endPtr == t.c_str() || *endPtr != '\0')
+  if (errno == ERANGE || endPtr == t.c_str() || *endPtr != '\0' || parsed < INT_MIN || parsed > INT_MAX)
   {
     return false;
   }
@@ -79,9 +83,10 @@ bool parseDoubleValue(const std::string& val, Double& out)
   {
     return false;
   }
+  errno         = 0;
   char*  endPtr = nullptr;
   double parsed = std::strtod(t.c_str(), &endPtr);
-  if (endPtr == t.c_str() || *endPtr != '\0')
+  if (errno == ERANGE || endPtr == t.c_str() || *endPtr != '\0' || !std::isfinite(parsed))
   {
     return false;
   }
@@ -383,7 +388,8 @@ bool parseConfigFile(const std::string& path, EncAppOptions& opts, std::string& 
     }
     if (sepPos == std::string::npos)
     {
-      continue;
+      errMsg = "Malformed config line (expected ':' or '=') at " + path + ":" + std::to_string(lineNum);
+      return false;
     }
 
     const std::string key = trim(cleaned.substr(0, sepPos));
@@ -424,6 +430,11 @@ bool validateAndFinalize(EncAppOptions& opts, std::string& errMsg)
     errMsg = "FramesToBeEncoded must be > 0";
     return false;
   }
+  if (opts.enc.frameRate <= 0)
+  {
+    errMsg = "FrameRate must be > 0";
+    return false;
+  }
   if (opts.frameSkip < 0)
   {
     errMsg = "FrameSkip must be >= 0";
@@ -432,6 +443,18 @@ bool validateAndFinalize(EncAppOptions& opts, std::string& errMsg)
   if (opts.enc.qp < 0 || opts.enc.qp > 51)
   {
     errMsg = "QP must be in [0, 51]";
+    return false;
+  }
+  if (opts.enc.loopFilterBetaOffsetDiv2 < -6 || opts.enc.loopFilterBetaOffsetDiv2 > 6
+      || opts.enc.loopFilterTcOffsetDiv2 < -6 || opts.enc.loopFilterTcOffsetDiv2 > 6)
+  {
+    errMsg = "LoopFilterBetaOffset_div2 and LoopFilterTcOffset_div2 must be in [-6, 6]";
+    return false;
+  }
+  if (opts.enc.saoEncodingRate < 0.0 || opts.enc.saoEncodingRate > 1.0
+      || opts.enc.saoEncodingRateChroma < 0.0 || opts.enc.saoEncodingRateChroma > 1.0)
+  {
+    errMsg = "SAOEncodingRate and SAOEncodingRateChroma must be in [0, 1]";
     return false;
   }
   if (opts.enc.decodingRefreshType < 0 || opts.enc.decodingRefreshType > 2)
@@ -546,6 +569,16 @@ bool parseEncAppArgs(int argc, const char* const* argv, EncAppOptions& opts, std
     }
     return argv[++i];
   };
+  auto applyShortOpt = [&](const char* key, const std::string& flag, int& i) -> bool {
+    const char* v = needValue(i, flag);
+    if (!v) return false;
+    if (!applyKeyValue(key, v, opts, errMsg))
+    {
+      if (errMsg.empty()) errMsg = "Invalid value for option " + flag + " ('" + std::string(v) + "')";
+      return false;
+    }
+    return true;
+  };
 
   for (int i = 1; i < argc; ++i)
   {
@@ -583,48 +616,39 @@ bool parseEncAppArgs(int argc, const char* const* argv, EncAppOptions& opts, std
     }
     else if (arg == "-wdt")
     {
-      const char* v = needValue(i, arg);
-      if (!v || !applyKeyValue("SourceWidth", v, opts, errMsg)) return false;
+      if (!applyShortOpt("SourceWidth", arg, i)) return false;
     }
     else if (arg == "-hgt")
     {
-      const char* v = needValue(i, arg);
-      if (!v || !applyKeyValue("SourceHeight", v, opts, errMsg)) return false;
+      if (!applyShortOpt("SourceHeight", arg, i)) return false;
     }
     else if (arg == "-fr")
     {
-      const char* v = needValue(i, arg);
-      if (!v || !applyKeyValue("FrameRate", v, opts, errMsg)) return false;
+      if (!applyShortOpt("FrameRate", arg, i)) return false;
     }
     else if (arg == "-fs")
     {
-      const char* v = needValue(i, arg);
-      if (!v || !applyKeyValue("FrameSkip", v, opts, errMsg)) return false;
+      if (!applyShortOpt("FrameSkip", arg, i)) return false;
     }
     else if (arg == "-f")
     {
-      const char* v = needValue(i, arg);
-      if (!v || !applyKeyValue("FramesToBeEncoded", v, opts, errMsg)) return false;
+      if (!applyShortOpt("FramesToBeEncoded", arg, i)) return false;
     }
     else if (arg == "-q")
     {
-      const char* v = needValue(i, arg);
-      if (!v || !applyKeyValue("QP", v, opts, errMsg)) return false;
+      if (!applyShortOpt("QP", arg, i)) return false;
     }
     else if (arg == "-ip")
     {
-      const char* v = needValue(i, arg);
-      if (!v || !applyKeyValue("IntraPeriod", v, opts, errMsg)) return false;
+      if (!applyShortOpt("IntraPeriod", arg, i)) return false;
     }
     else if (arg == "-dr")
     {
-      const char* v = needValue(i, arg);
-      if (!v || !applyKeyValue("DecodingRefreshType", v, opts, errMsg)) return false;
+      if (!applyShortOpt("DecodingRefreshType", arg, i)) return false;
     }
     else if (arg == "-g")
     {
-      const char* v = needValue(i, arg);
-      if (!v || !applyKeyValue("GOPSize", v, opts, errMsg)) return false;
+      if (!applyShortOpt("GOPSize", arg, i)) return false;
     }
     else if (arg.size() > 2 && arg[0] == '-' && arg[1] == '-')
     {

@@ -49,6 +49,26 @@ bool areSameFilePath(const std::string& pathA, const std::string& pathB)
   }
   return false;
 }
+
+bool canOpenOutputPath(const std::string& path)
+{
+  if (path.empty())
+  {
+    return false;
+  }
+  std::error_code             ec;
+  const std::filesystem::path fsPath(path);
+  if (std::filesystem::is_directory(fsPath, ec))
+  {
+    return false;
+  }
+  const std::filesystem::path parent = fsPath.parent_path();
+  if (!parent.empty() && !std::filesystem::is_directory(parent, ec))
+  {
+    return false;
+  }
+  return true;
+}
 } // namespace
 
 int main(int argc, char* argv[])
@@ -87,6 +107,17 @@ int main(int argc, char* argv[])
   if (!reader.open(opts.inputFile, opts.inputWidth, opts.inputHeight, opts.frameSkip))
   {
     std::cerr << "Error: failed to open input YUV '" << opts.inputFile << "'\n";
+    return 1;
+  }
+
+  if (!canOpenOutputPath(opts.bitstreamFile))
+  {
+    std::cerr << "Error: cannot open output bitstream '" << opts.bitstreamFile << "'\n";
+    return 1;
+  }
+  if (writeRecon && !canOpenOutputPath(opts.reconFile))
+  {
+    std::cerr << "Error: cannot open recon YUV '" << opts.reconFile << "'\n";
     return 1;
   }
 

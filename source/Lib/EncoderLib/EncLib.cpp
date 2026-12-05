@@ -365,7 +365,7 @@ void EncLib::encodePicture(Int                                           poc,
   slice.tLayer                         = 0u;
   slice.enableTMVPFlag                 = (cfg.tmvpModeId == 1);
   slice.lfCrossSliceBoundaryFlag       = m_impl->pps.loopFilterAcrossSlicesEnabled;
-  slice.deblockingFilterOverrideFlag   = false;
+  slice.deblockingFilterOverrideFlag   = m_impl->pps.deblockingFilterControlPresent ? m_impl->pps.deblockingFilterOverrideEnabled : false;
   slice.deblockingFilterDisable        = m_impl->pps.picDisableDeblockingFilter;
   slice.deblockingFilterBetaOffsetDiv2 = m_impl->pps.betaOffsetDiv2;
   slice.deblockingFilterTcOffsetDiv2   = m_impl->pps.tcOffsetDiv2;
