@@ -1,0 +1,16 @@
+dec.yuv
+rec.yuv
+str.bin
+/build/
+/bin/
+/lib/
+core
+*.pyc
+.vs/
+.vscode/
+
+# Test artifacts — bitstreams, YUV frames, logs
+*.bit
+*.yuv
+*.log
+*.bak

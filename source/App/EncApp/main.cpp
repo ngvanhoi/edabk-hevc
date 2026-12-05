@@ -1,0 +1,103 @@
+/* The copyright in this software is being made available under the BSD
+ * License, included below. This software may be subject to other third party
+ * and contributor rights, including patent rights, and no such rights are
+ * granted under this license.
+ */
+
+#include "EncAppCfg.h"
+#include "EncoderLib/EncLib.h"
+#include "EncoderLib/NALWriter.h"
+#include "YuvIO.h"
+
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <vector>
+
+namespace
+{
+void printUsage(const char* prog)
+{
+  std::cout << "Usage: " << prog << " -c <encoder_intra_main.cfg> -i <in.yuv> -wdt <W> -hgt <H> "
+            << "-fr <fps> -f <frames> -q <QP> -b <str.bin> [-o <rec.yuv>]\n";
+}
+} // namespace
+
+int main(int argc, char* argv[])
+{
+  EncAppOptions opts;
+  std::string   errMsg;
+  if (!parseEncAppArgs(argc, argv, opts, errMsg))
+  {
+    std::cerr << "Error: " << errMsg << "\n";
+    return 1;
+  }
+  if (opts.helpRequested)
+  {
+    printUsage(argv[0]);
+    return 0;
+  }
+
+  YuvFrameReader reader;
+  if (!reader.open(opts.inputFile, opts.inputWidth, opts.inputHeight, opts.frameSkip))
+  {
+    std::cerr << "Error: failed to open input YUV '" << opts.inputFile << "'\n";
+    return 1;
+  }
+
+  std::ofstream bsOut(opts.bitstreamFile, std::ios::binary | std::ios::trunc);
+  if (!bsOut)
+  {
+    std::cerr << "Error: failed to open output bitstream '" << opts.bitstreamFile << "'\n";
+    return 1;
+  }
+
+  YuvFrameWriter reconWriter;
+  const bool     writeRecon = !opts.reconFile.empty();
+  if (writeRecon && !reconWriter.open(opts.reconFile, opts.inputWidth, opts.inputHeight))
+  {
+    std::cerr << "Error: failed to open recon YUV '" << opts.reconFile << "'\n";
+    return 1;
+  }
+
+  EncLib encoder;
+  encoder.init(opts.enc);
+
+  std::vector<NalUnitPacket> accessUnit;
+  Picture                    recPic;
+  UInt64                     totalBits = 0u;
+
+  for (Int poc = 0; poc < opts.enc.framesToBeEncoded; ++poc)
+  {
+    if (!reader.readNextFrame())
+    {
+      std::cerr << "Error: unexpected EOF reading frame POC " << poc << "\n";
+      encoder.destroy();
+      return 1;
+    }
+
+    EncFrameStats stats;
+    encoder.encodePicture(poc, reader.planeViews(), accessUnit, recPic, &stats);
+    writeAnnexB(bsOut, accessUnit);
+    if (writeRecon && !reconWriter.writeFrame(recPic))
+    {
+      std::cerr << "Error: failed writing recon frame POC " << poc << "\n";
+      encoder.destroy();
+      return 1;
+    }
+
+    totalBits += stats.bits;
+    std::printf("POC %4d TId: 0 ( I-SLICE, QP %d ) %10llu bits [NAL %d]\n",
+                stats.poc,
+                stats.qp,
+                static_cast<unsigned long long>(stats.bits),
+                static_cast<int>(stats.nalUnitType));
+  }
+
+  bsOut.flush();
+  encoder.destroy();
+  std::printf("Total Frames: %d, Total Bits: %llu\n",
+              opts.enc.framesToBeEncoded,
+              static_cast<unsigned long long>(totalBits));
+  return 0;
+}

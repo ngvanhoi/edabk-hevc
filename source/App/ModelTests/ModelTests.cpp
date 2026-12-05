@@ -1,0 +1,522 @@
+/* The copyright in this software is being made available under the BSD
+ * License, included below. This software may be subject to other third party
+ * and contributor rights, including patent rights, and no such rights are
+ * granted under this license.
+ */
+
+#include "CommonLib/BitStream.h"
+#include "CommonLib/ChromaFormat.h"
+#include "CommonLib/Contexts.h"
+#include "CommonLib/ParameterSets.h"
+#include "CommonLib/Picture.h"
+#include "CommonLib/PictureCodingStructure.h"
+#include "CommonLib/Rom.h"
+#include "CommonLib/Slice.h"
+#include "CommonLib/UnitTools.h"
+#include "EncoderLib/BinEncoder.h"
+#include "EncoderLib/CABACWriter.h"
+#include "EncoderLib/EncLib.h"
+#include "EncoderLib/NALWriter.h"
+#include "EncoderLib/VLCWriter.h"
+
+#include "../EncApp/EncAppCfg.h"
+
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#define TEST_CHECK(cond)                                                                                \
+  do                                                                                                    \
+  {                                                                                                     \
+    if (!(cond))                                                                                        \
+    {                                                                                                   \
+      std::cerr << "TEST_CHECK failed (" << __FILE__ << ":" << __LINE__ << "): " << #cond << std::endl; \
+      std::exit(1);                                                                                     \
+    }                                                                                                   \
+  } while (false)
+
+namespace
+{
+
+void testCase1NxN8x8Chroma420()
+{
+  PictureCodingStructure pcs;
+  pcs.initPicture(64, 64, 64, 3, 5, 2);
+
+  CodingUnit cu;
+  cu.cuId                = pcs.computeCuId(0, Position(0, 0));
+  cu.ctuRsAddr           = 0;
+  cu.sliceStartCtuTsAddr = 0;
+  cu.tileIdx             = 0;
+  cu.lumaArea            = Area(0, 0, 8, 8);
+  cu.cuDepth             = 3;
+  cu.partSize            = SIZE_NxN;
+  cu.qp                  = 32;
+  cu.chromaIntraMode     = static_cast<uint8_t>(DM_CHROMA_IDX);
+  cu.numPUs              = 4;
+  cu.pus[0]              = { Area(0, 0, 4, 4), 26 };
+  cu.pus[1]              = { Area(4, 0, 4, 4), 10 };
+  cu.pus[2]              = { Area(0, 4, 4, 4), 0 };
+  cu.pus[3]              = { Area(4, 4, 4, 4), 1 };
+
+  cu.rqt.nodes.resize(5);
+  auto& root         = cu.rqt.nodes[0];
+  root.lumaArea      = Area(0, 0, 8, 8);
+  root.parentIdx     = -1;
+  root.trDepth       = 0;
+  root.isSplit       = true;
+  root.splitSignaled = false;
+  root.childIdx      = { 1, 2, 3, 4 };
+  root.tb[COMPONENT_Cb] = { true, true, false, pcs.computeCoeffOffset(0, Position(0, 0), COMPONENT_Cb), Size(4, 4) };
+  root.tb[COMPONENT_Cr] = { true, false, false, pcs.computeCoeffOffset(0, Position(0, 0), COMPONENT_Cr), Size(4, 4) };
+
+  const std::array<bool, 4> cbfY = { true, false, false, false };
+  for (int q = 0; q < 4; ++q)
+  {
+    auto& leaf         = cu.rqt.nodes[static_cast<size_t>(q + 1)];
+    const int32_t lx   = (q & 1) * 4;
+    const int32_t ly   = ((q >> 1) & 1) * 4;
+    leaf.lumaArea      = Area(lx, ly, 4, 4);
+    leaf.parentIdx     = 0;
+    leaf.trDepth       = 1;
+    leaf.isSplit       = false;
+    leaf.splitSignaled = false;
+    leaf.tb[COMPONENT_Y] = { true, cbfY[static_cast<size_t>(q)], false, pcs.computeCoeffOffset(0, Position(lx, ly), COMPONENT_Y), Size(4, 4) };
+  }
+
+  pcs.publishCuLeaf(cu);
+
+  TEST_CHECK(cu.rqt.findActiveTB(0, COMPONENT_Y) == nullptr);
+  TEST_CHECK(cu.rqt.findActiveTB(0, COMPONENT_Cb) == &cu.rqt.nodes[0].tb[COMPONENT_Cb]);
+  TEST_CHECK(cu.rqt.findActiveTB(4, COMPONENT_Y) == &cu.rqt.nodes[4].tb[COMPONENT_Y]);
+  TEST_CHECK(cu.rqt.findActiveTB(4, COMPONENT_Cb) == &cu.rqt.nodes[0].tb[COMPONENT_Cb]);
+
+  TEST_CHECK(cu.rqt.effectiveCbf(0, COMPONENT_Y) == true);
+  TEST_CHECK(cu.rqt.effectiveCbf(4, COMPONENT_Y) == false);
+  TEST_CHECK(cu.rqt.effectiveCbf(0, COMPONENT_Cb) == true);
+  TEST_CHECK(cu.rqt.effectiveCbf(4, COMPONENT_Cb) == true);
+  TEST_CHECK(cu.rqt.effectiveCbf(4, COMPONENT_Cr) == false);
+
+  TEST_CHECK(cu.puAtLuma(Position(5, 1)).lumaIntraMode == 10);
+  TEST_CHECK(cu.resolvedChromaDir() == 26);
+
+  std::array<int32_t, 3> mpm1{};
+  deriveIntraLumaMPM(pcs, Position(4, 0), 0, 0, &cu, mpm1);
+  TEST_CHECK(mpm1[0] == 26 && mpm1[1] == 1 && mpm1[2] == 0);
+}
+
+void testCase3OverwriteAndCrossCtu()
+{
+  PictureCodingStructure pcs;
+  pcs.initPicture(128, 64, 64, 3, 5, 2);
+
+  const auto makeSimpleCu = [&](uint32_t ctuRsAddr, Area area, uint8_t depth, uint8_t lumaMode, Pel recVal, TCoeff coeff0)
+  {
+    CodingUnit cu;
+    cu.cuId                = pcs.computeCuId(ctuRsAddr, area.pos());
+    cu.ctuRsAddr           = ctuRsAddr;
+    cu.sliceStartCtuTsAddr = 0;
+    cu.tileIdx             = 0;
+    cu.lumaArea            = area;
+    cu.cuDepth             = depth;
+    cu.partSize            = SIZE_2Nx2N;
+    cu.qp                  = 32;
+    cu.numPUs              = 1;
+    cu.pus[0]              = { area, lumaMode };
+
+    cu.rqt.nodes.resize(1);
+    auto& root              = cu.rqt.nodes[0];
+    root.lumaArea           = area;
+    root.trDepth            = 0;
+    root.isSplit            = false;
+    root.tb[COMPONENT_Y]    = { true, true, false, pcs.computeCoeffOffset(ctuRsAddr, area.pos(), COMPONENT_Y), area.size() };
+    root.tb[COMPONENT_Cb]   = { true, false, false, pcs.computeCoeffOffset(ctuRsAddr, area.pos(), COMPONENT_Cb), lumaToChroma420(area.size()) };
+    root.tb[COMPONENT_Cr]   = { true, false, false, pcs.computeCoeffOffset(ctuRsAddr, area.pos(), COMPONENT_Cr), lumaToChroma420(area.size()) };
+
+    pcs.tbCoeffsMutable(COMPONENT_Y, root.tb[COMPONENT_Y]).at(0, 0) = coeff0;
+    pcs.publishCuLeaf(cu);
+
+    std::vector<Pel> bufY(area.area(), recVal);
+    const Size       cSize = lumaToChroma420(area.size());
+    std::vector<Pel> bufU(cSize.area(), Pel(128));
+    std::vector<Pel> bufV(cSize.area(), Pel(128));
+    pcs.publishRecRegion(area,
+                         CPelBuf(bufY.data(), static_cast<ptrdiff_t>(area.width), area.size()),
+                         CPelBuf(bufU.data(), static_cast<ptrdiff_t>(cSize.width), cSize),
+                         CPelBuf(bufV.data(), static_cast<ptrdiff_t>(cSize.width), cSize));
+  };
+
+  makeSimpleCu(0, Area(0, 0, 8, 8), 3, 26, Pel(101), TCoeff(11));
+  makeSimpleCu(0, Area(8, 0, 8, 8), 3, 10, Pel(102), TCoeff(12));
+  makeSimpleCu(0, Area(0, 8, 8, 8), 3, 0, Pel(103), TCoeff(13));
+  makeSimpleCu(0, Area(8, 8, 8, 8), 3, 1, Pel(104), TCoeff(14));
+
+  const CodingUnit* c0 = pcs.cuAtLuma(Position(7, 0));
+  TEST_CHECK(c0 != nullptr && c0->cuDepth == 3 && c0->pus[0].lumaIntraMode == 26);
+  TEST_CHECK(pcs.preFilterRec().planeBuf(COMPONENT_Y).at(7, 0) == Pel(101));
+
+  const uint32_t sharedId = pcs.computeCuId(0, Position(0, 0));
+  const uint32_t c1Id     = pcs.computeCuId(0, Position(8, 0));
+  const uint32_t c2Id     = pcs.computeCuId(0, Position(0, 8));
+  const uint32_t c3Id     = pcs.computeCuId(0, Position(8, 8));
+  TEST_CHECK(pcs.isSlotActive(c1Id) && pcs.isSlotActive(c2Id) && pcs.isSlotActive(c3Id));
+
+  const Area pArea(0, 0, 16, 16);
+  pcs.clearRegion(0, pArea);
+  makeSimpleCu(0, pArea, 2, 18, Pel(77), TCoeff(99));
+
+  TEST_CHECK(!pcs.isSlotActive(c1Id) && !pcs.isSlotActive(c2Id) && !pcs.isSlotActive(c3Id));
+  for (int32_t y = 0; y < 16; y += 4)
+  {
+    for (int32_t x = 0; x < 16; x += 4)
+    {
+      const CodingUnit* cell = pcs.cuAtLuma(Position(x, y));
+      TEST_CHECK(cell != nullptr && cell->cuId == sharedId);
+      TEST_CHECK(cell->cuDepth == 2 && cell->lumaArea == pArea && cell->pus[0].lumaIntraMode == 18);
+      TEST_CHECK(pcs.preFilterRec().planeBuf(COMPONENT_Y).at(static_cast<uint32_t>(x), static_cast<uint32_t>(y)) == Pel(77));
+    }
+  }
+  const auto& pSlot = pcs.cuAtSlot(sharedId);
+  TEST_CHECK(pcs.tbCoeffs(COMPONENT_Y, pSlot.rqt.nodes[0].tb[COMPONENT_Y]).at(0, 0) == TCoeff(99));
+
+  makeSimpleCu(1, Area(64, 0, 64, 64), 0, 5, Pel(55), TCoeff(42));
+  TEST_CHECK(pcs.cuAtLuma(Position(0, 0))->cuId == sharedId);
+  TEST_CHECK(pcs.cuAtLuma(Position(0, 0))->pus[0].lumaIntraMode == 18);
+  TEST_CHECK(pcs.cuAtLuma(Position(64, 0))->ctuRsAddr == 1);
+  TEST_CHECK(pcs.cuAtLuma(Position(64, 0))->pus[0].lumaIntraMode == 5);
+}
+
+void testCtuTopBoundaryMpmRule()
+{
+  PictureCodingStructure pcs;
+  pcs.initPicture(128, 128, 64, 3, 5, 2);
+
+  CodingUnit aboveCu;
+  aboveCu.cuId                = pcs.computeCuId(0, Position(0, 0));
+  aboveCu.ctuRsAddr           = 0;
+  aboveCu.sliceStartCtuTsAddr = 0;
+  aboveCu.tileIdx             = 0;
+  aboveCu.lumaArea            = Area(0, 0, 64, 64);
+  aboveCu.cuDepth             = 1;
+  aboveCu.numPUs              = 1;
+  aboveCu.pus[0]              = { aboveCu.lumaArea, 26 };
+  pcs.publishCuLeaf(aboveCu);
+
+  CodingUnit leftCu;
+  leftCu.cuId                = pcs.computeCuId(2, Position(0, 64));
+  leftCu.ctuRsAddr           = 2;
+  leftCu.sliceStartCtuTsAddr = 0;
+  leftCu.tileIdx             = 0;
+  leftCu.lumaArea            = Area(0, 64, 16, 16);
+  leftCu.cuDepth             = 2;
+  leftCu.numPUs              = 1;
+  leftCu.pus[0]              = { leftCu.lumaArea, 10 };
+  pcs.publishCuLeaf(leftCu);
+
+  std::array<int32_t, 3> mpm{};
+  deriveIntraLumaMPM(pcs, Position(16, 64), 0, 0, nullptr, mpm);
+  TEST_CHECK(mpm[0] == 10 && mpm[1] == 1 && mpm[2] == 0);
+
+  const uint32_t splitCtx = querySplitFlagContext(pcs, Position(16, 64), 0, 0, 0);
+  TEST_CHECK(splitCtx == 2);
+}
+
+void testCabacEstimatorAndResetBits()
+{
+  auto sameCtx = [](const Ctx& a, const Ctx& b) -> bool
+  {
+    for (uint16_t i = 0; i < ContextSetCfg::NumberOfContexts; ++i)
+    {
+      if (a[i].rawState() != b[i].rawState())
+      {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  BitEstimator estA;
+  BitEstimator estB;
+  estA.init(nullptr);
+  estB.init(nullptr);
+
+  estA.getCtx().init(I_SLICE, 27);
+  estB.load(estA);
+  TEST_CHECK(sameCtx(estA.getCtx(), estB.getCtx()));
+
+  estA.setBinCountingEnableFlag(true);
+  estA.start();
+  estA.encodeBin(1u, ContextSetCfg::SplitFlag(0));
+  estA.encodeBin(0u, ContextSetCfg::IntraLumaPredMode(0));
+  estA.encodeBinEP(1u);
+  const UInt64 fracBeforeReset = estA.getEstFracBits();
+  estA.resetBits();
+  // resetBits must preserve the 15-bit fractional remainder
+  TEST_CHECK(estA.getEstFracBits() == (fracBeforeReset & 32767u));
+
+  estA.store(estB);
+  TEST_CHECK(estB.getEstFracBits() == estA.getEstFracBits());
+  TEST_CHECK(sameCtx(estB.getCtx(), estA.getCtx()));
+}
+
+void testBinEncoderVlcAndNalRoundtrip()
+{
+  initROM();
+
+  OutputBitstream bs;
+  BinEncoder      enc;
+  enc.init(&bs);
+  enc.getCtx().init(I_SLICE, 32);
+  enc.start();
+  enc.setBinCountingEnableFlag(true);
+  enc.setBinsCoded(0);
+  enc.encodeBin(1u, ContextSetCfg::SplitFlag(0));
+  enc.encodeBinsEP(0x5u, 3);
+  enc.encodeBinTrm(1u);
+  enc.finish();
+  bs.write(1u, 1u);
+  bs.writeAlignZero();
+  TEST_CHECK(bs.getByteStreamLength() > 0u);
+  TEST_CHECK(enc.getBinsCoded() == 5u);
+
+  VPSParams vps;
+  SequenceParams sps;
+  sps.picWidth  = 128;
+  sps.picHeight = 128;
+  sps.bitDepths.recon[CHANNEL_TYPE_LUMA]   = 8;
+  sps.bitDepths.recon[CHANNEL_TYPE_CHROMA] = 8;
+  PictureParams pps;
+
+  OutputBitstream vlcBs;
+  VLCWriter       vlc(&vlcBs);
+  vlc.codeVPS(vps);
+  const NalUnitPacket vpsPkt = writeNaluContent(NAL_UNIT_VPS, vlcBs.getByteStream());
+  TEST_CHECK(vpsPkt.nalUnitData.size() >= 2u);
+  TEST_CHECK((vpsPkt.nalUnitData[0] >> 1) == NAL_UNIT_VPS);
+
+  vlcBs.clear();
+  vlc.codeSPS(sps);
+  const NalUnitPacket spsPkt = writeNaluContent(NAL_UNIT_SPS, vlcBs.getByteStream());
+  TEST_CHECK((spsPkt.nalUnitData[0] >> 1) == NAL_UNIT_SPS);
+
+  vlcBs.clear();
+  vlc.codePPS(pps);
+  const NalUnitPacket ppsPkt = writeNaluContent(NAL_UNIT_PPS, vlcBs.getByteStream());
+  TEST_CHECK((ppsPkt.nalUnitData[0] >> 1) == NAL_UNIT_PPS);
+
+  std::ostringstream annexB;
+  const std::vector<UInt> sizes = writeAnnexB(annexB, { vpsPkt, spsPkt, ppsPkt });
+  TEST_CHECK(sizes.size() == 3u);
+  TEST_CHECK(!annexB.str().empty());
+
+  destroyROM();
+}
+
+void verifyEncLibDeterminism(const EncCfg& cfg)
+{
+  constexpr UInt w = 64;
+  constexpr UInt h = 64;
+  constexpr UInt cw = w >> 1;
+  constexpr UInt ch = h >> 1;
+
+  std::vector<Pel> yBuf(w * h);
+  std::vector<Pel> uBuf(cw * ch);
+  std::vector<Pel> vBuf(cw * ch);
+  for (UInt y = 0; y < h; ++y)
+  {
+    for (UInt x = 0; x < w; ++x)
+    {
+      yBuf[y * w + x] = static_cast<Pel>(((x % 8 == 0) || (y % 8 == 0)) ? 220 : (40 + ((x + y) & 63)));
+    }
+  }
+  std::fill(uBuf.begin(), uBuf.end(), Pel(120));
+  std::fill(vBuf.begin(), vBuf.end(), Pel(140));
+
+  const std::array<CPelBuf, MAX_NUM_COMPONENT> orgViews = {
+    CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), w, h),
+    CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+  };
+
+  auto runEncode = [&]() -> std::pair<std::string, std::vector<Pel>>
+  {
+    EncLib encoder;
+    encoder.init(cfg);
+
+    std::ostringstream bsStream;
+    std::vector<Pel>   allRec;
+    for (Int poc = 0; poc < 2; ++poc)
+    {
+      std::vector<NalUnitPacket> au;
+      Picture                    rec;
+      EncFrameStats              stats;
+      encoder.encodePicture(poc, orgViews, au, rec, &stats);
+      TEST_CHECK(stats.poc == poc);
+      TEST_CHECK(stats.bits > 0u);
+      TEST_CHECK(poc == 0 ? stats.nalUnitType == NAL_UNIT_CODED_SLICE_IDR_W_RADL
+                          : stats.nalUnitType == NAL_UNIT_CODED_SLICE_CRA);
+      TEST_CHECK(au.size() == 4u); // VPS + SPS + PPS + slice NALU
+      writeAnnexB(bsStream, au);
+
+      const CPelBuf ry = rec.recBuf(COMPONENT_Y);
+      for (UInt y = 0; y < ry.height; ++y)
+      {
+        const Pel* r = ry.row(y);
+        allRec.insert(allRec.end(), r, r + ry.width);
+      }
+    }
+    encoder.destroy();
+    return { bsStream.str(), allRec };
+  };
+
+  const auto run1 = runEncode();
+  const auto run2 = runEncode();
+  TEST_CHECK(!run1.first.empty());
+  TEST_CHECK(run1.first == run2.first);
+  TEST_CHECK(run1.second == run2.second);
+}
+
+void testStandaloneEncLibDeterminism()
+{
+  EncCfg cfg;
+  cfg.sourceWidth       = 64;
+  cfg.sourceHeight      = 64;
+  cfg.framesToBeEncoded = 2;
+  cfg.qp                = 32;
+  verifyEncLibDeterminism(cfg);
+}
+
+void testNonDefaultCuTuGeometryEncode()
+{
+  EncCfg cfg;
+  cfg.sourceWidth            = 64;
+  cfg.sourceHeight           = 64;
+  cfg.framesToBeEncoded      = 2;
+  cfg.qp                     = 32;
+  cfg.maxPartitionDepth      = 3;
+  cfg.quadtreeTULog2MinSize  = 3;
+  cfg.quadtreeTULog2MaxSize  = 5;
+  cfg.quadtreeTUMaxDepthIntra = 2;
+  cfg.quadtreeTUMaxDepthInter = 2;
+  verifyEncLibDeterminism(cfg);
+}
+
+std::string resolveIntraMainCfgPath()
+{
+  const std::string filePath = __FILE__;
+  const size_t      pos      = filePath.rfind("source/App/ModelTests/ModelTests.cpp");
+  if (pos != std::string::npos)
+  {
+    return filePath.substr(0, pos) + "cfg/encoder_intra_main.cfg";
+  }
+  return "cfg/encoder_intra_main.cfg";
+}
+
+void testEncAppCfgScopeValidation()
+{
+  auto parseArgs = [](const std::vector<std::string>& args, EncAppOptions& opts, std::string& errMsg) -> bool
+  {
+    std::vector<const char*> argv;
+    argv.reserve(args.size() + 1);
+    argv.push_back("EncApp");
+    for (const std::string& s : args)
+    {
+      argv.push_back(s.c_str());
+    }
+    return parseEncAppArgs(static_cast<int>(argv.size()), argv.data(), opts, errMsg);
+  };
+
+  const std::string cfgPath = resolveIntraMainCfgPath();
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    TEST_CHECK(parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1" }, opts, errMsg));
+  }
+
+  // Accepted harmless Inter-only / sequence-metadata keys and disabled out-of-scope flags
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    TEST_CHECK(parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1",
+                      "--FastSearch=1", "--SearchRange=64", "--HadamardME=1",
+                      "--FEN=1", "--FDM=1", "--LastValidFrame=99",
+                      "--SliceMode=0", "--TileUniformSpacing=0", "--NumTileColumnsMinus1=0",
+                      "--WaveFrontSynchro=0", "--ScalingList=0", "--PCMEnabledFlag=0",
+                      "--TransquantBypassEnable=0", "--MaxDeltaQP=0", "--DeblockingFilterMetric=0" },
+                    opts, errMsg));
+  }
+
+  // Valid non-default HEVC CU/TU geometry combination (minCU=16, minTU=8)
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    TEST_CHECK(parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1",
+                           "--MaxPartitionDepth=3", "--QuadtreeTULog2MinSize=3", "--QuadtreeTULog2MaxSize=5",
+                           "--QuadtreeTUMaxDepthIntra=2", "--QuadtreeTUMaxDepthInter=2" },
+                         opts, errMsg));
+  }
+
+  // Rejected enabled out-of-scope options, invalid CU/TU geometry, out-of-range parameters, and unknown keys
+  const std::vector<std::string> invalidOpts = {
+    "--NumTileColumnsMinus1=1",
+    "--TileUniformSpacing=1",
+    "--WaveFrontSynchro=1",
+    "--SliceMode=1",
+    "--ScalingList=1",
+    "--PCMEnabledFlag=1",
+    "--TransquantBypassEnable=1",
+    "--MaxDeltaQP=1",
+    "--DeblockingFilterMetric=1",
+    "--GOPSize=4",
+    "--IntraPeriod=32",
+    "--InternalBitDepth=10",
+    "--Profile=main10",
+    "--ConformanceWindowMode=2",
+    "--DecodingRefreshType=3",
+    "--QP=52",
+    "--MaxCUWidth=32",
+    "--MaxCUHeight=32",
+    "--MaxCUWidth=0",
+    "--MaxCUWidth=-64",
+    "--MaxPartitionDepth=0",
+    "--MaxPartitionDepth=5",
+    "--QuadtreeTULog2MinSize=1",
+    "--QuadtreeTULog2MinSize=3",
+    "--QuadtreeTULog2MaxSize=6",
+    "--QuadtreeTULog2MaxSize=1",
+    "--QuadtreeTUMaxDepthIntra=0",
+    "--QuadtreeTUMaxDepthIntra=6",
+    "--QuadtreeTUMaxDepthInter=0",
+    "--TransformSkipLog2MaxSize=3",
+    "--UnknownOptionFoo=1",
+  };
+  for (const std::string& opt : invalidOpts)
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    const bool    ok = parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1", opt },
+                                 opts, errMsg);
+    TEST_CHECK(!ok);
+    TEST_CHECK(!errMsg.empty());
+  }
+}
+
+} // namespace
+
+int main()
+{
+  testCase1NxN8x8Chroma420();
+  testCase3OverwriteAndCrossCtu();
+  testCtuTopBoundaryMpmRule();
+  testCabacEstimatorAndResetBits();
+  testBinEncoderVlcAndNalRoundtrip();
+  testStandaloneEncLibDeterminism();
+  testNonDefaultCuTuGeometryEncode();
+  testEncAppCfgScopeValidation();
+  std::cout << "ModelTests: ALL PASSED" << std::endl;
+  return 0;
+}
