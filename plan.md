@@ -1,6 +1,6 @@
 # Kế hoạch Triển khai HEVC All-Intra Encoder Bit-Exact trên ZCU104 bằng Vitis HLS
 
-- **Baseline tham chiếu:** `/home/hoinguyen/Documents/Video_Compression/edabk-hevc` tại commit `e0eb9e5` (C++17 scalar thuần, đối chiếu bit-exact với `HM-20.0` `ecca89f`).
+- **Baseline tham chiếu:** `edabk-hevc` tại commit `e0eb9e5` (C++17 scalar thuần, đối chiếu bit-exact với `HM-20.0` `ecca89f`).
 - **Phạm vi codec:** HEVC All-Intra, Main profile, 4:2:0 8-bit, CTU `64×64`, 1 tile, 1 slice, WPP tắt.
 - **Nền tảng đích:** Board **ZCU104** (`XCZU7EV-2FFVC1156`), sử dụng **PS DDR4** sẵn có qua cổng `S_AXI_HP`, điều khiển từ **Linux/PetaLinux trên ARM Cortex-A53** (XRT hoặc UIO/`udmabuf`), trần cấp phát DDR Arena cho **1920×1080** (padding tối đa **1920×1088** khi bật `ConformanceWindowMode=1`).
 - **Tổ chức mã nguồn:** Giữ nguyên 100% `source/` làm golden library đối chiếu; toàn bộ mã tổng hợp HLS, testbench, script Vitis/Vivado và host app trên ZCU104 đặt tách biệt trong thư mục mới `hls/` (`hls/include`, `hls/src`, `hls/tb`, `hls/scripts`, `hls/host`).
@@ -23,7 +23,7 @@ Toàn bộ encoder được đưa vào **Programmable Logic (PL)** ngay từ đ�
 
 ### 2.1. Phân công PS vs PL
 * **ARM Cortex-A53 (PS — Host App mỏng trên Linux):**
-  - Đọc CLI & file `.cfg` bằng parser sẵn có ([EncAppCfg.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/App/EncApp/EncAppCfg.cpp)), cấp phát vùng nhớ CMA/`udmabuf` liên tục trên PS DDR4.
+  - Đọc CLI & file `.cfg` bằng parser sẵn có ([EncAppCfg.cpp](source/App/EncApp/EncAppCfg.cpp)), cấp phát vùng nhớ CMA/`udmabuf` liên tục trên PS DDR4.
   - Gửi lệnh `CMD_INIT_SESSION` (1 lần/chuỗi) và `CMD_ENCODE_FRAME` (1 lần/`poc`) qua `s_axilite`, chờ `ap_done`, kiểm tra `err_code`, rồi ghi trực tiếp `ddr_au_annexb_out[0 .. out_au_bytes - 1]` ra `str.bin` và (nếu bật `-o`) `ddr_rec_yuv_out` ra `rec.yuv`.
   - **ARM không thực hiện** sinh `VPS/SPS/PPS`, `SliceHeader`, pad/crop `ConformanceWindow`, `writeNaluContent` (`0x03` EPB), `applyCabacZeroWordPadding` hay đóng gói Annex-B.
 * **PL Top IP (`hevc_enc_top`):**
@@ -32,11 +32,11 @@ Toàn bộ encoder được đưa vào **Programmable Logic (PL)** ngay từ đ�
 ### 2.2. Vòng đời Phiên (Session State) vs Tham số theo Frame (`poc`)
 1. **Lệnh `CMD_INIT_SESSION`:**
    - **Cấu hình cố định theo chuỗi (`HlsSessionCfg`):** `inputWidth`, `inputHeight`, `sourceWidth`, `sourceHeight`, `confWinLeft/Right/Top/Bottom`, `profileIdc`, `levelIdc`, `qp`, `intraPeriod`, `decodingRefreshType`, `reWriteParamSetsFlag`, `maxCUWidth/Height` (`64`), `maxPartitionDepth`, `quadtreeTULog2MinSize`, `quadtreeTULog2MaxSize`, `quadtreeTUMaxDepthIntra`, `useAMP`, `useSAO`, `saoLcuBoundary`, `testSAODisableAtPictureLevel`, `saoEncodingRate` / `saoEncodingRateChroma` (truyền raw IEEE-754 bit pattern), `useRDOQ`, `useRDOQTS`, `useTransformSkip`, `useTransformSkipFast`, `log2MaxTransformSkipBlockSize`, `useSignDataHiding`, `useStrongIntraSmoothing`, `fastUDIUseMPM`, `tmvpModeId`, `loopFilterDisable`, `loopFilterOffsetInPPS`, `loopFilterBetaOffsetDiv2`, `loopFilterTcOffsetDiv2`, `lfCrossSliceBoundaryFlag`, `lfCrossTileBoundaryFlag`, `cabacZeroWordPaddingEnabled`, cùng descriptor `work_arena`.
-   - **Hành động của PL:** Kiểm tra hợp lệ phạm vi cấu hình (khớp [EncAppCfg.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/App/EncApp/EncAppCfg.cpp#L416-L558)) và kiểm tra `work_arena.capacity_bytes >= requiredArenaBytes(sourceWidth, sourceHeight)`; dựng sẵn `VPSParams`, `SequenceParams`, `PictureParams`; nạp các hằng số FP64 ứng với `qp` từ bảng ROM 52-QP; đặt `session_initialized = true` và **reset thanh ghi phiên `m_lastIDR = 0`** (khớp `EncLib::init` tại [EncLib.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncLib.cpp#L318)).
-   - *Ghi chú trạng thái `m_saoDisabledRate`:* Trong [EncSampleAdaptiveOffset.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncSampleAdaptiveOffset.cpp#L259-L272), `m_saoDisabledRate` chỉ được đọc khi `picTempLayer > 0`; do All-Intra khóa `slice.depth = 0` ([EncLib.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncLib.cpp#L361)), biến này không tác động đầu ra liên-frame. Tuy nhiên nếu reset phiên, PL vẫn xóa sạch mảng nội bộ này để đồng nhất tuyệt đối với `EncLib::init`.
+   - **Hành động của PL:** Kiểm tra hợp lệ phạm vi cấu hình (khớp [EncAppCfg.cpp](source/App/EncApp/EncAppCfg.cpp#L416-L558)) và kiểm tra `work_arena.capacity_bytes >= requiredArenaBytes(sourceWidth, sourceHeight)`; dựng sẵn `VPSParams`, `SequenceParams`, `PictureParams`; nạp các hằng số FP64 ứng với `qp` từ bảng ROM 52-QP; đặt `session_initialized = true` và **reset thanh ghi phiên `m_lastIDR = 0`** (khớp `EncLib::init` tại [EncLib.cpp](source/Lib/EncoderLib/EncLib.cpp#L318)).
+   - *Ghi chú trạng thái `m_saoDisabledRate`:* Trong [EncSampleAdaptiveOffset.cpp](source/Lib/EncoderLib/EncSampleAdaptiveOffset.cpp#L259-L272), `m_saoDisabledRate` chỉ được đọc khi `picTempLayer > 0`; do All-Intra khóa `slice.depth = 0` ([EncLib.cpp](source/Lib/EncoderLib/EncLib.cpp#L361)), biến này không tác động đầu ra liên-frame. Tuy nhiên nếu reset phiên, PL vẫn xóa sạch mảng nội bộ này để đồng nhất tuyệt đối với `EncLib::init`.
 2. **Lệnh `CMD_ENCODE_FRAME`:**
    - **Tham số theo frame:** `poc`, `writeReconFlag`, cùng descriptor của `raw_yuv_in`, `au_annexb_out`, `rec_yuv_out`.
-   - **Cập nhật trạng thái phiên:** PL tính `nalType = resolveAllIntraNalType(poc, intraPeriod, decodingRefreshType)` ([EncLib.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncLib.cpp#L129-L147)); nếu `nalType == NAL_UNIT_CODED_SLICE_IDR_W_RADL || nalType == NAL_UNIT_CODED_SLICE_IDR_N_LP` thì **cập nhật và lưu giữ `m_lastIDR = poc`** trong thanh ghi phiên của PL ([EncLib.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncLib.cpp#L347-L350)) để dùng cho `pocLsb` ở các frame `CRA`/`TRAIL_R` tiếp theo ([VLCWriter.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/VLCWriter.cpp#L364-L369)).
+   - **Cập nhật trạng thái phiên:** PL tính `nalType = resolveAllIntraNalType(poc, intraPeriod, decodingRefreshType)` ([EncLib.cpp](source/Lib/EncoderLib/EncLib.cpp#L129-L147)); nếu `nalType == NAL_UNIT_CODED_SLICE_IDR_W_RADL || nalType == NAL_UNIT_CODED_SLICE_IDR_N_LP` thì **cập nhật và lưu giữ `m_lastIDR = poc`** trong thanh ghi phiên của PL ([EncLib.cpp](source/Lib/EncoderLib/EncLib.cpp#L347-L350)) để dùng cho `pocLsb` ở các frame `CRA`/`TRAIL_R` tiếp theo ([VLCWriter.cpp](source/Lib/EncoderLib/VLCWriter.cpp#L364-L369)).
 
 ### 2.3. Đặc tả Descriptor Buffer, Kiểm tra Tràn & Thanh ghi Trạng thái
 
@@ -49,7 +49,7 @@ Mỗi buffer truyền qua `s_axilite` đi kèm địa chỉ cơ sở 64-bit, dun
 | `au_annexb_out` | `addr`, `capacity_bytes` | Kiểm tra trước mỗi byte ghi (cả `rbspSubstreamBuf` lẫn `au_annexb_out`). Nếu tràn → dừng ghi ngay, trả `ERR_RBSP_OVERFLOW` hoặc `ERR_AU_OVERFLOW`. |
 | `rec_yuv_out` | `addr_y`, `addr_u`, `addr_v`, `stride_y`, `stride_uv`, `cap_y_bytes`, `cap_uv_bytes` | Chỉ kiểm tra & ghi khi `writeReconFlag != 0`. Thiếu dung lượng → trả `ERR_RECON_OVERFLOW`. |
 
-**Thanh ghi trạng thái trả về (`HlsFrameStatus`):** `err_code` (`0 = OK`, `ERR_NOT_INITIALIZED`, `ERR_INVALID_CFG`, `ERR_ARENA_TOO_SMALL`, `ERR_RBSP_OVERFLOW`, `ERR_AU_OVERFLOW`, `ERR_RECON_OVERFLOW`), `out_au_bytes`, `out_recon_bytes`, `out_vcl_plus_ps_bits` (tương ứng `EncFrameStats::bits` không tính start code Annex-B, khớp [EncLib.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncLib.cpp#L450-L458)), `out_nal_unit_type`, `out_num_bins_coded`, `out_zero_words_inserted` (chẩn đoán xác nhận nhánh `cabac_zero_word`), và `out_cycles_pass[0..4]` (hardware cycle counter cho từng pass).
+**Thanh ghi trạng thái trả về (`HlsFrameStatus`):** `err_code` (`0 = OK`, `ERR_NOT_INITIALIZED`, `ERR_INVALID_CFG`, `ERR_ARENA_TOO_SMALL`, `ERR_RBSP_OVERFLOW`, `ERR_AU_OVERFLOW`, `ERR_RECON_OVERFLOW`), `out_au_bytes`, `out_recon_bytes`, `out_vcl_plus_ps_bits` (tương ứng `EncFrameStats::bits` không tính start code Annex-B, khớp [EncLib.cpp](source/Lib/EncoderLib/EncLib.cpp#L450-L458)), `out_nal_unit_type`, `out_num_bins_coded`, `out_zero_words_inserted` (chẩn đoán xác nhận nhánh `cabac_zero_word`), và `out_cycles_pass[0..4]` (hardware cycle counter cho từng pass).
 
 ### 2.4. Luồng Thực thi 6 Pha Tuần tự trong PL (Mốc 1a & 1b)
 
@@ -69,10 +69,10 @@ flowchart TD
     P0 --> P1 --> P1B --> P2 --> P3 --> P4 --> PS
 ```
 
-**Chi tiết bảo toàn bit-exact cho Pass 4 ([NALWriter.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/NALWriter.cpp#L29-L115)):**
-1. **Emulation Prevention (`0x03`):** Trong `writeNaluContent`, giữ đúng logic `if (zeroCount == 2 && v <= 3) emit(0x03)` và **điều kiện đuôi RBSP** `if (zeroCount > 0) emit(0x03)` ([NALWriter.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/NALWriter.cpp#L41-L44)).
-2. **Start code Annex-B:** Áp dụng trực tiếp quy tắc của [NALWriter.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/NALWriter.cpp#L104-L106): **prefix 4 byte (`00 00 00 01`) cho NAL đầu tiên trong access unit (`nalIdx == 0`) hoặc bất kỳ `VPS/SPS/PPS` nào; prefix 3 byte (`00 00 01`) cho các NAL còn lại** (ví dụ Slice NALU khi đi sau `VPS/SPS/PPS`).
-3. **`applyCabacZeroWordPadding`:** Giữ nguyên phép chia số nguyên `(32 / 3)` (`== 10`) trong `threshold = (32 / 3) * numBytesInVclNalUnits + (rawBits / 32)` và công thức `targetBytes = ((binCountsInNalUnits - (rawBits / 32)) * 3 + 31) / 32`, với `numBytesInVclNalUnits = 2 (NAL header) + payload sau EPB` (không gồm start code Annex-B) ([NALWriter.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/NALWriter.cpp#L77-L92)).
+**Chi tiết bảo toàn bit-exact cho Pass 4 ([NALWriter.cpp](source/Lib/EncoderLib/NALWriter.cpp#L29-L115)):**
+1. **Emulation Prevention (`0x03`):** Trong `writeNaluContent`, giữ đúng logic `if (zeroCount == 2 && v <= 3) emit(0x03)` và **điều kiện đuôi RBSP** `if (zeroCount > 0) emit(0x03)` ([NALWriter.cpp](source/Lib/EncoderLib/NALWriter.cpp#L41-L44)).
+2. **Start code Annex-B:** Áp dụng trực tiếp quy tắc của [NALWriter.cpp](source/Lib/EncoderLib/NALWriter.cpp#L104-L106): **prefix 4 byte (`00 00 00 01`) cho NAL đầu tiên trong access unit (`nalIdx == 0`) hoặc bất kỳ `VPS/SPS/PPS` nào; prefix 3 byte (`00 00 01`) cho các NAL còn lại** (ví dụ Slice NALU khi đi sau `VPS/SPS/PPS`).
+3. **`applyCabacZeroWordPadding`:** Giữ nguyên phép chia số nguyên `(32 / 3)` (`== 10`) trong `threshold = (32 / 3) * numBytesInVclNalUnits + (rawBits / 32)` và công thức `targetBytes = ((binCountsInNalUnits - (rawBits / 32)) * 3 + 31) / 32`, với `numBytesInVclNalUnits = 2 (NAL header) + payload sau EPB` (không gồm start code Annex-B) ([NALWriter.cpp](source/Lib/EncoderLib/NALWriter.cpp#L77-L92)).
 
 ---
 
@@ -99,10 +99,10 @@ flowchart TD
   - `ctuOrgLocal` (`64×64` Y + `2×32×32` Cb/Cr) và `ctuRecWorking`.
   - **Viền tham chiếu Pre-DBF lân cận:** Hàng trên + trên-phải (`129` Y + `2×65` C từ `ry-1`), cột trái (`65` Y + `2×33` C từ `rx-1`), cùng `cuDepth` và `lumaIntraMode` của hàng/cột `4×4` sát biên trái & trên.
 * **Scratchpad RDO nội bộ CTU:**
-  - `m_recoYuvBest[0..3]` & `m_recoYuvTemp[0..3]` ([EncCu.h](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncCu.h#L67-L69)).
+  - `m_recoYuvBest[0..3]` & `m_recoYuvTemp[0..3]` ([EncCu.h](source/Lib/EncoderLib/EncCu.h#L67-L69)).
   - Stack đệm cho vòng lặp phẳng `IntraSearch` (`bestPuCoeffs/Reco`, `bestSingleCoeff/Reco[trDepth=0..4]`, `bestChromaCoeffs/Reco`).
   - Mảng tạm trong `QuantRDOQ::rateDistOptQuant`: `pdCostCoeff[1024]`, `pdCostSig[1024]`, `pdCostCoeff0[1024]`, `rateIncUp/Down[1024]`, `sigRateDelta[1024]`, `deltaU[1024]`.
-  - `CabacRdState`: `maxTotalCUDepth` tối đa `= 4` ([EncLib.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncLib.cpp#L188-L189), [ChromaFormat.h](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/CommonLib/ChromaFormat.h#L104-L107)) → `levels` có tối đa `5 × CI_NUM (5) = 25` slots + `goOn`, mỗi slot gồm 202 `BinProbModel` + `m_fracBits` + `m_uiBinsCoded` + `m_grAdaptStats[4]`.
+  - `CabacRdState`: `maxTotalCUDepth` tối đa `= 4` ([EncLib.cpp](source/Lib/EncoderLib/EncLib.cpp#L188-L189), [ChromaFormat.h](source/Lib/CommonLib/ChromaFormat.h#L104-L107)) → `levels` có tối đa `5 × CI_NUM (5) = 25` slots + `goOn`, mỗi slot gồm 202 `BinProbModel` + `m_fracBits` + `m_uiBinsCoded` + `m_grAdaptStats[4]`.
   - Bảng ROM biên dịch tĩnh (`HlsRomTables.h`, `HlsQpTables.h`).
 
 *(Không khóa trước con số giả định về % LUT/BRAM/URAM/DSP hay `II=1`/`250–300 MHz`; mọi thông số này sẽ được đọc từ ước tính `csynth` ở Pha 1–4 và chốt bằng Vivado Post-Route ở Pha 5.)*
@@ -116,7 +116,7 @@ flowchart TD
    - `EncCu::compressCu` → stack tường minh 4 mức `CuDfsFrame cuStack[4]`, dừng chia ở `depth == log2DiffMaxMinCodingBlockSize` (`∈ [0..3]`).
    - `IntraSearch::recurIntraCodingLumaQT` / `recurIntraChromaCodingQT` → stack tường minh 5 mức `RqtDfsFrame trStack[5]`, tuân theo đúng `cuMinTuLog2`, `tuLog2Min`, `tuLog2Max`, `tuMaxDepthIntra`.
    - `DeblockingPicture`, `CABACWriter::codeTransformTree` & `PictureCodingStructure::traverseCtuQuadtree` → duyệt phẳng trên `rqtNodes[341]` và `cell4x4Map[16][16]` (bỏ `std::function` và con trỏ hàm `CoeffLookup`).
-2. **Chọn đường lượng tử hóa theo từng khối TU ([QuantRDOQ.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/CommonLib/QuantRDOQ.cpp#L95), [IntraSearch.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/IntraSearch.cpp#L429)):**
+2. **Chọn đường lượng tử hóa theo từng khối TU ([QuantRDOQ.cpp](source/Lib/CommonLib/QuantRDOQ.cpp#L95), [IntraSearch.cpp](source/Lib/EncoderLib/IntraSearch.cpp#L429)):**
    - Giữ đúng quy tắc: `const bool useRdoqForBlock = params.useTransformSkip ? cfg.useRDOQTS : cfg.useRDOQ;`.
    - Chỉ gọi `CABACWriter::estBit` và `QuantRDOQ::rateDistOptQuant` khi `useRdoqForBlock == true`; khi `false` (ví dụ block dùng Transform Skip khi `RDOQ=1, RDOQTS=0`), đi qua nhánh `Quant::quantScalar` + `signBitHidingHDQ`.
 3. **Khử đa hình ảo & cấp phát động:**
@@ -134,14 +134,14 @@ flowchart TD
 
 | Điểm quyết định RDO | Mã nguồn tham chiếu | Thứ tự duyệt & Điều kiện cập nhật bắt buộc giữ nguyên |
 | :--- | :--- | :--- |
-| Rough mode list (`selectLumaRoughModes`) | [IntraSearch.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/IntraSearch.cpp#L171-L188) | Duyệt `modeIdx = 0..34`; trong `updateCandList` duyệt `shift` tăng dần, dùng `cost < candCostList[...]`. |
-| Luma PU mode & pass `bCheckFirst=false` | [IntraSearch.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/IntraSearch.cpp#L966-L998) | Duyệt `uiMode` tăng dần với `dPUCost < dBestPUCost`; sau đó chạy lại `uiBestPUMode` với `bCheckFirst=false` và `dPUCost < dBestPUCost`. |
-| TU TransformSkip vs DCT/DST & RQT Split | [IntraSearch.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/IntraSearch.cpp#L609-L888) | Thử `modeId = 0` trước `modeId = 1` (TS), dùng `singleCostTmp < dSingleCost`; so sánh chia TU dùng `dSplitCost < dSingleCost`. |
-| Chroma mode (`estIntraPredChromaQT`) | [IntraSearch.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/IntraSearch.cpp#L1095-L1129) | Duyệt `uiMode = 0..4` theo `getAllowedChromaDirs`, dùng `dCost < dBestCost`. |
-| CU `2Nx2N` vs `NxN` & Split CU | [EncCu.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncCu.cpp#L276-L429) | Thử `SIZE_2Nx2N` trước `SIZE_NxN` với `cand.totalCost < bestCost`; so sánh chia CU dùng `splitCost < outBestCost`. |
-| `QuantRDOQ::xGetCodedLevel` & `iBestLastIdxP1` | [QuantRDOQ.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/CommonLib/QuantRDOQ.cpp#L420-L657) | `xGetCodedLevel` duyệt `uiAbsLevel` **giảm dần** (`uiMaxAbsLevel` → `uiMinAbsLevel`) với `dCurrCost < rd64CodedCost`; vòng `iBestLastIdxP1` duyệt **ngược** CG & scanPos với `totalCost < d64BestCost`. |
-| `Sign Bit Hiding` (Scalar & RDOQ) | [Quant.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/CommonLib/Quant.cpp#L142-L193), [QuantRDOQ.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/CommonLib/QuantRDOQ.cpp#L535-L588) | Duyệt **ngược** `n` từ cuối CG về `0` với `curCost < minCostInc`; riêng trong RDOQ (`QuantRDOQ.cpp:549`) dùng `if (costUp < costDown)` (khi bằng nhau lấy nhánh `else` = `costDown`, `curChange = -1`). |
-| SAO (`xRoundIbdi`, Offset, Band, Merge, PicDisable) | [EncSampleAdaptiveOffset.cpp](file:///home/hoinguyen/Documents/Video_Compression/edabk-hevc/source/Lib/EncoderLib/EncSampleAdaptiveOffset.cpp#L32-L778) | `xRoundIbdi` làm tròn nửa ra xa 0 (`x >= 0 ? Int(x+0.5) : Int(x-0.5)`); chọn offset/band/mode dùng `<`; riêng điều kiện tắt SAO toàn ảnh dòng `767` dùng **`totalCost >= 0.0`**. |
+| Rough mode list (`selectLumaRoughModes`) | [IntraSearch.cpp](source/Lib/EncoderLib/IntraSearch.cpp#L171-L188) | Duyệt `modeIdx = 0..34`; trong `updateCandList` duyệt `shift` tăng dần, dùng `cost < candCostList[...]`. |
+| Luma PU mode & pass `bCheckFirst=false` | [IntraSearch.cpp](source/Lib/EncoderLib/IntraSearch.cpp#L966-L998) | Duyệt `uiMode` tăng dần với `dPUCost < dBestPUCost`; sau đó chạy lại `uiBestPUMode` với `bCheckFirst=false` và `dPUCost < dBestPUCost`. |
+| TU TransformSkip vs DCT/DST & RQT Split | [IntraSearch.cpp](source/Lib/EncoderLib/IntraSearch.cpp#L609-L888) | Thử `modeId = 0` trước `modeId = 1` (TS), dùng `singleCostTmp < dSingleCost`; so sánh chia TU dùng `dSplitCost < dSingleCost`. |
+| Chroma mode (`estIntraPredChromaQT`) | [IntraSearch.cpp](source/Lib/EncoderLib/IntraSearch.cpp#L1095-L1129) | Duyệt `uiMode = 0..4` theo `getAllowedChromaDirs`, dùng `dCost < dBestCost`. |
+| CU `2Nx2N` vs `NxN` & Split CU | [EncCu.cpp](source/Lib/EncoderLib/EncCu.cpp#L276-L429) | Thử `SIZE_2Nx2N` trước `SIZE_NxN` với `cand.totalCost < bestCost`; so sánh chia CU dùng `splitCost < outBestCost`. |
+| `QuantRDOQ::xGetCodedLevel` & `iBestLastIdxP1` | [QuantRDOQ.cpp](source/Lib/CommonLib/QuantRDOQ.cpp#L420-L657) | `xGetCodedLevel` duyệt `uiAbsLevel` **giảm dần** (`uiMaxAbsLevel` → `uiMinAbsLevel`) với `dCurrCost < rd64CodedCost`; vòng `iBestLastIdxP1` duyệt **ngược** CG & scanPos với `totalCost < d64BestCost`. |
+| `Sign Bit Hiding` (Scalar & RDOQ) | [Quant.cpp](source/Lib/CommonLib/Quant.cpp#L142-L193), [QuantRDOQ.cpp](source/Lib/CommonLib/QuantRDOQ.cpp#L535-L588) | Duyệt **ngược** `n` từ cuối CG về `0` với `curCost < minCostInc`; riêng trong RDOQ (`QuantRDOQ.cpp:549`) dùng `if (costUp < costDown)` (khi bằng nhau lấy nhánh `else` = `costDown`, `curChange = -1`). |
+| SAO (`xRoundIbdi`, Offset, Band, Merge, PicDisable) | [EncSampleAdaptiveOffset.cpp](source/Lib/EncoderLib/EncSampleAdaptiveOffset.cpp#L32-L778) | `xRoundIbdi` làm tròn nửa ra xa 0 (`x >= 0 ? Int(x+0.5) : Int(x-0.5)`); chọn offset/band/mode dùng `<`; riêng điều kiện tắt SAO toàn ảnh dòng `767` dùng **`totalCost >= 0.0`**. |
 
 ### 4.3. Lộ trình Phân pha & Tách bạch Ước tính (`csynth`) vs Số đo (`Post-Route` / `Board`)
 
