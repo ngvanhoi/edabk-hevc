@@ -459,6 +459,11 @@ bool validateAndFinalize(EncAppOptions& opts, std::string& errMsg)
     errMsg = "EncApp currently supports 4:2:0 chroma format only";
     return false;
   }
+  if ((opts.inputWidth & 1) != 0 || (opts.inputHeight & 1) != 0)
+  {
+    errMsg = "SourceWidth and SourceHeight must be even for 4:2:0 chroma format";
+    return false;
+  }
   if (opts.enc.gopSize != 1 || opts.enc.intraPeriod != 1)
   {
     errMsg = "EncApp currently supports All-Intra (GOPSize=1, IntraPeriod=1) only";

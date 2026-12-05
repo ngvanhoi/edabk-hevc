@@ -450,7 +450,7 @@ void testEncAppCfgScopeValidation()
                     opts, errMsg));
   }
 
-  // Valid non-default HEVC CU/TU geometry combination (minCU=16, minTU=8)
+  // Valid non-default HEVC CU/TU geometry combination (minCU=16, minTU=8) and even conformance padding (66x66)
   {
     EncAppOptions opts;
     std::string   errMsg;
@@ -458,6 +458,23 @@ void testEncAppCfgScopeValidation()
                            "--MaxPartitionDepth=3", "--QuadtreeTULog2MinSize=3", "--QuadtreeTULog2MaxSize=5",
                            "--QuadtreeTUMaxDepthIntra=2", "--QuadtreeTUMaxDepthInter=2" },
                          opts, errMsg));
+    TEST_CHECK(parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "66", "-hgt", "66", "-f", "1",
+                           "--ConformanceWindowMode=1" },
+                         opts, errMsg));
+    TEST_CHECK(opts.enc.sourceWidth == 72 && opts.enc.sourceHeight == 72);
+    TEST_CHECK(opts.enc.confWinRight == 6 && opts.enc.confWinBottom == 6);
+  }
+
+  // Rejected odd dimensions for 4:2:0 even when ConformanceWindowMode=1
+  for (const auto& [wStr, hStr] : std::vector<std::pair<std::string, std::string>>{ { "65", "64" }, { "64", "65" }, { "65", "65" } })
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    const bool    ok = parseArgs(
+      { "-c", cfgPath, "-i", "dummy.yuv", "-wdt", wStr, "-hgt", hStr, "-f", "1", "--ConformanceWindowMode=1" },
+      opts, errMsg);
+    TEST_CHECK(!ok);
+    TEST_CHECK(!errMsg.empty());
   }
 
   // Rejected enabled out-of-scope options, invalid CU/TU geometry, out-of-range parameters, and unknown keys

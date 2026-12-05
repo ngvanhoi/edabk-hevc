@@ -10,8 +10,10 @@
 #include "YuvIO.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <system_error>
 #include <vector>
 
 namespace
@@ -20,6 +22,32 @@ void printUsage(const char* prog)
 {
   std::cout << "Usage: " << prog << " -c <encoder_intra_main.cfg> -i <in.yuv> -wdt <W> -hgt <H> "
             << "-fr <fps> -f <frames> -q <QP> -b <str.bin> [-o <rec.yuv>]\n";
+}
+
+bool areSameFilePath(const std::string& pathA, const std::string& pathB)
+{
+  if (pathA.empty() || pathB.empty())
+  {
+    return false;
+  }
+  std::error_code ecA, ecB, ecEq;
+  const bool      existsA = std::filesystem::exists(pathA, ecA);
+  const bool      existsB = std::filesystem::exists(pathB, ecB);
+  if (!ecA && !ecB && existsA && existsB)
+  {
+    if (std::filesystem::equivalent(pathA, pathB, ecEq) && !ecEq)
+    {
+      return true;
+    }
+  }
+  std::error_code ecCanonA, ecCanonB;
+  const auto      canonA = std::filesystem::weakly_canonical(pathA, ecCanonA);
+  const auto      canonB = std::filesystem::weakly_canonical(pathB, ecCanonB);
+  if (!ecCanonA && !ecCanonB && canonA == canonB)
+  {
+    return true;
+  }
+  return false;
 }
 } // namespace
 
@@ -38,6 +66,23 @@ int main(int argc, char* argv[])
     return 0;
   }
 
+  const bool writeRecon = !opts.reconFile.empty();
+  if (areSameFilePath(opts.inputFile, opts.bitstreamFile))
+  {
+    std::cerr << "Error: bitstream output path matches input YUV '" << opts.bitstreamFile << "'\n";
+    return 1;
+  }
+  if (writeRecon && areSameFilePath(opts.inputFile, opts.reconFile))
+  {
+    std::cerr << "Error: recon output path matches input YUV '" << opts.reconFile << "'\n";
+    return 1;
+  }
+  if (writeRecon && areSameFilePath(opts.bitstreamFile, opts.reconFile))
+  {
+    std::cerr << "Error: bitstream and recon output paths must be distinct ('" << opts.bitstreamFile << "')\n";
+    return 1;
+  }
+
   YuvFrameReader reader;
   if (!reader.open(opts.inputFile, opts.inputWidth, opts.inputHeight, opts.frameSkip))
   {
@@ -53,7 +98,6 @@ int main(int argc, char* argv[])
   }
 
   YuvFrameWriter reconWriter;
-  const bool     writeRecon = !opts.reconFile.empty();
   if (writeRecon && !reconWriter.open(opts.reconFile, opts.inputWidth, opts.inputHeight))
   {
     std::cerr << "Error: failed to open recon YUV '" << opts.reconFile << "'\n";
@@ -79,6 +123,12 @@ int main(int argc, char* argv[])
     EncFrameStats stats;
     encoder.encodePicture(poc, reader.planeViews(), accessUnit, recPic, &stats);
     writeAnnexB(bsOut, accessUnit);
+    if (!bsOut)
+    {
+      std::cerr << "Error: failed writing bitstream '" << opts.bitstreamFile << "'\n";
+      encoder.destroy();
+      return 1;
+    }
     if (writeRecon && !reconWriter.writeFrame(recPic))
     {
       std::cerr << "Error: failed writing recon frame POC " << poc << "\n";
@@ -95,6 +145,13 @@ int main(int argc, char* argv[])
   }
 
   bsOut.flush();
+  bsOut.close();
+  if (!bsOut)
+  {
+    std::cerr << "Error: failed flushing/closing bitstream '" << opts.bitstreamFile << "'\n";
+    encoder.destroy();
+    return 1;
+  }
   encoder.destroy();
   std::printf("Total Frames: %d, Total Bits: %llu\n",
               opts.enc.framesToBeEncoded,

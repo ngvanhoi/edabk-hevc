@@ -110,5 +110,6 @@ bool YuvFrameWriter::writeFrame(const Picture& pic)
       return false;
     }
   }
-  return true;
+  m_file.flush();
+  return static_cast<bool>(m_file);
 }
