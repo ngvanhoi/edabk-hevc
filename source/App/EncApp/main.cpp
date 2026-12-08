@@ -195,14 +195,16 @@ int main(int argc, char* argv[])
   {
     const BenchCounters& bc   = BenchCounters::instance();
     const double         ctus = (bc.ctuCalls > 0u) ? static_cast<double>(bc.ctuCalls) : 1.0;
-    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f\n",
+    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f CABAC_estBit_calls=%llu CABAC_estBit_calls/CTU=%.2f\n",
                 static_cast<unsigned long long>(bc.ctuCalls),
                 static_cast<unsigned long long>(bc.tuCalls),
                 static_cast<double>(bc.tuCalls) / ctus,
                 static_cast<unsigned long long>(bc.rdoqCalls),
                 static_cast<double>(bc.rdoqCalls) / ctus,
                 static_cast<unsigned long long>(bc.cabacEstCalls),
-                static_cast<double>(bc.cabacEstCalls) / ctus);
+                static_cast<double>(bc.cabacEstCalls) / ctus,
+                static_cast<unsigned long long>(bc.cabacEstBitCalls),
+                static_cast<double>(bc.cabacEstBitCalls) / ctus);
   }
 #endif
   return 0;

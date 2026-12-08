@@ -14,6 +14,7 @@ Measures on real YUV sequences from datasets/manifest.json:
 import argparse
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -30,8 +31,22 @@ HAS_GNU_TIME = Path("/usr/bin/time").is_file()
 BENCH_STATS_RE = re.compile(
     r"BenchStats:\s+CTUs=(\d+)\s+TU_calls=(\d+)\s+TU_calls/CTU=([0-9.]+)\s+"
     r"RDOQ_calls=(\d+)\s+RDOQ_calls/CTU=([0-9.]+)\s+"
-    r"CABAC_est_calls=(\d+)\s+CABAC_est_calls/CTU=([0-9.]+)"
+    r"CABAC_est_calls=(\d+)\s+CABAC_est_calls/CTU=([0-9.]+)\s+"
+    r"CABAC_estBit_calls=(\d+)\s+CABAC_estBit_calls/CTU=([0-9.]+)"
 )
+
+
+def find_default_hm_decoder() -> str:
+    env_val = os.environ.get("HM_DECODER", "")
+    if env_val and os.path.isfile(env_val):
+        return env_val
+    for cand in (
+        EDABK_ROOT.parent / "HM/bin/TAppDecoderStatic",
+        EDABK_ROOT.parent / "HEVC_reference_software/bin/TAppDecoderStatic",
+    ):
+        if cand.is_file():
+            return str(cand)
+    return ""
 
 
 def run_timed(cmd, cwd: Path):
@@ -70,15 +85,20 @@ def compute_psnr(orig_yuv: Path, rec_yuv: Path, w: int, h: int):
         "-lavfi", "psnr", "-f", "null", "-",
     ]
     p = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    y_psnr = avg_psnr = 0.0
+    y_psnr = u_psnr = v_psnr = avg_psnr = 0.0
     for line in p.stderr.splitlines():
         if "PSNR " in line and "average:" in line:
             for tok in line.split():
                 if tok.startswith("y:"):
                     y_psnr = float(tok[2:])
+                elif tok.startswith("u:"):
+                    u_psnr = float(tok[2:])
+                elif tok.startswith("v:"):
+                    v_psnr = float(tok[2:])
                 elif tok.startswith("average:"):
                     avg_psnr = float(tok[8:])
-    return y_psnr, avg_psnr
+    yuv_psnr = (6.0 * y_psnr + u_psnr + v_psnr) / 8.0 if (u_psnr > 0.0 or v_psnr > 0.0) else avg_psnr
+    return y_psnr, yuv_psnr
 
 
 def polyfit_cubic(x, y):
@@ -134,7 +154,17 @@ def parse_bench_stats(stdout: str):
         "rdoq_calls_per_ctu": float(m.group(5)),
         "cabac_est_calls": int(m.group(6)),
         "cabac_est_calls_per_ctu": float(m.group(7)),
+        "cabac_estbit_calls": int(m.group(8)),
+        "cabac_estbit_calls_per_ctu": float(m.group(9)),
     }
+
+
+def verify_hm_decode(hm_dec: str, bs_path: Path, rec_path: Path, dec_yuv: Path):
+    p = subprocess.run([hm_dec, "-b", str(bs_path), "-o", str(dec_yuv)], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"TAppDecoder failed rc={p.returncode}: {(p.stderr or p.stdout).strip()}")
+    if dec_yuv.read_bytes() != rec_path.read_bytes():
+        raise RuntimeError(f"HM decode mismatch for {bs_path} vs {rec_path}")
 
 
 def main() -> int:
@@ -143,7 +173,8 @@ def main() -> int:
     parser.add_argument("--set", dest="dataset_set", choices=["quick_9f", "full_90f"], default="quick_9f")
     parser.add_argument("--encoder", default=str(DEFAULT_ENCODER))
     parser.add_argument("--stats-encoder", default="", help="Optional EDABK_ENABLE_BENCH_COUNTERS=ON binary")
-    parser.add_argument("--mode", choices=["exact", "turbo"], default="exact")
+    parser.add_argument("--hm-decoder", default=find_default_hm_decoder())
+    parser.add_argument("--no-verify-decode", action="store_true", help="Skip TAppDecoder byte-exact check for edabk")
     parser.add_argument("--cfg", default=str(DEFAULT_CFG))
     parser.add_argument("--qps", default="22,27,32,37")
     parser.add_argument("--presets", default="ultrafast,medium,slow")
@@ -157,10 +188,14 @@ def main() -> int:
     cfg = Path(args.cfg).resolve()
     manifest_path = Path(args.manifest).resolve()
     stats_enc = Path(args.stats_encoder).resolve() if args.stats_encoder else None
+    hm_dec = "" if args.no_verify_decode else args.hm_decoder
     for label, p in (("encoder", enc), ("cfg", cfg), ("manifest", manifest_path)):
         if not p.is_file():
             print(f"ERROR: Missing {label}: {p}", file=sys.stderr)
             return 2
+    if hm_dec and not os.path.isfile(hm_dec):
+        print(f"ERROR: Missing hm-decoder: {hm_dec}", file=sys.stderr)
+        return 2
     if stats_enc and not stats_enc.is_file():
         print(f"ERROR: Missing stats-encoder: {stats_enc}", file=sys.stderr)
         return 2
@@ -199,8 +234,8 @@ def main() -> int:
         md_lines = [
             f"# Benchmark Baseline (`{args.dataset_set}`, `{enc.name}`)",
             "",
-            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs edabk | BD-rate YUV vs edabk | TU/CTU | RDOQ/CTU | CABAC_est/CTU |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs edabk | BD-rate YUV vs edabk | TU/CTU | RDOQ/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
 
         bd_accum = {}
@@ -230,6 +265,8 @@ def main() -> int:
                     if kind == "edabk":
                         cmd = [enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp, "-b", bs, "-o", rec]
                         elapsed, peak_mib, _ = run_timed(cmd, rdir)
+                        if hm_dec:
+                            verify_hm_decode(hm_dec, bs, rec, rdir / "hm_dec.yuv")
                         if stats_enc is not None:
                             sdir = rdir / "stats_run"
                             sdir.mkdir()
@@ -268,7 +305,12 @@ def main() -> int:
                     runs.append(row)
                     hw_str = ""
                     if hw_stats:
-                        hw_str = f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f} RDOQ/CTU={hw_stats['rdoq_calls_per_ctu']:.1f} CABAC_est/CTU={hw_stats['cabac_est_calls_per_ctu']:.1f}"
+                        hw_str = (
+                            f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f}"
+                            f" RDOQ/CTU={hw_stats['rdoq_calls_per_ctu']:.1f}"
+                            f" CABAC_est/CTU={hw_stats['cabac_est_calls_per_ctu']:.1f}"
+                            f" CABAC_estBit/CTU={hw_stats['cabac_estbit_calls_per_ctu']:.1f}"
+                        )
                     print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{hw_str}", flush=True)
                 clip_res["configs"][label] = runs
 
@@ -299,8 +341,9 @@ def main() -> int:
                 tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
                 rq_s = f"{hw['rdoq_calls_per_ctu']:.1f}" if hw else "—"
                 cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
+                ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
                 md_lines.append(
-                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {rq_s} | {cb_s} |"
+                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {rq_s} | {cb_s} | {ceb_s} |"
                 )
 
             report["clips"][cname] = clip_res

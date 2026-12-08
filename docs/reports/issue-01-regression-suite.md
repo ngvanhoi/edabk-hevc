@@ -2,7 +2,7 @@
 
 - **GitHub Issue:** [#1 — Đưa bộ hồi quy CLI/I/O và ma trận HM 20.0 vào repo](https://github.com/ngvanhoi/edabk-hevc/issues/1) (`CLOSED`)
 - **Commit trên `main`:** `e995160`
-- **Chuẩn đối chiếu:** External HM Reference Software **Version [20.0]** (`/home/hoinguyen/Documents/Video_Compression/HM/bin/TAppEncoderStatic` & `TAppDecoderStatic`)
+- **Chuẩn đối chiếu:** External HM Reference Software **Version [20.0]** (`../HM/bin/TAppEncoderStatic` & `TAppDecoderStatic`)
 
 ---
 

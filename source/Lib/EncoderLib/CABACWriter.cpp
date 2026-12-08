@@ -1003,6 +1003,7 @@ void CABACWriter::estBit(estBitsSbacStruct* estBitsSbac,
                          ChannelType        chType,
                          COEFF_SCAN_TYPE    scanType) const
 {
+  EDABK_BENCH_INC_CABAC_ESTBIT();
   estCBFBit(estBitsSbac);
   estSignificantCoeffGroupMapBit(estBitsSbac, chType);
   estSignificantMapBit(estBitsSbac, width, height, chType);

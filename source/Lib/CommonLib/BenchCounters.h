@@ -12,10 +12,11 @@
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
 struct BenchCounters
 {
-  uint64_t ctuCalls      = 0;
-  uint64_t tuCalls       = 0;
-  uint64_t rdoqCalls     = 0;
-  uint64_t cabacEstCalls = 0;
+  uint64_t ctuCalls         = 0;
+  uint64_t tuCalls          = 0;
+  uint64_t rdoqCalls        = 0;
+  uint64_t cabacEstCalls    = 0;
+  uint64_t cabacEstBitCalls = 0;
 
   static BenchCounters& instance()
   {
@@ -25,22 +26,25 @@ struct BenchCounters
 
   void reset()
   {
-    ctuCalls      = 0;
-    tuCalls       = 0;
-    rdoqCalls     = 0;
-    cabacEstCalls = 0;
+    ctuCalls         = 0;
+    tuCalls          = 0;
+    rdoqCalls        = 0;
+    cabacEstCalls    = 0;
+    cabacEstBitCalls = 0;
   }
 };
 
-#define EDABK_BENCH_INC_CTU()       (++BenchCounters::instance().ctuCalls)
-#define EDABK_BENCH_INC_TU()        (++BenchCounters::instance().tuCalls)
-#define EDABK_BENCH_INC_RDOQ()      (++BenchCounters::instance().rdoqCalls)
-#define EDABK_BENCH_INC_CABAC_EST() (++BenchCounters::instance().cabacEstCalls)
+#define EDABK_BENCH_INC_CTU()          (++BenchCounters::instance().ctuCalls)
+#define EDABK_BENCH_INC_TU()           (++BenchCounters::instance().tuCalls)
+#define EDABK_BENCH_INC_RDOQ()         (++BenchCounters::instance().rdoqCalls)
+#define EDABK_BENCH_INC_CABAC_EST()    (++BenchCounters::instance().cabacEstCalls)
+#define EDABK_BENCH_INC_CABAC_ESTBIT() (++BenchCounters::instance().cabacEstBitCalls)
 #else
-#define EDABK_BENCH_INC_CTU()       ((void)0)
-#define EDABK_BENCH_INC_TU()        ((void)0)
-#define EDABK_BENCH_INC_RDOQ()      ((void)0)
-#define EDABK_BENCH_INC_CABAC_EST() ((void)0)
+#define EDABK_BENCH_INC_CTU()          ((void)0)
+#define EDABK_BENCH_INC_TU()           ((void)0)
+#define EDABK_BENCH_INC_RDOQ()         ((void)0)
+#define EDABK_BENCH_INC_CABAC_EST()    ((void)0)
+#define EDABK_BENCH_INC_CABAC_ESTBIT() ((void)0)
 #endif
 
 #endif

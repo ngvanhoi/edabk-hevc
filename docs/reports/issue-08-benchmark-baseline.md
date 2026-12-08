@@ -9,7 +9,7 @@
 ## 1. Cấu hình phép đo & Bộ dữ liệu
 
 - **Compiler & Build:** `GCC 15.2.0`, `-DCMAKE_BUILD_TYPE=Release` (`EDABK_ENABLE_BENCH_COUNTERS=OFF` để đo thời gian & RAM sạch; bản build riêng `-DEDABK_ENABLE_BENCH_COUNTERS=ON` để đếm `TU_calls/CTU`, `RDOQ_calls/CTU`, `CABAC_est_calls/CTU`).
-- **Tập dữ liệu thật:** 4 clip 4:2:0 8-bit trong `/home/hoinguyen/Documents/Video_Compression/datasets/manifest.json` (`quick_9f`, 9 frame rải đều/clip tại gốc 720p60 & 1080p25; không phóng to từ 416×240):
+- **Tập dữ liệu thật:** 4 clip 4:2:0 8-bit trong `../datasets/manifest.json` (`quick_9f`, 9 frame rải đều/clip tại gốc 720p60 & 1080p25; không phóng to từ 416×240):
   - `FourPeople_720p60` (1280×720, 60 fps)
   - `KristenAndSara_720p60` (1280×720, 60 fps)
   - `PedestrianArea_1080p25` (1920×1080, 25 fps)
@@ -54,7 +54,7 @@
 
 ## 3. Nhận định rút ra cho `--mode=turbo` (#11–#13)
 
-1. **Nút thắt tải tính toán trên phần cứng:** Trung bình mỗi CTU 64×64 của `exact` đang gọi **`~7,300–7,730` lần forward TU/RDOQ** và **`~15,820–16,770` lần ước lượng CABAC**.
+1. **Nút thắt tải tính toán trên phần cứng:** Trung bình mỗi CTU 64×64 của `exact` đang gọi **`~7,300–7,730` lần forward TU/RDOQ** và **`~15,820–16,770` lần ước lượng cú pháp CABAC (`CABAC_est/CTU`)**. Lưu ý từ sau bản cập nhật hậu `#8`: `BenchCounters.h` đếm tách thêm cột **`CABAC_estBit/CTU`** (`CABACWriter::estBit()`, tương đương `~7,300–7,730`/CTU trong vòng RDOQ — nâng tổng số lần chạm CABAC lên **`~23,100–24,500`/CTU**), đồng thời `benchmark_edabk.py` chuẩn hóa `YUV-PSNR` theo công thức JCT-VC `(6*Y + U + V) / 8` và giải mã kiểm chứng `edabk` qua `TAppDecoderStatic`.
 2. **Dư địa nén rộng:** `edabk-hevc exact` đang nén tốt hơn `x265-slow` trung bình **+8.30%** và tốt hơn `x265-medium` **+13.26%** trên 4 clip thật; do đó ngân sách đánh đổi **≤ `+3%..+5%` BD-rate** của `turbo` (#11–#13) vẫn bảo đảm hiệu quả nén vượt `x265-slow`/`medium`.
 
 ---
