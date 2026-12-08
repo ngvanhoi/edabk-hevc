@@ -2,6 +2,7 @@
 
 #include "BinEncoder.h"
 #include "CABACWriter.h"
+#include "CommonLib/BenchCounters.h"
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/Picture.h"
 #include "CommonLib/PictureCodingStructure.h"
@@ -235,6 +236,7 @@ void EncCu::addSplitFlagCost(const Picture& pic,
 
 void EncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd)
 {
+  EDABK_BENCH_INC_CTU();
   const Position ctuOrig = pic.pcs.ctuOrigin(ctuRsAddr);
   const Area     ctuArea(ctuOrig.x, ctuOrig.y, slice.sps.ctuWidth, slice.sps.ctuHeight);
 

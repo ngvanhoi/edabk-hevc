@@ -1,4 +1,5 @@
 #include "TrQuant.h"
+#include "BenchCounters.h"
 #include "ChromaFormat.h"
 #include "ContextModelling.h"
 
@@ -35,6 +36,7 @@ void TrQuant::init(UInt uiMaxTrSize,
 void TrQuant::forwardBlock(const TuQuantParams& params, CPelBuf residual, CoeffBuf coefficients,
                            TCoeff& uiAbsSum, const QpParam& cQP)
 {
+  EDABK_BENCH_INC_TU();
   assert(residual == coefficients);
   const UInt uiWidth  = residual.width;
   const UInt uiHeight = residual.height;

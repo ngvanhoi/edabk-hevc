@@ -5,6 +5,7 @@
  */
 
 #include "EncAppCfg.h"
+#include "CommonLib/BenchCounters.h"
 #include "EncoderLib/EncLib.h"
 #include "EncoderLib/NALWriter.h"
 #include "YuvIO.h"
@@ -136,6 +137,9 @@ int main(int argc, char* argv[])
   }
 
   EncLib encoder;
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+  BenchCounters::instance().reset();
+#endif
   encoder.init(opts.enc);
 
   std::vector<NalUnitPacket> accessUnit;
@@ -187,5 +191,19 @@ int main(int argc, char* argv[])
   std::printf("Total Frames: %d, Total Bits: %llu\n",
               opts.enc.framesToBeEncoded,
               static_cast<unsigned long long>(totalBits));
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+  {
+    const BenchCounters& bc   = BenchCounters::instance();
+    const double         ctus = (bc.ctuCalls > 0u) ? static_cast<double>(bc.ctuCalls) : 1.0;
+    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f\n",
+                static_cast<unsigned long long>(bc.ctuCalls),
+                static_cast<unsigned long long>(bc.tuCalls),
+                static_cast<double>(bc.tuCalls) / ctus,
+                static_cast<unsigned long long>(bc.rdoqCalls),
+                static_cast<double>(bc.rdoqCalls) / ctus,
+                static_cast<unsigned long long>(bc.cabacEstCalls),
+                static_cast<double>(bc.cabacEstCalls) / ctus);
+  }
+#endif
   return 0;
 }

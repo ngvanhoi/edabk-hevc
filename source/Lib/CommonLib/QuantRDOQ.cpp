@@ -1,4 +1,5 @@
 #include "QuantRDOQ.h"
+#include "BenchCounters.h"
 #include "ContextModelling.h"
 
 #include <algorithm>
@@ -115,6 +116,7 @@ void QuantRDOQ::quant(const TuQuantParams& params, CCoeffBuf source, CoeffBuf de
 void QuantRDOQ::rateDistOptQuant(const TuQuantParams& params, CCoeffBuf source, CoeffBuf destination,
                                  TCoeff& uiAbsSum, const QpParam& cQP)
 {
+  EDABK_BENCH_INC_RDOQ();
   const ComponentID compID      = params.compID;
   const TCoeff* plSrcCoeff      = source.buf;
   TCoeff* piDstCoeff            = destination.buf;

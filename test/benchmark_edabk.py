@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""
+Standardized All-Intra Benchmark for edabk-hevc (Issue #8).
+
+Measures on real YUV sequences from datasets/manifest.json:
+  - Wall-clock encode time (s), FPS, Peak RSS (MiB)
+  - Bitrate (kbps @ clip fps), Y-PSNR (dB), YUV-PSNR (dB)
+  - Bjøntegaard BD-rate Y & YUV (%) relative to edabk-hevc exact baseline over QP 22, 27, 32, 37
+  - Fair comparison against libx265 (--tune psnr, aq-mode=0, ipratio=1.0, keyint=1)
+  - Optional FPGA hardware-load counters (TU_calls/CTU, RDOQ_calls/CTU, CABAC_est_calls/CTU)
+    collected from a separate EDABK_ENABLE_BENCH_COUNTERS=ON binary so Release timing is clean.
+"""
+
+import argparse
+import json
+import math
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+EDABK_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_MANIFEST = EDABK_ROOT.parent / "datasets/manifest.json"
+DEFAULT_ENCODER = EDABK_ROOT / "build/bin/EncApp"
+DEFAULT_CFG = EDABK_ROOT / "cfg/encoder_intra_main.cfg"
+HAS_GNU_TIME = Path("/usr/bin/time").is_file()
+
+BENCH_STATS_RE = re.compile(
+    r"BenchStats:\s+CTUs=(\d+)\s+TU_calls=(\d+)\s+TU_calls/CTU=([0-9.]+)\s+"
+    r"RDOQ_calls=(\d+)\s+RDOQ_calls/CTU=([0-9.]+)\s+"
+    r"CABAC_est_calls=(\d+)\s+CABAC_est_calls/CTU=([0-9.]+)"
+)
+
+
+def run_timed(cmd, cwd: Path):
+    if HAS_GNU_TIME:
+        tfile = cwd / "gnu_time.txt"
+        full = ["/usr/bin/time", "-f", "%e %M", "-o", str(tfile)] + [str(x) for x in cmd]
+        t0 = time.perf_counter()
+        p = subprocess.run(full, cwd=str(cwd), capture_output=True, text=True, timeout=1800)
+        wall = time.perf_counter() - t0
+        if p.returncode != 0:
+            raise RuntimeError(f"Command failed rc={p.returncode}: {' '.join(map(str, cmd))}\n{p.stderr}")
+        parts = tfile.read_text(encoding="utf-8").strip().split()
+        elapsed = float(parts[0]) if len(parts) >= 1 else wall
+        peak_mib = (int(parts[1]) / 1024.0) if len(parts) >= 2 else 0.0
+        return elapsed, peak_mib, p.stdout
+    t0 = time.perf_counter()
+    p = subprocess.run([str(x) for x in cmd], cwd=str(cwd), capture_output=True, text=True, timeout=1800)
+    elapsed = time.perf_counter() - t0
+    if p.returncode != 0:
+        raise RuntimeError(f"Command failed rc={p.returncode}: {' '.join(map(str, cmd))}\n{p.stderr}")
+    return elapsed, 0.0, p.stdout
+
+
+def decode_hevc(bs_path: Path, dec_yuv: Path):
+    subprocess.run(
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(bs_path), "-pix_fmt", "yuv420p", str(dec_yuv)],
+        check=True,
+    )
+
+
+def compute_psnr(orig_yuv: Path, rec_yuv: Path, w: int, h: int):
+    cmd = [
+        "ffmpeg", "-hide_banner",
+        "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-i", str(rec_yuv),
+        "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-i", str(orig_yuv),
+        "-lavfi", "psnr", "-f", "null", "-",
+    ]
+    p = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    y_psnr = avg_psnr = 0.0
+    for line in p.stderr.splitlines():
+        if "PSNR " in line and "average:" in line:
+            for tok in line.split():
+                if tok.startswith("y:"):
+                    y_psnr = float(tok[2:])
+                elif tok.startswith("average:"):
+                    avg_psnr = float(tok[8:])
+    return y_psnr, avg_psnr
+
+
+def polyfit_cubic(x, y):
+    n = 4
+    A = [[x[i] ** (3 - j) for j in range(n)] for i in range(n)]
+    b = list(y)
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(A[r][col]))
+        A[col], A[piv] = A[piv], A[col]
+        b[col], b[piv] = b[piv], b[col]
+        for r in range(col + 1, n):
+            factor = A[r][col] / A[col][col]
+            for k in range(col, n):
+                A[r][k] -= factor * A[col][k]
+            b[r] -= factor * b[col]
+    coeffs = [0.0] * n
+    for r in range(n - 1, -1, -1):
+        s = b[r] - sum(A[r][k] * coeffs[k] for k in range(r + 1, n))
+        coeffs[r] = s / A[r][r]
+    return coeffs
+
+
+def poly_int(coeffs, x):
+    return coeffs[0] * (x ** 4) / 4.0 + coeffs[1] * (x ** 3) / 3.0 + coeffs[2] * (x ** 2) / 2.0 + coeffs[3] * x
+
+
+def bjontegaard_bdrate(r1, psnr1, r2, psnr2):
+    if len(r1) < 4 or len(r2) < 4:
+        return None
+    p1 = sorted(zip(psnr1, [math.log10(r) for r in r1]))
+    p2 = sorted(zip(psnr2, [math.log10(r) for r in r2]))
+    x1, y1 = [t[0] for t in p1], [t[1] for t in p1]
+    x2, y2 = [t[0] for t in p2], [t[1] for t in p2]
+    c1 = polyfit_cubic(x1, y1)
+    c2 = polyfit_cubic(x2, y2)
+    lo = max(min(x1), min(x2))
+    hi = min(max(x1), max(x2))
+    if hi <= lo:
+        return None
+    avg_diff = ((poly_int(c2, hi) - poly_int(c2, lo)) - (poly_int(c1, hi) - poly_int(c1, lo))) / (hi - lo)
+    return (10.0 ** avg_diff - 1.0) * 100.0
+
+
+def parse_bench_stats(stdout: str):
+    m = BENCH_STATS_RE.search(stdout)
+    if not m:
+        return None
+    return {
+        "ctus": int(m.group(1)),
+        "tu_calls": int(m.group(2)),
+        "tu_calls_per_ctu": float(m.group(3)),
+        "rdoq_calls": int(m.group(4)),
+        "rdoq_calls_per_ctu": float(m.group(5)),
+        "cabac_est_calls": int(m.group(6)),
+        "cabac_est_calls_per_ctu": float(m.group(7)),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Standardized CPU/RAM/BD-rate/HW-load benchmark for edabk-hevc.")
+    parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
+    parser.add_argument("--set", dest="dataset_set", choices=["quick_9f", "full_90f"], default="quick_9f")
+    parser.add_argument("--encoder", default=str(DEFAULT_ENCODER))
+    parser.add_argument("--stats-encoder", default="", help="Optional EDABK_ENABLE_BENCH_COUNTERS=ON binary")
+    parser.add_argument("--mode", choices=["exact", "turbo"], default="exact")
+    parser.add_argument("--cfg", default=str(DEFAULT_CFG))
+    parser.add_argument("--qps", default="22,27,32,37")
+    parser.add_argument("--presets", default="ultrafast,medium,slow")
+    parser.add_argument("--clips", default="", help="Optional comma-separated clip name filter")
+    parser.add_argument("--no-x265", action="store_true")
+    parser.add_argument("--json-out", default="")
+    parser.add_argument("--md-out", default="")
+    args = parser.parse_args()
+
+    enc = Path(args.encoder).resolve()
+    cfg = Path(args.cfg).resolve()
+    manifest_path = Path(args.manifest).resolve()
+    stats_enc = Path(args.stats_encoder).resolve() if args.stats_encoder else None
+    for label, p in (("encoder", enc), ("cfg", cfg), ("manifest", manifest_path)):
+        if not p.is_file():
+            print(f"ERROR: Missing {label}: {p}", file=sys.stderr)
+            return 2
+    if stats_enc and not stats_enc.is_file():
+        print(f"ERROR: Missing stats-encoder: {stats_enc}", file=sys.stderr)
+        return 2
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries = manifest[args.dataset_set]
+    if args.clips:
+        wanted = {c.strip() for c in args.clips.split(",") if c.strip()}
+        entries = [e for e in entries if e["name"] in wanted]
+    if not entries:
+        print("ERROR: No clips selected.", file=sys.stderr)
+        return 2
+
+    qps = [int(q.strip()) for q in args.qps.split(",") if q.strip()]
+    presets = [p.strip() for p in args.presets.split(",") if p.strip()]
+
+    with tempfile.TemporaryDirectory(prefix="edabk_bench_") as tmp_str:
+        work = Path(tmp_str)
+
+        # Warm-up 1 frame on first clip at QP 32
+        first = entries[0]
+        wdir = work / "warmup"
+        wdir.mkdir()
+        run_timed([enc, "-c", cfg, "-i", first["file"], "-wdt", first["width"], "-hgt", first["height"],
+                   "-fr", first["fps"], "-f", 1, "-q", 32, "-b", wdir / "w.bin"], wdir)
+
+        report = {
+            "dataset_set": args.dataset_set,
+            "qps": qps,
+            "encoder": str(enc),
+            "stats_encoder": str(stats_enc) if stats_enc else None,
+            "clips": {},
+            "summary": {},
+        }
+
+        md_lines = [
+            f"# Benchmark Baseline (`{args.dataset_set}`, `{enc.name}`)",
+            "",
+            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs edabk | BD-rate YUV vs edabk | TU/CTU | RDOQ/CTU | CABAC_est/CTU |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+
+        bd_accum = {}
+        for clip in entries:
+            cname = clip["name"]
+            yuv = Path(clip["file"])
+            w, h, fps, frames = clip["width"], clip["height"], clip["fps"], clip["frames"]
+            clip_res = {"width": w, "height": h, "fps": fps, "frames": frames, "configs": {}, "bdrate_vs_edabk": {}}
+
+            cfgs_to_run = [("edabk-hevc (1T)", "edabk", None, True)]
+            if not args.no_x265:
+                for p in presets:
+                    cfgs_to_run.append((f"x265-{p} (1T)", "x265", p, True))
+                cfgs_to_run.append(("x265-medium (MT)", "x265", "medium", False))
+
+            for label, kind, preset, single_thread in cfgs_to_run:
+                run_qps = qps if single_thread else ([32] if 32 in qps else [qps[len(qps) // 2]])
+                runs = []
+                for qp in run_qps:
+                    tag = f"{cname}_{label.replace(' ', '_').replace('(', '').replace(')', '')}_qp{qp}"
+                    rdir = work / tag
+                    rdir.mkdir(parents=True, exist_ok=True)
+                    bs = rdir / "out.hevc"
+                    rec = rdir / "rec.yuv"
+                    hw_stats = None
+
+                    if kind == "edabk":
+                        cmd = [enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp, "-b", bs, "-o", rec]
+                        elapsed, peak_mib, _ = run_timed(cmd, rdir)
+                        if stats_enc is not None:
+                            sdir = rdir / "stats_run"
+                            sdir.mkdir()
+                            scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp, "-b", sdir / "s.hevc"]
+                            _, _, sout = run_timed(scmd, sdir)
+                            hw_stats = parse_bench_stats(sout)
+                    else:
+                        xparams = f"aq-mode=0:ipratio=1.0:keyint=1:min-keyint=1:qp={qp}:log-level=error"
+                        if single_thread:
+                            xparams += ":pools=none:frame-threads=1:wpp=0"
+                        cmd = [
+                            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                            "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", str(fps), "-i", yuv,
+                            "-c:v", "libx265", "-preset", preset, "-tune", "psnr", "-x265-params", xparams,
+                            "-f", "hevc", bs,
+                        ]
+                        elapsed, peak_mib, _ = run_timed(cmd, rdir)
+                        decode_hevc(bs, rec)
+
+                    bs_bytes = bs.stat().st_size
+                    bitrate_kbps = (bs_bytes * 8.0) / (frames / float(fps)) / 1000.0
+                    enc_fps = frames / max(elapsed, 1e-6)
+                    y_psnr, yuv_psnr = compute_psnr(yuv, rec, w, h)
+                    row = {
+                        "qp": qp,
+                        "elapsed_s": round(elapsed, 3),
+                        "fps": round(enc_fps, 2),
+                        "peak_mib": round(peak_mib, 1),
+                        "bytes": bs_bytes,
+                        "bitrate_kbps": round(bitrate_kbps, 2),
+                        "y_psnr_db": round(y_psnr, 3),
+                        "yuv_psnr_db": round(yuv_psnr, 3),
+                    }
+                    if hw_stats:
+                        row["hw_stats"] = hw_stats
+                    runs.append(row)
+                    hw_str = ""
+                    if hw_stats:
+                        hw_str = f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f} RDOQ/CTU={hw_stats['rdoq_calls_per_ctu']:.1f} CABAC_est/CTU={hw_stats['cabac_est_calls_per_ctu']:.1f}"
+                    print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{hw_str}", flush=True)
+                clip_res["configs"][label] = runs
+
+            anchor = clip_res["configs"]["edabk-hevc (1T)"]
+            a_rates = [r["bitrate_kbps"] for r in anchor]
+            a_y = [r["y_psnr_db"] for r in anchor]
+            a_yuv = [r["yuv_psnr_db"] for r in anchor]
+
+            for label, runs in clip_res["configs"].items():
+                if label == "edabk-hevc (1T)":
+                    bd_y, bd_yuv = 0.0, 0.0
+                elif len(runs) == 4 and len(anchor) == 4:
+                    bd_y = bjontegaard_bdrate(a_rates, a_y, [r["bitrate_kbps"] for r in runs], [r["y_psnr_db"] for r in runs])
+                    bd_yuv = bjontegaard_bdrate(a_rates, a_yuv, [r["bitrate_kbps"] for r in runs], [r["yuv_psnr_db"] for r in runs])
+                    clip_res["bdrate_vs_edabk"][label] = {
+                        "bd_rate_y_pct": round(bd_y, 2) if bd_y is not None else None,
+                        "bd_rate_yuv_pct": round(bd_yuv, 2) if bd_yuv is not None else None,
+                    }
+                    if bd_y is not None:
+                        bd_accum.setdefault(label, []).append((bd_y, bd_yuv))
+                else:
+                    bd_y = bd_yuv = None
+
+                r32 = next((r for r in runs if r["qp"] == 32), runs[0])
+                hw = r32.get("hw_stats")
+                bd_y_str = f"{bd_y:+.2f}%" if bd_y is not None else "—"
+                bd_yuv_str = f"{bd_yuv:+.2f}%" if bd_yuv is not None else "—"
+                tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
+                rq_s = f"{hw['rdoq_calls_per_ctu']:.1f}" if hw else "—"
+                cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
+                md_lines.append(
+                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {rq_s} | {cb_s} |"
+                )
+
+            report["clips"][cname] = clip_res
+
+        avg_bd = {}
+        print("\n=== AVERAGE BD-RATE vs edabk-hevc (0.00%) ===")
+        for label, vals in bd_accum.items():
+            my = sum(v[0] for v in vals) / len(vals)
+            myuv = sum(v[1] for v in vals) / len(vals)
+            avg_bd[label] = {"avg_bd_rate_y_pct": round(my, 2), "avg_bd_rate_yuv_pct": round(myuv, 2)}
+            print(f"  {label:20s}: Y={my:+.2f}%, YUV={myuv:+.2f}%")
+        report["summary"]["avg_bdrate_vs_edabk"] = avg_bd
+
+        if args.json_out:
+            Path(args.json_out).write_text(json.dumps(report, indent=2), encoding="utf-8")
+        if args.md_out:
+            Path(args.md_out).write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

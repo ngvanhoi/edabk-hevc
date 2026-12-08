@@ -2,6 +2,7 @@
 // PictureCodingStructure / CodingUnit through BinEncIf and Contexts.
 #include "CABACWriter.h"
 
+#include "CommonLib/BenchCounters.h"
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/ContextModelling.h"
 #include "CommonLib/ContextTables.h"
@@ -736,6 +737,7 @@ UInt CABACWriter::estimateIntraSubtreeBits(const CodingUnit&       cu,
                                            const Int               lumaPred[3],
                                            const IntraCoeffSource& coeffs)
 {
+  EDABK_BENCH_INC_CABAC_EST();
   static_assert(NUM_MOST_PROBABLE_MODES == 3, "Expected 3 MPM candidates in HEVC");
   m_binEncoder.resetBits();
 
@@ -780,6 +782,7 @@ UInt CABACWriter::estimateIntraChromaBlockBits(const CodingUnit& cu,
                                                const Slice&      slice,
                                                UInt              /*zOrderInCtu*/)
 {
+  EDABK_BENCH_INC_CABAC_EST();
   m_binEncoder.resetBits();
   if (cbf)
   {
@@ -793,6 +796,7 @@ void CABACWriter::estimateIntraCuBits(const CodingUnit&       cu,
                                       const Int               lumaPreds[4][3],
                                       const IntraCoeffSource& coeffs)
 {
+  EDABK_BENCH_INC_CABAC_EST();
   m_binEncoder.resetBits();
 
   if (cu.cuDepth == slice.sps.log2DiffMaxMinCodingBlockSize)
@@ -817,6 +821,7 @@ void CABACWriter::estimateIntraCuBits(const CodingUnit&       cu,
 
 UInt CABACWriter::estimateLumaModeBits(const BinEncIf& prevBest, UInt mode, const Int mpm[3])
 {
+  EDABK_BENCH_INC_CABAC_EST();
   static_assert(NUM_MOST_PROBABLE_MODES == 3, "Expected 3 MPM candidates in HEVC");
   m_binEncoder.loadIntraDirMode(prevBest, CHANNEL_TYPE_LUMA);
   m_binEncoder.resetBits();

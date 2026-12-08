@@ -15,6 +15,11 @@ endif()
 if( CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" )
   option( USE_ADDRESS_SANITIZER "Compile and link with -fsanitize=address" OFF )
 endif()
+option( EDABK_ENABLE_BENCH_COUNTERS "Enable optional hardware-load counters (TU/RDOQ/CABAC per CTU)" OFF )
+
+if( EDABK_ENABLE_BENCH_COUNTERS )
+  add_compile_definitions( EDABK_ENABLE_BENCH_COUNTERS=1 )
+endif()
 
 set( CMAKE_CXX_STANDARD 17 )
 set( CMAKE_CXX_STANDARD_REQUIRED ON )
