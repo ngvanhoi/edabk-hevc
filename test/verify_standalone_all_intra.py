@@ -19,10 +19,25 @@ import tempfile
 
 
 EDABK_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def find_default_hm_bin(name: str, env_var: str, fallback: str) -> str:
+    env_val = os.environ.get(env_var, "")
+    if env_val and os.path.isfile(env_val):
+        return env_val
+    parent = os.path.dirname(EDABK_ROOT)
+    for cand in (
+        os.path.join(parent, "HM", "bin", f"{name}Static"),
+        os.path.join(parent, "HEVC_reference_software", "bin", f"{name}Static"),
+        fallback,
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return fallback
+
+
 DEFAULT_CFG = os.path.join(EDABK_ROOT, "cfg", "encoder_intra_main.cfg")
 DEFAULT_ENCODER = os.path.join(EDABK_ROOT, "build", "bin", "EncApp")
-DEFAULT_HM_ENC = "/tmp/hm20_ref_src/bin/ninja/gcc-15.2/x86_64/release/TAppEncoder"
-DEFAULT_HM_DEC = "/tmp/hm20_ref_src/bin/ninja/gcc-15.2/x86_64/release/TAppDecoder"
+DEFAULT_HM_ENC = find_default_hm_bin("TAppEncoder", "HM_ENCODER", "/tmp/hm20_ref_src/bin/ninja/gcc-15.2/x86_64/release/TAppEncoder")
+DEFAULT_HM_DEC = find_default_hm_bin("TAppDecoder", "HM_DECODER", "/tmp/hm20_ref_src/bin/ninja/gcc-15.2/x86_64/release/TAppDecoder")
 
 
 def sha256_file(path: str) -> str:

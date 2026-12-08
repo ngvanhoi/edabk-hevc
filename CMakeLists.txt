@@ -48,3 +48,12 @@ add_subdirectory( "source/App/ModelTests" )
 
 enable_testing()
 add_test( NAME ModelTests COMMAND ModelTests )
+
+find_package( Python3 COMPONENTS Interpreter QUIET )
+if( Python3_Interpreter_FOUND )
+  add_test(
+    NAME CliIoRegression
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/test_cli_io.py"
+            --encoder $<TARGET_FILE:EncApp>
+  )
+endif()
