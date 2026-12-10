@@ -425,41 +425,9 @@ bool validateAndFinalize(EncAppOptions& opts, std::string& errMsg)
     errMsg = "Missing or invalid SourceWidth/SourceHeight";
     return false;
   }
-  if (opts.enc.framesToBeEncoded <= 0)
-  {
-    errMsg = "FramesToBeEncoded must be > 0";
-    return false;
-  }
-  if (opts.enc.frameRate <= 0)
-  {
-    errMsg = "FrameRate must be > 0";
-    return false;
-  }
   if (opts.frameSkip < 0)
   {
     errMsg = "FrameSkip must be >= 0";
-    return false;
-  }
-  if (opts.enc.qp < 0 || opts.enc.qp > 51)
-  {
-    errMsg = "QP must be in [0, 51]";
-    return false;
-  }
-  if (opts.enc.loopFilterBetaOffsetDiv2 < -6 || opts.enc.loopFilterBetaOffsetDiv2 > 6
-      || opts.enc.loopFilterTcOffsetDiv2 < -6 || opts.enc.loopFilterTcOffsetDiv2 > 6)
-  {
-    errMsg = "LoopFilterBetaOffset_div2 and LoopFilterTcOffset_div2 must be in [-6, 6]";
-    return false;
-  }
-  if (opts.enc.saoEncodingRate < 0.0 || opts.enc.saoEncodingRate > 1.0
-      || opts.enc.saoEncodingRateChroma < 0.0 || opts.enc.saoEncodingRateChroma > 1.0)
-  {
-    errMsg = "SAOEncodingRate and SAOEncodingRateChroma must be in [0, 1]";
-    return false;
-  }
-  if (opts.enc.decodingRefreshType < 0 || opts.enc.decodingRefreshType > 2)
-  {
-    errMsg = "EncApp currently supports DecodingRefreshType in [0, 2] only";
     return false;
   }
   if (opts.conformanceWindowMode != 0 && opts.conformanceWindowMode != 1)
@@ -467,12 +435,7 @@ bool validateAndFinalize(EncAppOptions& opts, std::string& errMsg)
     errMsg = "EncApp currently supports ConformanceWindowMode 0 or 1 only";
     return false;
   }
-  if (opts.enc.profile != "main")
-  {
-    errMsg = "EncApp currently supports Profile=main only (got '" + opts.enc.profile + "')";
-    return false;
-  }
-  if (opts.enc.internalBitDepth != 8 || opts.inputBitDepth != 8)
+  if (opts.inputBitDepth != 8)
   {
     errMsg = "EncApp currently supports 8-bit 4:2:0 only";
     return false;
@@ -487,57 +450,19 @@ bool validateAndFinalize(EncAppOptions& opts, std::string& errMsg)
     errMsg = "SourceWidth and SourceHeight must be even for 4:2:0 chroma format";
     return false;
   }
-  if (opts.enc.gopSize != 1 || opts.enc.intraPeriod != 1)
-  {
-    errMsg = "EncApp currently supports All-Intra (GOPSize=1, IntraPeriod=1) only";
-    return false;
-  }
-  if (opts.enc.maxCUWidth != 64u || opts.enc.maxCUHeight != 64u)
-  {
-    errMsg = "EncApp currently supports 64x64 CTU (MaxCUWidth=64, MaxCUHeight=64) only";
-    return false;
-  }
-  if (opts.enc.maxPartitionDepth < 1u || opts.enc.maxPartitionDepth > 4u)
-  {
-    errMsg = "MaxPartitionDepth must be in [1, 4]";
-    return false;
-  }
-  const UInt log2MinCuSize = 6u - (opts.enc.maxPartitionDepth - 1u);
-  if (opts.enc.quadtreeTULog2MinSize < 2u || opts.enc.quadtreeTULog2MinSize > 5u
-      || opts.enc.quadtreeTULog2MinSize >= log2MinCuSize)
-  {
-    errMsg = "QuadtreeTULog2MinSize must be in [2, 5] and strictly smaller than log2(MinCUSize)";
-    return false;
-  }
-  if (opts.enc.quadtreeTULog2MaxSize < opts.enc.quadtreeTULog2MinSize || opts.enc.quadtreeTULog2MaxSize > 5u)
-  {
-    errMsg = "QuadtreeTULog2MaxSize must be in [QuadtreeTULog2MinSize, 5]";
-    return false;
-  }
-  const UInt maxTuDepthBound = (6u - opts.enc.quadtreeTULog2MinSize) + 1u;
-  if (opts.enc.quadtreeTUMaxDepthIntra < 1u || opts.enc.quadtreeTUMaxDepthIntra > maxTuDepthBound
-      || opts.enc.quadtreeTUMaxDepthInter < 1u || opts.enc.quadtreeTUMaxDepthInter > maxTuDepthBound)
-  {
-    errMsg = "QuadtreeTUMaxDepthIntra/Inter must be in [1, " + std::to_string(maxTuDepthBound) + "]";
-    return false;
-  }
-  if (opts.enc.log2MaxTransformSkipBlockSize != 2u)
-  {
-    errMsg = "EncApp currently supports TransformSkipLog2MaxSize=2 (4x4) only";
-    return false;
-  }
 
-  const Int minCuSize = static_cast<Int>(opts.enc.maxCUHeight >> (opts.enc.maxPartitionDepth - 1u));
-  const Int minMult   = std::max(8, minCuSize);
-  opts.enc.sourceWidth  = opts.inputWidth;
-  opts.enc.sourceHeight = opts.inputHeight;
-  opts.enc.confWinLeft  = 0;
-  opts.enc.confWinRight = 0;
-  opts.enc.confWinTop   = 0;
+  opts.enc.sourceWidth   = opts.inputWidth;
+  opts.enc.sourceHeight  = opts.inputHeight;
+  opts.enc.confWinLeft   = 0;
+  opts.enc.confWinRight  = 0;
+  opts.enc.confWinTop    = 0;
   opts.enc.confWinBottom = 0;
 
-  if (opts.conformanceWindowMode == 1)
+  if (opts.conformanceWindowMode == 1 && opts.enc.maxCUHeight == 64u
+      && opts.enc.maxPartitionDepth >= 1u && opts.enc.maxPartitionDepth <= 4u)
   {
+    const Int minCuSize = static_cast<Int>(opts.enc.maxCUHeight >> (opts.enc.maxPartitionDepth - 1u));
+    const Int minMult   = std::max(8, minCuSize);
     if (opts.enc.sourceWidth % minMult != 0)
     {
       opts.enc.confWinRight = ((opts.enc.sourceWidth / minMult) + 1) * minMult - opts.enc.sourceWidth;
@@ -549,13 +474,7 @@ bool validateAndFinalize(EncAppOptions& opts, std::string& errMsg)
       opts.enc.sourceHeight += opts.enc.confWinBottom;
     }
   }
-  if ((opts.enc.sourceWidth % minMult) != 0 || (opts.enc.sourceHeight % minMult) != 0)
-  {
-    errMsg = "Picture width/height must be a multiple of " + std::to_string(minMult)
-           + " (or use --ConformanceWindowMode=1)";
-    return false;
-  }
-  return true;
+  return validateEncCfg(opts.enc, errMsg);
 }
 } // namespace
 

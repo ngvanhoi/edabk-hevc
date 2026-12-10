@@ -74,6 +74,8 @@ struct EncFrameStats
   UInt64      bits        = 0;
 };
 
+bool validateEncCfg(const EncCfg& cfg, std::string& errMsg);
+
 class EncLib
 {
 public:
@@ -83,7 +85,7 @@ public:
   EncLib(const EncLib&)            = delete;
   EncLib& operator=(const EncLib&) = delete;
 
-  void init(const EncCfg& cfg);
+  bool init(const EncCfg& cfg, std::string* errMsg = nullptr);
   void destroy();
 
   void encodePicture(Int                                             poc,

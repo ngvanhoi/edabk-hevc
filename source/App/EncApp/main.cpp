@@ -140,7 +140,11 @@ int main(int argc, char* argv[])
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   BenchCounters::instance().reset();
 #endif
-  encoder.init(opts.enc);
+  if (!encoder.init(opts.enc, &errMsg))
+  {
+    std::cerr << "Error: " << errMsg << "\n";
+    return 1;
+  }
 
   std::vector<NalUnitPacket> accessUnit;
   Picture                    recPic;

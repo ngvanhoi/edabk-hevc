@@ -280,14 +280,144 @@ EncLib::~EncLib()
   destroy();
 }
 
-void EncLib::init(const EncCfg& cfg)
+bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
 {
+  errMsg.clear();
+  if (cfg.sourceWidth <= 0 || cfg.sourceHeight <= 0)
+  {
+    errMsg = "SourceWidth and SourceHeight must be > 0";
+    return false;
+  }
+  if ((cfg.sourceWidth & 1) != 0 || (cfg.sourceHeight & 1) != 0)
+  {
+    errMsg = "SourceWidth and SourceHeight must be even for 4:2:0 chroma format";
+    return false;
+  }
+  if (cfg.confWinLeft < 0 || cfg.confWinRight < 0 || cfg.confWinTop < 0 || cfg.confWinBottom < 0
+      || (cfg.confWinLeft & 1) != 0 || (cfg.confWinRight & 1) != 0
+      || (cfg.confWinTop & 1) != 0 || (cfg.confWinBottom & 1) != 0)
+  {
+    errMsg = "Conformance window offsets must be non-negative and even for 4:2:0 chroma format";
+    return false;
+  }
+  if (static_cast<Int64>(cfg.confWinLeft) + cfg.confWinRight >= cfg.sourceWidth
+      || static_cast<Int64>(cfg.confWinTop) + cfg.confWinBottom >= cfg.sourceHeight)
+  {
+    errMsg = "Conformance window offsets exceed picture dimensions";
+    return false;
+  }
+  if (cfg.framesToBeEncoded <= 0)
+  {
+    errMsg = "FramesToBeEncoded must be > 0";
+    return false;
+  }
+  if (cfg.frameRate <= 0)
+  {
+    errMsg = "FrameRate must be > 0";
+    return false;
+  }
+  if (cfg.qp < 0 || cfg.qp > 51)
+  {
+    errMsg = "QP must be in [0, 51]";
+    return false;
+  }
+  if (cfg.loopFilterBetaOffsetDiv2 < -6 || cfg.loopFilterBetaOffsetDiv2 > 6
+      || cfg.loopFilterTcOffsetDiv2 < -6 || cfg.loopFilterTcOffsetDiv2 > 6)
+  {
+    errMsg = "LoopFilterBetaOffset_div2 and LoopFilterTcOffset_div2 must be in [-6, 6]";
+    return false;
+  }
+  if (!std::isfinite(cfg.saoEncodingRate) || cfg.saoEncodingRate < 0.0 || cfg.saoEncodingRate > 1.0
+      || !std::isfinite(cfg.saoEncodingRateChroma) || cfg.saoEncodingRateChroma < 0.0
+      || cfg.saoEncodingRateChroma > 1.0)
+  {
+    errMsg = "SAOEncodingRate and SAOEncodingRateChroma must be finite and in [0, 1]";
+    return false;
+  }
+  if (cfg.decodingRefreshType < 0 || cfg.decodingRefreshType > 2)
+  {
+    errMsg = "EncLib currently supports DecodingRefreshType in [0, 2] only";
+    return false;
+  }
+  if (cfg.profile != "main")
+  {
+    errMsg = "EncLib currently supports Profile=main only (got '" + cfg.profile + "')";
+    return false;
+  }
+  if (cfg.internalBitDepth != 8)
+  {
+    errMsg = "EncLib currently supports 8-bit internal bit depth only";
+    return false;
+  }
+  if (cfg.gopSize != 1 || cfg.intraPeriod != 1)
+  {
+    errMsg = "EncLib currently supports All-Intra (GOPSize=1, IntraPeriod=1) only";
+    return false;
+  }
+  if (cfg.maxCUWidth != 64u || cfg.maxCUHeight != 64u)
+  {
+    errMsg = "EncLib currently supports 64x64 CTU (MaxCUWidth=64, MaxCUHeight=64) only";
+    return false;
+  }
+  if (cfg.maxPartitionDepth < 1u || cfg.maxPartitionDepth > 4u)
+  {
+    errMsg = "MaxPartitionDepth must be in [1, 4]";
+    return false;
+  }
+  const UInt log2MinCuSize = 6u - (cfg.maxPartitionDepth - 1u);
+  if (cfg.quadtreeTULog2MinSize < 2u || cfg.quadtreeTULog2MinSize > 5u
+      || cfg.quadtreeTULog2MinSize >= log2MinCuSize)
+  {
+    errMsg = "QuadtreeTULog2MinSize must be in [2, 5] and strictly smaller than log2(MinCUSize)";
+    return false;
+  }
+  if (cfg.quadtreeTULog2MaxSize < cfg.quadtreeTULog2MinSize || cfg.quadtreeTULog2MaxSize > 5u)
+  {
+    errMsg = "QuadtreeTULog2MaxSize must be in [QuadtreeTULog2MinSize, 5]";
+    return false;
+  }
+  const UInt maxTuDepthBound = (6u - cfg.quadtreeTULog2MinSize) + 1u;
+  if (cfg.quadtreeTUMaxDepthIntra < 1u || cfg.quadtreeTUMaxDepthIntra > maxTuDepthBound
+      || cfg.quadtreeTUMaxDepthInter < 1u || cfg.quadtreeTUMaxDepthInter > maxTuDepthBound)
+  {
+    errMsg = "QuadtreeTUMaxDepthIntra/Inter must be in [1, " + std::to_string(maxTuDepthBound) + "]";
+    return false;
+  }
+  if (cfg.log2MaxTransformSkipBlockSize != 2u)
+  {
+    errMsg = "EncLib currently supports TransformSkipLog2MaxSize=2 (4x4) only";
+    return false;
+  }
+
+  const Int minCuSize = static_cast<Int>(cfg.maxCUHeight >> (cfg.maxPartitionDepth - 1u));
+  const Int minMult   = std::max(8, minCuSize);
+  if ((cfg.sourceWidth % minMult) != 0 || (cfg.sourceHeight % minMult) != 0)
+  {
+    errMsg = "Picture width/height must be a multiple of " + std::to_string(minMult)
+           + " (or use --ConformanceWindowMode=1)";
+    return false;
+  }
+  return true;
+}
+
+bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
+{
+  std::string localErr;
+  if (!validateEncCfg(cfg, localErr))
+  {
+    if (errMsg)
+    {
+      *errMsg = localErr;
+    }
+    return false;
+  }
+  if (errMsg)
+  {
+    errMsg->clear();
+  }
+
   destroy();
   m_impl->cfg = cfg;
-
-  assert(cfg.internalBitDepth == 8 && "EncLib supports 8-bit internal bit depth");
-  assert(cfg.gopSize == 1 && "EncLib supports All-Intra GOPSize == 1");
-  assert(cfg.maxCUWidth == 64 && cfg.maxCUHeight == 64);
 
   initROM();
   populateSequenceAndPictureParams(cfg, m_impl->vps, m_impl->sps, m_impl->pps);
@@ -317,6 +447,7 @@ void EncLib::init(const EncCfg& cfg)
 
   m_impl->lastIDR     = 0;
   m_impl->initialized = true;
+  return true;
 }
 
 void EncLib::destroy()

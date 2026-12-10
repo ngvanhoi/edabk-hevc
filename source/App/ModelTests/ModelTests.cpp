@@ -24,7 +24,9 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -344,8 +346,9 @@ void verifyEncLibDeterminism(const EncCfg& cfg)
 
   auto runEncode = [&]() -> std::pair<std::string, std::vector<Pel>>
   {
-    EncLib encoder;
-    encoder.init(cfg);
+    EncLib      encoder;
+    std::string errMsg;
+    TEST_CHECK(encoder.init(cfg, &errMsg));
 
     std::ostringstream bsStream;
     std::vector<Pel>   allRec;
@@ -538,6 +541,107 @@ void testEncAppCfgScopeValidation()
   }
 }
 
+void testEncLibInitReleaseValidation()
+{
+  auto makeValidCfg = []() -> EncCfg
+  {
+    EncCfg cfg;
+    cfg.sourceWidth       = 64;
+    cfg.sourceHeight      = 64;
+    cfg.framesToBeEncoded = 1;
+    cfg.qp                = 32;
+    return cfg;
+  };
+
+  auto expectRejected = [&](const std::function<void(EncCfg&)>& mutate)
+  {
+    EncCfg      cfg = makeValidCfg();
+    mutate(cfg);
+    std::string errMsg;
+    TEST_CHECK(!validateEncCfg(cfg, errMsg));
+    TEST_CHECK(!errMsg.empty());
+
+    EncLib      enc;
+    std::string initErr;
+    TEST_CHECK(!enc.init(cfg, &initErr));
+    TEST_CHECK(initErr == errMsg);
+  };
+
+  expectRejected([](EncCfg& c) { c.internalBitDepth = 10; });
+  expectRejected([](EncCfg& c) { c.gopSize = 4; });
+  expectRejected([](EncCfg& c) { c.intraPeriod = 32; });
+  expectRejected([](EncCfg& c) { c.profile = "main10"; });
+  expectRejected([](EncCfg& c) { c.sourceWidth = 0; });
+  expectRejected([](EncCfg& c) { c.sourceHeight = 65; });
+  expectRejected([](EncCfg& c) { c.sourceWidth = 66; }); // not multiple of minMult=8
+  expectRejected([](EncCfg& c) { c.confWinRight = -2; });
+  expectRejected([](EncCfg& c) { c.confWinRight = 3; });
+  expectRejected([](EncCfg& c) { c.confWinLeft = 32; c.confWinRight = 32; }); // >= sourceWidth
+  expectRejected([](EncCfg& c) { c.framesToBeEncoded = 0; });
+  expectRejected([](EncCfg& c) { c.frameRate = 0; });
+  expectRejected([](EncCfg& c) { c.qp = -1; });
+  expectRejected([](EncCfg& c) { c.qp = 52; });
+  expectRejected([](EncCfg& c) { c.loopFilterBetaOffsetDiv2 = 7; });
+  expectRejected([](EncCfg& c) { c.loopFilterTcOffsetDiv2 = -7; });
+  expectRejected([](EncCfg& c) { c.saoEncodingRate = -0.1; });
+  expectRejected([](EncCfg& c) { c.saoEncodingRateChroma = std::numeric_limits<Double>::quiet_NaN(); });
+  expectRejected([](EncCfg& c) { c.saoEncodingRate = std::numeric_limits<Double>::infinity(); });
+  expectRejected([](EncCfg& c) { c.decodingRefreshType = 3; });
+  expectRejected([](EncCfg& c) { c.maxCUWidth = 32; });
+  expectRejected([](EncCfg& c) { c.maxCUHeight = 32; });
+  expectRejected([](EncCfg& c) { c.maxPartitionDepth = 0; });
+  expectRejected([](EncCfg& c) { c.maxPartitionDepth = 5; });
+  expectRejected([](EncCfg& c) { c.quadtreeTULog2MinSize = 1; });
+  expectRejected([](EncCfg& c) { c.quadtreeTULog2MinSize = 3; }); // not < log2(MinCU=8)=3
+  expectRejected([](EncCfg& c) { c.quadtreeTULog2MinSize = 3; c.quadtreeTULog2MaxSize = 2; c.maxPartitionDepth = 3; });
+  expectRejected([](EncCfg& c) { c.quadtreeTULog2MaxSize = 6; });
+  expectRejected([](EncCfg& c) { c.quadtreeTUMaxDepthIntra = 0; });
+  expectRejected([](EncCfg& c) { c.quadtreeTUMaxDepthIntra = 6; });
+  expectRejected([](EncCfg& c) { c.quadtreeTUMaxDepthInter = 6; });
+  expectRejected([](EncCfg& c) { c.log2MaxTransformSkipBlockSize = 3; });
+
+  // After a rejected init(), re-initializing with valid cfg succeeds and stays deterministic.
+  const EncCfg validCfg = makeValidCfg();
+  const UInt   w        = static_cast<UInt>(validCfg.sourceWidth);
+  const UInt   h        = static_cast<UInt>(validCfg.sourceHeight);
+  const UInt   cw       = w / 2u;
+  const UInt   ch       = h / 2u;
+  std::vector<Pel> yBuf(w * h, Pel(96));
+  std::vector<Pel> uBuf(cw * ch, Pel(128));
+  std::vector<Pel> vBuf(cw * ch, Pel(128));
+  for (UInt i = 0; i < w * h; ++i)
+  {
+    yBuf[i] = static_cast<Pel>((40 + (i * 7)) % 220);
+  }
+  const std::array<CPelBuf, MAX_NUM_COMPONENT> orgViews = {
+    CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), w, h),
+    CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+  };
+
+  EncLib reused;
+  EncCfg badCfg = validCfg;
+  badCfg.internalBitDepth = 10;
+  std::string err;
+  TEST_CHECK(!reused.init(badCfg, &err));
+  TEST_CHECK(!err.empty());
+  TEST_CHECK(reused.init(validCfg, &err));
+  TEST_CHECK(err.empty());
+
+  EncLib fresh;
+  TEST_CHECK(fresh.init(validCfg));
+
+  std::vector<NalUnitPacket> auA, auB;
+  Picture                    recA, recB;
+  reused.encodePicture(0, orgViews, auA, recA);
+  fresh.encodePicture(0, orgViews, auB, recB);
+
+  std::ostringstream bsA, bsB;
+  writeAnnexB(bsA, auA);
+  writeAnnexB(bsB, auB);
+  TEST_CHECK(!bsA.str().empty() && bsA.str() == bsB.str());
+}
+
 } // namespace
 
 int main()
@@ -550,6 +654,7 @@ int main()
   testStandaloneEncLibDeterminism();
   testNonDefaultCuTuGeometryEncode();
   testEncAppCfgScopeValidation();
+  testEncLibInitReleaseValidation();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }
