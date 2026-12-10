@@ -34,7 +34,6 @@ public:
 
   TurboEncCu(TrQuant&      trQuant,
              const RdCost& rdCost,
-             bool          fastUdiUseMpm         = true,
              bool          enableAllZeroEarlyStop = true);
 
   void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) override;
@@ -97,7 +96,7 @@ private:
     }
   };
 
-  struct TurboCuLeaf
+  struct CuLeaf
   {
     uint32_t                      ctuRsAddr           = 0;
     uint32_t                      sliceStartCtuTsAddr = 0;
@@ -137,48 +136,48 @@ private:
     uint16_t                                      splitLeafCount = 0;
     uint16_t                                      splitRqtCount  = 0;
 
-    std::array<TurboCuLeaf, kMaxLeavesPerCtu>     bestLeaves{};
+    std::array<CuLeaf, kMaxLeavesPerCtu>          bestLeaves{};
     std::array<RQTNode, kMaxRqtNodesPerCtu>       bestRqtPool{};
-    std::array<TurboCuLeaf, kMaxLeavesPerCtu>     splitLeaves{};
+    std::array<CuLeaf, kMaxLeavesPerCtu>          splitLeaves{};
     std::array<RQTNode, kMaxRqtNodesPerCtu>       splitRqtPool{};
   };
 
-  void checkIntraModeTurbo(Picture&      pic,
-                           const Slice&  slice,
-                           UInt          ctuRsAddr,
-                           uint32_t      depth,
-                           PartSize      partSize,
-                           CabacRdState& cabacRd,
-                           CuStackFrame& frame,
-                           bool&         outAllZero);
+  void checkIntraMode(Picture&      pic,
+                      const Slice&  slice,
+                      UInt          ctuRsAddr,
+                      uint32_t      depth,
+                      PartSize      partSize,
+                      CabacRdState& cabacRd,
+                      CuStackFrame& frame,
+                      bool&         outAllZero);
 
   void buildDeterministicRqtDepth1(const Area& cuArea, PartSize partSize, UInt tuLog2Max);
 
-  void estIntraPredLumaTurbo(Picture&      pic,
-                             const Slice&  slice,
-                             uint32_t      cuDepth,
-                             CabacRdState& cabacRd,
-                             Distortion&   outDistY);
+  void estIntraPredLuma(Picture&      pic,
+                        const Slice&  slice,
+                        uint32_t      cuDepth,
+                        CabacRdState& cabacRd,
+                        Distortion&   outDistY);
 
-  void estIntraPredChromaTurbo(Picture&      pic,
-                               const Slice&  slice,
-                               uint32_t      cuDepth,
-                               CabacRdState& cabacRd,
-                               Distortion&   outDistC);
+  void estIntraPredChroma(Picture&      pic,
+                          const Slice&  slice,
+                          uint32_t      cuDepth,
+                          CabacRdState& cabacRd,
+                          Distortion&   outDistC);
 
-  void intraCodingTuBlockTurbo(Picture&      pic,
-                               const Slice&  slice,
-                               ComponentID   compID,
-                               const Area&   tuLumaArea,
-                               UInt          trDepthForCbfCtx,
-                               bool          useTransformSkip,
-                               CPelBuf       origBlk,
-                               PelBuf        recoBlk,
-                               CabacRdState& cabacRd,
-                               TCoeff*       coeffOut,
-                               bool&         cbfOut,
-                               Distortion&   distOut,
-                               Int           default0Save1Load2);
+  void intraCodingTuBlock(Picture&      pic,
+                          const Slice&  slice,
+                          ComponentID   compID,
+                          const Area&   tuLumaArea,
+                          UInt          trDepthForCbfCtx,
+                          bool          useTransformSkip,
+                          CPelBuf       origBlk,
+                          PelBuf        recoBlk,
+                          CabacRdState& cabacRd,
+                          TCoeff*       coeffOut,
+                          bool&         cbfOut,
+                          Distortion&   distOut,
+                          Int           default0Save1Load2);
 
   void initIntraPattern(const Picture&    pic,
                         const Slice&      slice,
@@ -196,6 +195,21 @@ private:
                                CabacRdState&  cabacRd,
                                UInt           outModes[FAST_UDI_MAX_RDMODE_NUM],
                                Int            outMpm[NUM_MOST_PROBABLE_MODES]);
+
+  void precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea);
+
+  void computeBlockEdgeMetrics(uint32_t lx,
+                               uint32_t ly,
+                               uint32_t blockSize,
+                               uint32_t log2BlockSize,
+                               int32_t  outG[4],
+                               int32_t  outL[4],
+                               int32_t& outSubGMaxH,
+                               int32_t& outSubGMaxV,
+                               bool     computeSubStrips) const;
+
+  // Global/local multi-directional edge homogeneity check (Min & Cheung, IEEE TCSVT 2015).
+  bool shouldSkipCuSplitByEdge(const Area& cuArea, const Position& ctuOrig, uint32_t depth, Int qp) const;
 
   void addSplitFlagCost(const Picture& pic,
                         const Slice&   slice,
@@ -220,7 +234,6 @@ private:
 
   TrQuant&      m_trQuant;
   const RdCost& m_rdCost;
-  bool          m_fastUdiUseMpm          = true;
   bool          m_enableAllZeroEarlyStop = true;
 
   std::array<CuStackFrame, kMaxCuDepth>   m_stack{};
@@ -233,6 +246,11 @@ private:
   std::array<CoeffBlock, kMaxCuDepth>     m_coeffPoolB{};
   std::array<CoeffBlock*, kMaxCuDepth>    m_bestCoeff{};
   std::array<CoeffBlock*, kMaxCuDepth>    m_splitCoeff{};
+
+  std::array<Pel, kCtuLumaPels>                       m_ctuOrigY{};
+  std::array<std::array<int16_t, kCtuLumaPels>, 4>    m_ctuLocalEdge{};
+  uint32_t                                            m_ctuClipW = 0;
+  uint32_t                                            m_ctuClipH = 0;
 
   std::array<Pel, kRefSpan * kRefSpan>                m_unfilteredRef{};
   std::array<Pel, kRefSpan * kRefSpan>                m_filteredRef{};

@@ -109,7 +109,7 @@ void copyFrameToOrgPlanes(const std::array<CPelBuf, MAX_NUM_COMPONENT>& src, Pic
   }
 }
 
-void copyModernRecToOutput(const Picture& src, Picture& dst)
+void copyRecPlanesToOutput(const Picture& src, Picture& dst)
 {
   dst.create(src.slice(0).sps, src.slice(0).pps);
   dst.slices = src.slices;
@@ -438,7 +438,7 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
   m_impl->cabacRd.resize(m_impl->sps.maxTotalCUDepth);
   if (cfg.mode == EncMode::Turbo)
   {
-    m_impl->turboEncCu = std::make_unique<TurboEncCu>(m_impl->trQuant, m_impl->rdCost, cfg.fastUDIUseMPM, true);
+    m_impl->turboEncCu = std::make_unique<TurboEncCu>(m_impl->trQuant, m_impl->rdCost, true);
   }
   else
   {
@@ -590,7 +590,7 @@ void EncLib::encodePicture(Int                                           poc,
     slice.sps, numBinsCoded, bytesBeforePadding, slicePkt.nalUnitData, cfg.cabacZeroWordPaddingEnabled);
   outAccessUnit.push_back(std::move(slicePkt));
 
-  copyModernRecToOutput(pic, outRecPic);
+  copyRecPlanesToOutput(pic, outRecPic);
 
   if (outStats != nullptr)
   {

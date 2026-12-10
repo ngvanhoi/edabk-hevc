@@ -172,7 +172,7 @@ def verify_hm_decode(hm_dec: str, bs_path: Path, rec_path: Path, dec_yuv: Path):
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standardized CPU/RAM/BD-rate/HW-load benchmark for edabk-hevc.")
     parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
-    parser.add_argument("--set", dest="dataset_set", choices=["quick_9f", "full_90f"], default="quick_9f")
+    parser.add_argument("--set", dest="dataset_set", choices=["quick_9f", "full_90f", "screen_content_9f"], default="quick_9f")
     parser.add_argument("--encoder", default=str(DEFAULT_ENCODER))
     parser.add_argument("--stats-encoder", default="", help="Optional EDABK_ENABLE_BENCH_COUNTERS=ON binary")
     parser.add_argument("--hm-decoder", default=find_default_hm_decoder())

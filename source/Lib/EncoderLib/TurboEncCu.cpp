@@ -132,9 +132,55 @@ void updateCandList(UInt mode, Double cost, UInt fastCandNum, UInt* candModeList
   }
 }
 
-Int selectTurboRmdK(UInt puWidth)
+Int getRmdCandidateCount(UInt puWidth)
 {
-  return (puWidth <= 8u) ? 3 : 2;
+  return (puWidth == 8u) ? 3 : 2;
+}
+
+// Depth-0 global/local edge thresholds based on Min & Cheung (IEEE TCSVT 2015), Section II.D.
+// kGlobalEdgeThreshDepth0 passes through (22, 448), (27, 704), (32, 832), (37, 1216) via integer linear steps.
+constexpr std::array<int32_t, 52> buildGlobalEdgeThreshDepth0()
+{
+  std::array<int32_t, 52> t{};
+  for (int qp = 0; qp < 52; ++qp)
+  {
+    int32_t v = 64;
+    if (qp <= 22)
+    {
+      v = 448 - (22 - qp) * 51;
+    }
+    else if (qp <= 27)
+    {
+      v = 448 + ((qp - 22) * (704 - 448) + 2) / 5;
+    }
+    else if (qp <= 32)
+    {
+      v = 704 + ((qp - 27) * (832 - 704) + 2) / 5;
+    }
+    else if (qp <= 37)
+    {
+      v = 832 + ((qp - 32) * (1216 - 832) + 2) / 5;
+    }
+    else
+    {
+      v = 1216 + (qp - 37) * 77;
+    }
+    t[static_cast<size_t>(qp)] = (v < 64) ? 64 : v;
+  }
+  return t;
+}
+
+constexpr std::array<int32_t, 52> kGlobalEdgeThreshDepth0 = buildGlobalEdgeThreshDepth0();
+constexpr int32_t                 kLocalEdgeThreshDepth0  = 5120;
+
+int32_t roundedSignedDivPow2(int32_t sum, uint32_t shift)
+{
+  const int32_t half = int32_t(1) << (shift - 1u);
+  if (sum >= 0)
+  {
+    return (sum + half) >> shift;
+  }
+  return -((-sum + half) >> shift);
 }
 
 void getAllowedChromaDirs(UInt lumaMode, UInt uiModeList[NUM_CHROMA_MODE])
@@ -173,11 +219,9 @@ void copyCabac(CabacRdState& cabacRd, uint32_t dstDepth, Int dstSlot, uint32_t s
 
 TurboEncCu::TurboEncCu(TrQuant&      trQuant,
                        const RdCost& rdCost,
-                       bool          fastUdiUseMpm,
                        bool          enableAllZeroEarlyStop)
   : m_trQuant(trQuant)
   , m_rdCost(rdCost)
-  , m_fastUdiUseMpm(fastUdiUseMpm)
   , m_enableAllZeroEarlyStop(enableAllZeroEarlyStop)
 {
   for (uint32_t d = 0; d < kMaxCuDepth; ++d)
@@ -194,6 +238,220 @@ TurboEncCu::TurboEncCu(TrQuant&      trQuant,
   m_trialCu.rqt.nodes.reserve(kMaxRqtNodesPerCtu);
   m_puEstCu.rqt.nodes.resize(1);
   m_publishCu.rqt.nodes.reserve(kMaxRqtNodesPerCtu);
+}
+
+void TurboEncCu::precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea)
+{
+  const Area clipped = ctuArea.clipTo(static_cast<uint32_t>(pic.picWidth), static_cast<uint32_t>(pic.picHeight));
+  m_ctuClipW         = clipped.width;
+  m_ctuClipH         = clipped.height;
+  if (m_ctuClipW == 0u || m_ctuClipH == 0u)
+  {
+    return;
+  }
+
+  const CPelBuf orgY = pic.orgBuf(COMPONENT_Y).subBuf(clipped);
+  for (uint32_t y = 0; y < m_ctuClipH; ++y)
+  {
+    const Pel* srcRow = orgY.row(y);
+    Pel*       dstRow = m_ctuOrigY.data() + y * MAX_CU_SIZE;
+    std::memcpy(dstRow, srcRow, static_cast<size_t>(m_ctuClipW) * sizeof(Pel));
+  }
+
+  for (uint32_t y = 0; y < m_ctuClipH; ++y)
+  {
+    const uint32_t ym = (y > 0u) ? (y - 1u) : 0u;
+    const uint32_t yp = (y + 1u < m_ctuClipH) ? (y + 1u) : (m_ctuClipH - 1u);
+    const Pel*     rm = m_ctuOrigY.data() + ym * MAX_CU_SIZE;
+    const Pel*     rc = m_ctuOrigY.data() + y * MAX_CU_SIZE;
+    const Pel*     rp = m_ctuOrigY.data() + yp * MAX_CU_SIZE;
+    const uint32_t ro = y * MAX_CU_SIZE;
+
+    for (uint32_t x = 0; x < m_ctuClipW; ++x)
+    {
+      const uint32_t xm  = (x > 0u) ? (x - 1u) : 0u;
+      const uint32_t xp  = (x + 1u < m_ctuClipW) ? (x + 1u) : (m_ctuClipW - 1u);
+      const size_t   idx = ro + x;
+
+      m_ctuLocalEdge[0][idx] = static_cast<int16_t>(rc[xm] - rc[xp]);
+      m_ctuLocalEdge[1][idx] = static_cast<int16_t>(rm[x] - rp[x]);
+      m_ctuLocalEdge[2][idx] = static_cast<int16_t>(rm[xm] - rp[xp]);
+      m_ctuLocalEdge[3][idx] = static_cast<int16_t>(rm[xp] - rp[xm]);
+    }
+  }
+}
+
+void TurboEncCu::computeBlockEdgeMetrics(uint32_t lx,
+                                         uint32_t ly,
+                                         uint32_t blockSize,
+                                         uint32_t log2BlockSize,
+                                         int32_t  outG[4],
+                                         int32_t  outL[4],
+                                         int32_t& outSubGMaxH,
+                                         int32_t& outSubGMaxV,
+                                         bool     computeSubStrips) const
+{
+  const uint32_t shift = 2u * log2BlockSize;
+  const uint32_t half  = blockSize >> 1;
+  const uint32_t quart = blockSize >> 2;
+
+  int32_t sumY    = 0;
+  int32_t sumF[4] = {};
+  for (uint32_t ry = 0; ry < blockSize; ++ry)
+  {
+    const uint32_t ro     = (ly + ry) * MAX_CU_SIZE + lx;
+    const Pel*     yRow   = m_ctuOrigY.data() + ro;
+    const int16_t* f0Row  = m_ctuLocalEdge[0].data() + ro;
+    const int16_t* f1Row  = m_ctuLocalEdge[1].data() + ro;
+    const int16_t* f2Row  = m_ctuLocalEdge[2].data() + ro;
+    const int16_t* f3Row  = m_ctuLocalEdge[3].data() + ro;
+    for (uint32_t rx = 0; rx < blockSize; ++rx)
+    {
+      sumY += yRow[rx];
+      sumF[0] += f0Row[rx];
+      sumF[1] += f1Row[rx];
+      sumF[2] += f2Row[rx];
+      sumF[3] += f3Row[rx];
+    }
+  }
+
+  const int32_t meanY = roundedSignedDivPow2(sumY, shift);
+  int32_t       meanF[4]{};
+  for (int d = 0; d < 4; ++d)
+  {
+    meanF[d] = roundedSignedDivPow2(sumF[d], shift);
+  }
+
+  int32_t gSigned[4]{};
+  int32_t lAccum[4]{};
+  int32_t stripH[4]{};
+  int32_t stripV[4]{};
+
+  for (uint32_t ry = 0; ry < blockSize; ++ry)
+  {
+    const uint32_t ro    = (ly + ry) * MAX_CU_SIZE + lx;
+    const Pel*     yRow  = m_ctuOrigY.data() + ro;
+    const int16_t* f0Row = m_ctuLocalEdge[0].data() + ro;
+    const int16_t* f1Row = m_ctuLocalEdge[1].data() + ro;
+    const int16_t* f2Row = m_ctuLocalEdge[2].data() + ro;
+    const int16_t* f3Row = m_ctuLocalEdge[3].data() + ro;
+
+    const int32_t  sV     = (ry < half) ? 1 : -1;
+    const uint32_t bandH  = computeSubStrips ? (ry / quart) : 0u;
+
+    for (uint32_t rx = 0; rx < blockSize; ++rx)
+    {
+      const int32_t devY = std::abs(int32_t(yRow[rx]) - meanY);
+      const int32_t sH   = (rx < half) ? 1 : -1;
+
+      gSigned[0] += sH * devY;
+      gSigned[1] += sV * devY;
+      if (rx < ry)
+      {
+        gSigned[2] += devY;
+      }
+      else if (rx > ry)
+      {
+        gSigned[2] -= devY;
+      }
+      if (rx + ry < blockSize - 1u)
+      {
+        gSigned[3] += devY;
+      }
+      else if (rx + ry > blockSize - 1u)
+      {
+        gSigned[3] -= devY;
+      }
+
+      if (computeSubStrips)
+      {
+        stripH[bandH] += sH * devY;
+        stripV[rx / quart] += sV * devY;
+      }
+
+      lAccum[0] += std::abs(int32_t(f0Row[rx]) - meanF[0]);
+      lAccum[1] += std::abs(int32_t(f1Row[rx]) - meanF[1]);
+      lAccum[2] += std::abs(int32_t(f2Row[rx]) - meanF[2]);
+      lAccum[3] += std::abs(int32_t(f3Row[rx]) - meanF[3]);
+    }
+  }
+
+  for (int d = 0; d < 4; ++d)
+  {
+    outG[d] = std::abs(gSigned[d]);
+    outL[d] = lAccum[d];
+  }
+
+  outSubGMaxH = 0;
+  outSubGMaxV = 0;
+  if (computeSubStrips)
+  {
+    for (int k = 0; k < 4; ++k)
+    {
+      outSubGMaxH = std::max(outSubGMaxH, std::abs(stripH[k]));
+      outSubGMaxV = std::max(outSubGMaxV, std::abs(stripV[k]));
+    }
+  }
+}
+
+// Returns true when global/local source-luma edge homogeneity justifies skipping split (Min & Cheung, IEEE TCSVT 2015).
+bool TurboEncCu::shouldSkipCuSplitByEdge(const Area&     cuArea,
+                                         const Position& ctuOrig,
+                                         uint32_t        depth,
+                                         Int             qp) const
+{
+  const uint32_t blockSize = cuArea.width;
+  if (blockSize < 8u)
+  {
+    return false;
+  }
+
+  const uint32_t lx        = static_cast<uint32_t>(cuArea.x - ctuOrig.x);
+  const uint32_t ly        = static_cast<uint32_t>(cuArea.y - ctuOrig.y);
+  const uint32_t log2N     = static_cast<uint32_t>(g_aucConvertToBit[blockSize]) + 2u;
+  const uint32_t subSize   = blockSize >> 1;
+  const uint32_t log2Sub   = log2N - 1u;
+  const Int      clampedQp = std::max<Int>(0, std::min<Int>(51, qp));
+  const int32_t  thG       = kGlobalEdgeThreshDepth0[static_cast<size_t>(clampedQp)] >> depth;
+  const int32_t  thL       = kLocalEdgeThreshDepth0 >> (2u * depth);
+  const int32_t  thG4      = thG >> 2;
+  const int32_t  thL4      = thL >> 2;
+
+  int32_t g[4]{};
+  int32_t l[4]{};
+  int32_t subGMaxH = 0;
+  int32_t subGMaxV = 0;
+  computeBlockEdgeMetrics(lx, ly, blockSize, log2N, g, l, subGMaxH, subGMaxV, true);
+
+  int32_t maxGs[4] = {};
+  int32_t maxLs[4] = {};
+  for (uint32_t q = 0; q < 4u; ++q)
+  {
+    const uint32_t sx = lx + ((q & 1u) * subSize);
+    const uint32_t sy = ly + ((q >> 1u) * subSize);
+    int32_t        sg[4]{};
+    int32_t        sl[4]{};
+    int32_t        dummyH = 0;
+    int32_t        dummyV = 0;
+    computeBlockEdgeMetrics(sx, sy, subSize, log2Sub, sg, sl, dummyH, dummyV, false);
+    for (int d = 0; d < 4; ++d)
+    {
+      maxGs[d] = std::max(maxGs[d], sg[d]);
+      maxLs[d] = std::max(maxLs[d], sl[d]);
+    }
+  }
+
+  for (int d = 0; d < 4; ++d)
+  {
+    if (g[d] <= thG && l[d] <= thL && maxGs[d] <= thG4 && maxLs[d] <= thL4)
+    {
+      if ((d == 0 && subGMaxH <= thG4) || (d == 1 && subGMaxV <= thG4) || d >= 2)
+      {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 void TurboEncCu::addSplitFlagCost(const Picture& pic,
@@ -273,7 +531,7 @@ Int TurboEncCu::selectLumaRoughModesTopK(const Picture& pic,
                                          Int            outMpm[NUM_MOST_PROBABLE_MODES])
 {
   const Int numModesAvailable = 35;
-  const Int k                 = selectTurboRmdK(puArea.width);
+  const Int k                 = getRmdCandidateCount(puArea.width);
 
   initIntraPattern(pic, slice, COMPONENT_Y, puArea, m_trialCu.ctuRsAddr, true, m_trialCu);
 
@@ -291,13 +549,12 @@ Int TurboEncCu::selectLumaRoughModesTopK(const Picture& pic,
   const CPelBuf filteredBuf(m_filteredRef.data(), roiWidth, roiWidth, roiHeight);
   PelBuf        predBuf(m_scratchPred.data(), puArea.width, puArea.size());
 
-  std::array<int32_t, 3> modelMpm{};
-  int32_t                uniquePredCount = -1;
+  std::array<int32_t, 3> mpm{};
   deriveIntraLumaMPM(pic.pcs, puArea.pos(), m_trialCu.sliceStartCtuTsAddr, m_trialCu.tileIdx,
-                     &m_trialCu, modelMpm, &uniquePredCount);
+                     &m_trialCu, mpm);
   for (UInt i = 0; i < NUM_MOST_PROBABLE_MODES; ++i)
   {
-    outMpm[i] = modelMpm[i];
+    outMpm[i] = mpm[i];
   }
 
   for (Int modeIdx = 0; modeIdx < numModesAvailable; ++modeIdx)
@@ -315,12 +572,10 @@ Int TurboEncCu::selectLumaRoughModesTopK(const Picture& pic,
     updateCandList(uiMode, cost, UInt(k), outModes, candCostList);
   }
 
-  (void)uniquePredCount;
-  (void)m_fastUdiUseMpm;
   return k;
 }
 
-void TurboEncCu::intraCodingTuBlockTurbo(Picture&      pic,
+void TurboEncCu::intraCodingTuBlock(Picture&      pic,
                                          const Slice&  slice,
                                          ComponentID   compID,
                                          const Area&   tuLumaArea,
@@ -505,7 +760,7 @@ void TurboEncCu::buildDeterministicRqtDepth1(const Area& cuArea, PartSize partSi
   }
 }
 
-void TurboEncCu::estIntraPredLumaTurbo(Picture&      pic,
+void TurboEncCu::estIntraPredLuma(Picture&      pic,
                                        const Slice&  slice,
                                        uint32_t      cuDepth,
                                        CabacRdState& cabacRd,
@@ -604,7 +859,7 @@ void TurboEncCu::estIntraPredLumaTurbo(Picture&      pic,
           {
             Distortion distTmp = 0;
             bool       cbfTmp  = false;
-            intraCodingTuBlockTurbo(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, (tsMode != 0),
+            intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, (tsMode != 0),
                                     origBlk, tempReco, cabacRd, coeffPtr, cbfTmp, distTmp, (tsMode == 0) ? 1 : 2);
             node.tb[COMPONENT_Y].cbf           = cbfTmp;
             node.tb[COMPONENT_Y].transformSkip = (tsMode != 0);
@@ -667,7 +922,7 @@ void TurboEncCu::estIntraPredLumaTurbo(Picture&      pic,
         {
           Distortion distTmp = 0;
           bool       cbfTmp  = false;
-          intraCodingTuBlockTurbo(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, false,
+          intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, false,
                                   origBlk, tempReco, cabacRd, coeffPtr, cbfTmp, distTmp, 0);
           node.tb[COMPONENT_Y].cbf           = cbfTmp;
           node.tb[COMPONENT_Y].transformSkip = false;
@@ -729,7 +984,7 @@ void TurboEncCu::estIntraPredLumaTurbo(Picture&      pic,
   outDistY = totalDistY;
 }
 
-void TurboEncCu::estIntraPredChromaTurbo(Picture&      pic,
+void TurboEncCu::estIntraPredChroma(Picture&      pic,
                                          const Slice&  slice,
                                          uint32_t      cuDepth,
                                          CabacRdState& cabacRd,
@@ -741,7 +996,18 @@ void TurboEncCu::estIntraPredChromaTurbo(Picture&      pic,
   const size_t chromaCuPels = chromaCuSize.area();
 
   UInt uiModeList[NUM_CHROMA_MODE]{};
-  getAllowedChromaDirs(m_trialCu.pus[0].lumaIntraMode, uiModeList);
+  Int  numChromaModes = NUM_CHROMA_MODE;
+  if (m_trialCu.lumaArea.width <= 8u)
+  {
+    const UInt lumaMode = m_trialCu.pus[0].lumaIntraMode;
+    uiModeList[0]       = DM_CHROMA_IDX;
+    uiModeList[1]       = (lumaMode == PLANAR_IDX) ? DC_IDX : PLANAR_IDX;
+    numChromaModes      = 2;
+  }
+  else
+  {
+    getAllowedChromaDirs(m_trialCu.pus[0].lumaIntraMode, uiModeList);
+  }
 
   IntraCoeffSource coeffSrc;
   coeffSrc.useRealCoeff            = true;
@@ -756,7 +1022,7 @@ void TurboEncCu::estIntraPredChromaTurbo(Picture&      pic,
   Distortion bestDist = 0;
   Double     bestCost = MAX_DOUBLE;
 
-  for (Int uiMode = 0; uiMode < NUM_CHROMA_MODE; ++uiMode)
+  for (Int uiMode = 0; uiMode < numChromaModes; ++uiMode)
   {
     loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
 
@@ -831,7 +1097,7 @@ void TurboEncCu::estIntraPredChromaTurbo(Picture&      pic,
 
           Distortion singleDistCTmp = 0;
           bool       leafCbfTmp     = false;
-          intraCodingTuBlockTurbo(pic, slice, compID, node.lumaArea, trDepthCbfCtx, (tsMode != 0),
+          intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, (tsMode != 0),
                                   origBlk, recoBlk, cabacRd, candCoeff, leafCbfTmp, singleDistCTmp, default0Save1Load2);
 
           slot.cbf           = leafCbfTmp;
@@ -952,7 +1218,7 @@ void TurboEncCu::estIntraPredChromaTurbo(Picture&      pic,
   outDistC = bestDist;
 }
 
-void TurboEncCu::checkIntraModeTurbo(Picture&      pic,
+void TurboEncCu::checkIntraMode(Picture&      pic,
                                      const Slice&  slice,
                                      UInt          ctuRsAddr,
                                      uint32_t      depth,
@@ -1003,7 +1269,7 @@ void TurboEncCu::checkIntraModeTurbo(Picture&      pic,
   buildDeterministicRqtDepth1(cuArea, partSize, slice.sps.quadtreeTULog2MaxSize);
 
   Distortion distY = 0;
-  estIntraPredLumaTurbo(pic, slice, depth, cabacRd, distY);
+  estIntraPredLuma(pic, slice, depth, cabacRd, distY);
 
   {
     const Area localArea(0, 0, cuArea.width, cuArea.height);
@@ -1013,19 +1279,19 @@ void TurboEncCu::checkIntraModeTurbo(Picture&      pic,
   Distortion distC = 0;
   if (pic.chromaFormat != CHROMA_400)
   {
-    estIntraPredChromaTurbo(pic, slice, depth, cabacRd, distC);
+    estIntraPredChroma(pic, slice, depth, cabacRd, distC);
   }
   const Distortion totalDist = distY + distC;
 
   Int lumaPreds[4][NUM_MOST_PROBABLE_MODES] = {};
   for (UInt j = 0; j < m_trialCu.numPUs; ++j)
   {
-    std::array<int32_t, 3> modelMpm{};
+    std::array<int32_t, 3> mpm{};
     deriveIntraLumaMPM(pic.pcs, m_trialCu.pus[j].lumaArea.pos(), m_trialCu.sliceStartCtuTsAddr, m_trialCu.tileIdx,
-                       &m_trialCu, modelMpm);
+                       &m_trialCu, mpm);
     for (UInt k = 0; k < NUM_MOST_PROBABLE_MODES; ++k)
     {
-      lumaPreds[j][k] = modelMpm[k];
+      lumaPreds[j][k] = mpm[k];
     }
   }
 
@@ -1062,7 +1328,7 @@ void TurboEncCu::checkIntraModeTurbo(Picture&      pic,
     }
     frame.bestRqtCount = numRqtNodes;
 
-    TurboCuLeaf& leaf        = frame.bestLeaves[0];
+    CuLeaf& leaf             = frame.bestLeaves[0];
     leaf.ctuRsAddr           = m_trialCu.ctuRsAddr;
     leaf.sliceStartCtuTsAddr = m_trialCu.sliceStartCtuTsAddr;
     leaf.tileIdx             = m_trialCu.tileIdx;
@@ -1104,7 +1370,7 @@ void TurboEncCu::publishLeavesMetadataToPcs(Picture&            pic,
 
   for (uint16_t i = 0; i < frame.bestLeafCount; ++i)
   {
-    const TurboCuLeaf& leaf   = frame.bestLeaves[i];
+    const CuLeaf& leaf        = frame.bestLeaves[i];
     m_metaCu.cuId             = pcs.computeCuId(ctuRsAddr, leaf.lumaArea.pos());
     m_metaCu.ctuRsAddr        = leaf.ctuRsAddr;
     m_metaCu.sliceStartCtuTsAddr = leaf.sliceStartCtuTsAddr;
@@ -1134,7 +1400,7 @@ void TurboEncCu::publishFinalCtuToPcs(Picture&            pic,
 
   for (uint16_t i = 0; i < rootFrame.bestLeafCount; ++i)
   {
-    const TurboCuLeaf& leaf      = rootFrame.bestLeaves[i];
+    const CuLeaf& leaf           = rootFrame.bestLeaves[i];
     m_publishCu.cuId             = pcs.computeCuId(ctuRsAddr, leaf.lumaArea.pos());
     m_publishCu.ctuRsAddr        = leaf.ctuRsAddr;
     m_publishCu.sliceStartCtuTsAddr = leaf.sliceStartCtuTsAddr;
@@ -1192,10 +1458,11 @@ void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, C
   const UInt     maxDiff   = slice.sps.log2DiffMaxMinCodingBlockSize;
 
   {
-    CuStackFrame& root  = m_stack[0];
-    root.cuArea         = Area(ctuOrig.x, ctuOrig.y, slice.sps.ctuWidth, slice.sps.ctuHeight);
-    root.entered        = false;
+    CuStackFrame& root   = m_stack[0];
+    root.cuArea          = Area(ctuOrig.x, ctuOrig.y, slice.sps.ctuWidth, slice.sps.ctuHeight);
+    root.entered         = false;
     root.partIdxInParent = 0;
+    precomputeCtuEdgeMaps(pic, root.cuArea);
   }
 
   int sp = 0;
@@ -1237,15 +1504,17 @@ void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, C
         }
       }
 
+      bool skipCuSplitByEdge = false;
       if (!f.isBoundary)
       {
-        bool bestAllZero = false;
-        checkIntraModeTurbo(pic, slice, ctuRsAddr, d, SIZE_2Nx2N, cabacRd, f, bestAllZero);
+        skipCuSplitByEdge = shouldSkipCuSplitByEdge(f.cuArea, ctuOrig, d, slice.sliceQp);
+        bool bestAllZero  = false;
+        checkIntraMode(pic, slice, ctuRsAddr, d, SIZE_2Nx2N, cabacRd, f, bestAllZero);
 
         if (d == maxDiff && f.cuArea.width > (1u << slice.sps.quadtreeTULog2MinSize) &&
-            !(m_enableAllZeroEarlyStop && bestAllZero))
+            !skipCuSplitByEdge && !(m_enableAllZeroEarlyStop && bestAllZero))
         {
-          checkIntraModeTurbo(pic, slice, ctuRsAddr, d, SIZE_NxN, cabacRd, f, bestAllZero);
+          checkIntraMode(pic, slice, ctuRsAddr, d, SIZE_NxN, cabacRd, f, bestAllZero);
         }
 
         if (f.bestCost != MAX_DOUBLE)
@@ -1258,7 +1527,8 @@ void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, C
         }
       }
 
-      f.canSplit = (d < maxDiff) && !(!f.isBoundary && m_enableAllZeroEarlyStop && f.parentAllZero);
+      f.canSplit = (d < maxDiff) &&
+                   (f.isBoundary || (!skipCuSplitByEdge && !(m_enableAllZeroEarlyStop && f.parentAllZero)));
     }
 
     if (f.canSplit && !f.splitAborted && f.nextChildIdx < 4u)
@@ -1361,7 +1631,7 @@ void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, C
       assert(p.splitLeafCount + f.bestLeafCount <= kMaxLeavesPerCtu);
       for (uint16_t i = 0; i < f.bestLeafCount; ++i)
       {
-        TurboCuLeaf leaf = f.bestLeaves[i];
+        CuLeaf leaf      = f.bestLeaves[i];
         leaf.rqtStart    = static_cast<uint16_t>(leaf.rqtStart + rqtBase);
         p.splitLeaves[p.splitLeafCount++] = leaf;
       }
