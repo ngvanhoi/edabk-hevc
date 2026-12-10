@@ -9,10 +9,31 @@
 
 #include "CommonDef.h"
 
-void initROM();
-void destroyROM();
+#include <array>
 
-extern UInt* g_scanOrder[SCAN_NUMBER_OF_GROUP_TYPES][SCAN_NUMBER_OF_TYPES][MAX_CU_DEPTH][MAX_CU_DEPTH];
+inline constexpr std::array<SChar, MAX_CU_SIZE + 1> g_aucConvertToBit = []() constexpr
+{
+  std::array<SChar, MAX_CU_SIZE + 1> table{};
+  for (UInt i = 0; i <= static_cast<UInt>(MAX_CU_SIZE); ++i)
+  {
+    table[i] = -1;
+  }
+  SChar c = 0;
+  for (Int i = 4; i <= MAX_CU_SIZE; i *= 2)
+  {
+    table[static_cast<size_t>(i)] = c++;
+  }
+  return table;
+}();
+
+static_assert(g_aucConvertToBit[0] == -1 && g_aucConvertToBit[4] == 0 && g_aucConvertToBit[8] == 1
+                && g_aucConvertToBit[16] == 2 && g_aucConvertToBit[32] == 3 && g_aucConvertToBit[64] == 4,
+              "Compile-time g_aucConvertToBit mapping mismatch");
+
+const UInt* getScanOrder(COEFF_SCAN_GROUP_TYPE groupType,
+                         COEFF_SCAN_TYPE       scanType,
+                         UInt                  log2BlockWidth,
+                         UInt                  log2BlockHeight) noexcept;
 
 extern const Int g_quantScales[SCALING_LIST_REM_NUM];
 extern const Int g_invQuantScales[SCALING_LIST_REM_NUM];
@@ -34,8 +55,6 @@ extern const UInt g_uiMinInGroup[LAST_SIGNIFICANT_GROUPS];
 
 extern const UChar g_aucIntraModeNumFast_UseMPM[MAX_CU_DEPTH];
 extern const UChar g_aucIntraModeNumFast_NotUseMPM[MAX_CU_DEPTH];
-
-extern SChar g_aucConvertToBit[MAX_CU_SIZE + 1];
 
 extern const UInt g_scalingListSize[SCALING_LIST_SIZE_NUM];
 extern const UInt g_scalingListSizeX[SCALING_LIST_SIZE_NUM];

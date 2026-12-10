@@ -6,26 +6,23 @@
 
 #include "Rom.h"
 
-#include <cstdlib>
-#include <cstring>
-#include <iostream>
+#include <array>
+#include <cassert>
 
 namespace
 {
-Int g_romRefCount = 0;
-
 class ScanGenerator
 {
 public:
-  ScanGenerator(UInt blockWidth, UInt blockHeight, UInt stride, COEFF_SCAN_TYPE scanType)
+  constexpr ScanGenerator(UInt blockWidth, UInt blockHeight, UInt stride, COEFF_SCAN_TYPE scanType) noexcept
     : m_blockWidth(blockWidth), m_blockHeight(blockHeight), m_stride(stride), m_scanType(scanType)
   {
   }
 
-  UInt getCurrentX() const { return m_column; }
-  UInt getCurrentY() const { return m_line; }
+  constexpr UInt getCurrentX() const noexcept { return m_column; }
+  constexpr UInt getCurrentY() const noexcept { return m_line; }
 
-  UInt getNextIndex(UInt blockOffsetX, UInt blockOffsetY)
+  constexpr UInt getNextIndex(UInt blockOffsetX, UInt blockOffsetY) noexcept
   {
     const UInt rtn = ((m_line + blockOffsetY) * m_stride) + m_column + blockOffsetX;
 
@@ -60,6 +57,7 @@ public:
         }
         break;
       case SCAN_VER:
+      default:
         if (m_line == (m_blockHeight - 1u))
         {
           ++m_column;
@@ -70,9 +68,6 @@ public:
           ++m_line;
         }
         break;
-      default:
-        std::cerr << "ERROR: Unknown scan type in ScanGenerator::getNextIndex" << std::endl;
-        std::exit(1);
     }
     return rtn;
   }
@@ -85,20 +80,38 @@ private:
   const UInt            m_stride;
   const COEFF_SCAN_TYPE m_scanType;
 };
-} // namespace
 
-void initROM()
+constexpr size_t computeScanTableDataSize() noexcept
 {
-  if (g_romRefCount++ > 0)
+  size_t total = 0;
+  for (UInt groupTypeIndex = 0; groupTypeIndex < SCAN_NUMBER_OF_GROUP_TYPES; ++groupTypeIndex)
   {
-    return;
+    for (UInt scanTypeIndex = 0; scanTypeIndex < SCAN_NUMBER_OF_TYPES; ++scanTypeIndex)
+    {
+      for (UInt log2BlockWidth = 0; log2BlockWidth < MAX_CU_DEPTH; ++log2BlockWidth)
+      {
+        for (UInt log2BlockHeight = 0; log2BlockHeight < MAX_CU_DEPTH; ++log2BlockHeight)
+        {
+          total += static_cast<size_t>(1u << log2BlockWidth) * static_cast<size_t>(1u << log2BlockHeight);
+        }
+      }
+    }
   }
-  std::memset(g_aucConvertToBit, -1, sizeof(g_aucConvertToBit));
-  SChar c = 0;
-  for (Int i = 4; i <= MAX_CU_SIZE; i *= 2)
-  {
-    g_aucConvertToBit[i] = c++;
-  }
+  return total;
+}
+
+constexpr size_t kScanTableDataSize = computeScanTableDataSize();
+
+struct ScanOrderTables
+{
+  std::array<UInt, kScanTableDataSize> data{};
+  size_t offsets[SCAN_NUMBER_OF_GROUP_TYPES][SCAN_NUMBER_OF_TYPES][MAX_CU_DEPTH][MAX_CU_DEPTH]{};
+};
+
+constexpr ScanOrderTables buildScanOrderTables() noexcept
+{
+  ScanOrderTables tables{};
+  size_t          cursor = 0;
 
   for (UInt log2BlockHeight = 0; log2BlockHeight < MAX_CU_DEPTH; ++log2BlockHeight)
   {
@@ -111,13 +124,13 @@ void initROM()
       for (UInt scanTypeIndex = 0; scanTypeIndex < SCAN_NUMBER_OF_TYPES; ++scanTypeIndex)
       {
         const COEFF_SCAN_TYPE scanType = COEFF_SCAN_TYPE(scanTypeIndex);
-        g_scanOrder[SCAN_UNGROUPED][scanType][log2BlockWidth][log2BlockHeight] = new UInt[totalValues];
+        tables.offsets[SCAN_UNGROUPED][scanTypeIndex][log2BlockWidth][log2BlockHeight] = cursor;
         ScanGenerator fullBlockScan(blockWidth, blockHeight, blockWidth, scanType);
         for (UInt scanPosition = 0; scanPosition < totalValues; ++scanPosition)
         {
-          g_scanOrder[SCAN_UNGROUPED][scanType][log2BlockWidth][log2BlockHeight][scanPosition] =
-            fullBlockScan.getNextIndex(0u, 0u);
+          tables.data[cursor + scanPosition] = fullBlockScan.getNextIndex(0u, 0u);
         }
+        cursor += totalValues;
       }
 
       const UInt groupWidth     = 1u << MLS_CG_LOG2_WIDTH;
@@ -130,7 +143,7 @@ void initROM()
       for (UInt scanTypeIndex = 0; scanTypeIndex < SCAN_NUMBER_OF_TYPES; ++scanTypeIndex)
       {
         const COEFF_SCAN_TYPE scanType = COEFF_SCAN_TYPE(scanTypeIndex);
-        g_scanOrder[SCAN_GROUPED_4x4][scanType][log2BlockWidth][log2BlockHeight] = new UInt[totalValues];
+        tables.offsets[SCAN_GROUPED_4x4][scanTypeIndex][log2BlockWidth][log2BlockHeight] = cursor;
         ScanGenerator fullBlockScan(widthInGroups, heightInGroups, groupWidth, scanType);
         for (UInt groupIndex = 0; groupIndex < totalGroups; ++groupIndex)
         {
@@ -140,36 +153,40 @@ void initROM()
           ScanGenerator groupScan(groupWidth, groupHeight, blockWidth, scanType);
           for (UInt scanPosition = 0; scanPosition < groupSize; ++scanPosition)
           {
-            g_scanOrder[SCAN_GROUPED_4x4][scanType][log2BlockWidth][log2BlockHeight][groupOffsetScan + scanPosition] =
+            tables.data[cursor + groupOffsetScan + scanPosition] =
               groupScan.getNextIndex(groupOffsetX, groupOffsetY);
           }
           fullBlockScan.getNextIndex(0u, 0u);
         }
+        cursor += totalValues;
       }
     }
   }
+  return tables;
 }
 
-void destroyROM()
+inline constexpr ScanOrderTables g_scanOrderTables = buildScanOrderTables();
+
+static_assert(
+  g_scanOrderTables.data[g_scanOrderTables.offsets[SCAN_GROUPED_4x4][SCAN_DIAG][2][2] + 0] == 0u
+    && g_scanOrderTables.data[g_scanOrderTables.offsets[SCAN_GROUPED_4x4][SCAN_DIAG][2][2] + 1] == 4u
+    && g_scanOrderTables.data[g_scanOrderTables.offsets[SCAN_GROUPED_4x4][SCAN_DIAG][2][2] + 2] == 1u
+    && g_scanOrderTables.data[g_scanOrderTables.offsets[SCAN_GROUPED_4x4][SCAN_DIAG][2][2] + 15] == 15u
+    && g_scanOrderTables.data[g_scanOrderTables.offsets[SCAN_UNGROUPED][SCAN_HOR][2][2] + 5] == 5u
+    && g_scanOrderTables.data[g_scanOrderTables.offsets[SCAN_UNGROUPED][SCAN_VER][2][2] + 1] == 4u,
+  "Compile-time scan order verification failed");
+} // namespace
+
+const UInt* getScanOrder(COEFF_SCAN_GROUP_TYPE groupType,
+                         COEFF_SCAN_TYPE       scanType,
+                         UInt                  log2BlockWidth,
+                         UInt                  log2BlockHeight) noexcept
 {
-  if (g_romRefCount <= 0 || --g_romRefCount > 0)
-  {
-    return;
-  }
-  for (UInt groupTypeIndex = 0; groupTypeIndex < SCAN_NUMBER_OF_GROUP_TYPES; ++groupTypeIndex)
-  {
-    for (UInt scanOrderIndex = 0; scanOrderIndex < SCAN_NUMBER_OF_TYPES; ++scanOrderIndex)
-    {
-      for (UInt log2BlockWidth = 0; log2BlockWidth < MAX_CU_DEPTH; ++log2BlockWidth)
-      {
-        for (UInt log2BlockHeight = 0; log2BlockHeight < MAX_CU_DEPTH; ++log2BlockHeight)
-        {
-          delete[] g_scanOrder[groupTypeIndex][scanOrderIndex][log2BlockWidth][log2BlockHeight];
-          g_scanOrder[groupTypeIndex][scanOrderIndex][log2BlockWidth][log2BlockHeight] = nullptr;
-        }
-      }
-    }
-  }
+  assert(groupType < SCAN_NUMBER_OF_GROUP_TYPES);
+  assert(scanType < SCAN_NUMBER_OF_TYPES);
+  assert(log2BlockWidth < MAX_CU_DEPTH);
+  assert(log2BlockHeight < MAX_CU_DEPTH);
+  return &g_scanOrderTables.data[g_scanOrderTables.offsets[groupType][scanType][log2BlockWidth][log2BlockHeight]];
 }
 
 const Int g_quantScales[SCALING_LIST_REM_NUM]    = { 26214, 23302, 20560, 18396, 16384, 14564 };
@@ -301,9 +318,6 @@ const UChar g_aucChromaScale[NUM_CHROMA_FORMAT][chromaQPMappingTableSize] =
 
 const UChar g_aucIntraModeNumFast_UseMPM[MAX_CU_DEPTH]    = { 3, 8, 8, 3, 3, 3 };
 const UChar g_aucIntraModeNumFast_NotUseMPM[MAX_CU_DEPTH] = { 3, 9, 9, 4, 4, 5 };
-
-SChar g_aucConvertToBit[MAX_CU_SIZE + 1] = {};
-UInt* g_scanOrder[SCAN_NUMBER_OF_GROUP_TYPES][SCAN_NUMBER_OF_TYPES][MAX_CU_DEPTH][MAX_CU_DEPTH] = {};
 
 const UInt ctxIndMap4x4[4 * 4] =
 {

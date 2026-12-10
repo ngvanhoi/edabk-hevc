@@ -12,7 +12,6 @@
 #include "CommonLib/DeblockingFilter.h"
 #include "CommonLib/ParameterSets.h"
 #include "CommonLib/RdCost.h"
-#include "CommonLib/Rom.h"
 #include "CommonLib/TrQuant.h"
 #include "EncCu.h"
 #include "EncGOP.h"
@@ -419,7 +418,6 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
   destroy();
   m_impl->cfg = cfg;
 
-  initROM();
   populateSequenceAndPictureParams(cfg, m_impl->vps, m_impl->sps, m_impl->pps);
 
   m_impl->trQuant.init(1u << cfg.quadtreeTULog2MaxSize,
@@ -460,7 +458,6 @@ void EncLib::destroy()
   m_impl->sao.destroy();
   m_impl->pic.destroy();
   m_impl->encCu.reset();
-  destroyROM();
   m_impl->initialized = false;
 }
 

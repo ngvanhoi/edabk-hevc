@@ -22,6 +22,7 @@
 #include "../EncApp/EncAppCfg.h"
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -29,6 +30,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define TEST_CHECK(cond)                                                                                \
@@ -267,8 +269,6 @@ void testCabacEstimatorAndResetBits()
 
 void testBinEncoderVlcAndNalRoundtrip()
 {
-  initROM();
-
   OutputBitstream bs;
   BinEncoder      enc;
   enc.init(&bs);
@@ -314,8 +314,6 @@ void testBinEncoderVlcAndNalRoundtrip()
   const std::vector<UInt> sizes = writeAnnexB(annexB, { vpsPkt, spsPkt, ppsPkt });
   TEST_CHECK(sizes.size() == 3u);
   TEST_CHECK(!annexB.str().empty());
-
-  destroyROM();
 }
 
 void verifyEncLibDeterminism(const EncCfg& cfg)
@@ -642,6 +640,101 @@ void testEncLibInitReleaseValidation()
   TEST_CHECK(!bsA.str().empty() && bsA.str() == bsB.str());
 }
 
+void testConcurrentEncLibMultiThread()
+{
+  TEST_CHECK(g_aucConvertToBit[4] == 0 && g_aucConvertToBit[64] == 4);
+  const UInt* diag4x4 = getScanOrder(SCAN_GROUPED_4x4, SCAN_DIAG, 2u, 2u);
+  TEST_CHECK(diag4x4[0] == 0u && diag4x4[1] == 4u && diag4x4[15] == 15u);
+
+  EncCfg cfg;
+  cfg.sourceWidth       = 64;
+  cfg.sourceHeight      = 64;
+  cfg.framesToBeEncoded = 2;
+  cfg.qp                = 27;
+
+  const UInt w  = 64;
+  const UInt h  = 64;
+  const UInt cw = w >> 1;
+  const UInt ch = h >> 1;
+  std::vector<Pel> yBuf(w * h);
+  std::vector<Pel> uBuf(cw * ch, Pel(120));
+  std::vector<Pel> vBuf(cw * ch, Pel(140));
+  for (UInt y = 0; y < h; ++y)
+  {
+    for (UInt x = 0; x < w; ++x)
+    {
+      yBuf[y * w + x] = static_cast<Pel>(32 + ((x * 5 + y * 3) % 192));
+    }
+  }
+  const std::array<CPelBuf, MAX_NUM_COMPONENT> orgViews = {
+    CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), w, h),
+    CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+  };
+
+  auto runWorker = [&]() -> std::pair<std::string, std::vector<Pel>>
+  {
+    EncLib enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+    std::ostringstream bs;
+    std::vector<Pel>   recY;
+    for (Int poc = 0; poc < 2; ++poc)
+    {
+      std::vector<NalUnitPacket> au;
+      Picture                    rec;
+      enc.encodePicture(poc, orgViews, au, rec);
+      writeAnnexB(bs, au);
+      const CPelBuf ry = rec.recBuf(COMPONENT_Y);
+      for (UInt y = 0; y < ry.height; ++y)
+      {
+        const Pel* r = ry.row(y);
+        recY.insert(recY.end(), r, r + ry.width);
+      }
+    }
+    enc.destroy();
+    return { bs.str(), recY };
+  };
+
+  const auto [refBs, refRec] = runWorker();
+  TEST_CHECK(!refBs.empty() && !refRec.empty());
+
+  constexpr int                            kThreads = 4;
+  std::atomic<int>                         ready{ 0 };
+  std::atomic<bool>                        go{ false };
+  std::vector<std::string>                 threadBs(kThreads);
+  std::vector<std::vector<Pel>>            threadRec(kThreads);
+  std::vector<std::thread>                 workers;
+  workers.reserve(kThreads);
+
+  for (int t = 0; t < kThreads; ++t)
+  {
+    workers.emplace_back([&, t]() {
+      ready.fetch_add(1, std::memory_order_release);
+      while (!go.load(std::memory_order_acquire))
+      {
+      }
+      auto res       = runWorker();
+      threadBs[t]    = std::move(res.first);
+      threadRec[t]   = std::move(res.second);
+    });
+  }
+  while (ready.load(std::memory_order_acquire) < kThreads)
+  {
+  }
+  go.store(true, std::memory_order_release);
+  for (auto& wThread : workers)
+  {
+    wThread.join();
+  }
+
+  for (int t = 0; t < kThreads; ++t)
+  {
+    TEST_CHECK(threadBs[t] == refBs);
+    TEST_CHECK(threadRec[t] == refRec);
+  }
+}
+
 } // namespace
 
 int main()
@@ -655,6 +748,7 @@ int main()
   testNonDefaultCuTuGeometryEncode();
   testEncAppCfgScopeValidation();
   testEncLibInitReleaseValidation();
+  testConcurrentEncLibMultiThread();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }
