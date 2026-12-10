@@ -30,6 +30,7 @@ HAS_GNU_TIME = Path("/usr/bin/time").is_file()
 
 BENCH_STATS_RE = re.compile(
     r"BenchStats:\s+CTUs=(\d+)\s+TU_calls=(\d+)\s+TU_calls/CTU=([0-9.]+)\s+"
+    r"(?:max_TU_calls/CTU=(\d+)\s+)?"
     r"RDOQ_calls=(\d+)\s+RDOQ_calls/CTU=([0-9.]+)\s+"
     r"CABAC_est_calls=(\d+)\s+CABAC_est_calls/CTU=([0-9.]+)\s+"
     r"CABAC_estBit_calls=(\d+)\s+CABAC_estBit_calls/CTU=([0-9.]+)"
@@ -150,12 +151,13 @@ def parse_bench_stats(stdout: str):
         "ctus": int(m.group(1)),
         "tu_calls": int(m.group(2)),
         "tu_calls_per_ctu": float(m.group(3)),
-        "rdoq_calls": int(m.group(4)),
-        "rdoq_calls_per_ctu": float(m.group(5)),
-        "cabac_est_calls": int(m.group(6)),
-        "cabac_est_calls_per_ctu": float(m.group(7)),
-        "cabac_estbit_calls": int(m.group(8)),
-        "cabac_estbit_calls_per_ctu": float(m.group(9)),
+        "max_tu_calls_per_ctu": int(m.group(4)) if m.group(4) is not None else None,
+        "rdoq_calls": int(m.group(5)),
+        "rdoq_calls_per_ctu": float(m.group(6)),
+        "cabac_est_calls": int(m.group(7)),
+        "cabac_est_calls_per_ctu": float(m.group(8)),
+        "cabac_estbit_calls": int(m.group(9)),
+        "cabac_estbit_calls_per_ctu": float(m.group(10)),
     }
 
 
@@ -177,6 +179,7 @@ def main() -> int:
     parser.add_argument("--no-verify-decode", action="store_true", help="Skip TAppDecoder byte-exact check for edabk")
     parser.add_argument("--cfg", default=str(DEFAULT_CFG))
     parser.add_argument("--qps", default="22,27,32,37")
+    parser.add_argument("--modes", default="exact", help="Comma-separated edabk modes (exact,turbo)")
     parser.add_argument("--presets", default="ultrafast,medium,slow")
     parser.add_argument("--clips", default="", help="Optional comma-separated clip name filter")
     parser.add_argument("--no-x265", action="store_true")
@@ -210,7 +213,12 @@ def main() -> int:
         return 2
 
     qps = [int(q.strip()) for q in args.qps.split(",") if q.strip()]
+    modes = [m.strip().lower() for m in args.modes.split(",") if m.strip()]
     presets = [p.strip() for p in args.presets.split(",") if p.strip()]
+    for m in modes:
+        if m not in ("exact", "turbo"):
+            print(f"ERROR: Invalid mode '{m}' (expected exact or turbo)", file=sys.stderr)
+            return 2
 
     with tempfile.TemporaryDirectory(prefix="edabk_bench_") as tmp_str:
         work = Path(tmp_str)
@@ -224,6 +232,7 @@ def main() -> int:
 
         report = {
             "dataset_set": args.dataset_set,
+            "modes": modes,
             "qps": qps,
             "encoder": str(enc),
             "stats_encoder": str(stats_enc) if stats_enc else None,
@@ -232,20 +241,21 @@ def main() -> int:
         }
 
         md_lines = [
-            f"# Benchmark Baseline (`{args.dataset_set}`, `{enc.name}`)",
+            f"# Benchmark (`{args.dataset_set}`, `{enc.name}`)",
             "",
-            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs edabk | BD-rate YUV vs edabk | TU/CTU | RDOQ/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs exact | BD-rate YUV vs exact | avg TU/CTU | max TU/CTU | RDOQ/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
 
         bd_accum = {}
+        anchor_label = f"edabk-{modes[0]} (1T)" if "exact" not in modes else "edabk-exact (1T)"
         for clip in entries:
             cname = clip["name"]
             yuv = Path(clip["file"])
             w, h, fps, frames = clip["width"], clip["height"], clip["fps"], clip["frames"]
             clip_res = {"width": w, "height": h, "fps": fps, "frames": frames, "configs": {}, "bdrate_vs_edabk": {}}
 
-            cfgs_to_run = [("edabk-hevc (1T)", "edabk", None, True)]
+            cfgs_to_run = [(f"edabk-{m} (1T)", "edabk", m, True) for m in modes]
             if not args.no_x265:
                 for p in presets:
                     cfgs_to_run.append((f"x265-{p} (1T)", "x265", p, True))
@@ -263,14 +273,16 @@ def main() -> int:
                     hw_stats = None
 
                     if kind == "edabk":
-                        cmd = [enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp, "-b", bs, "-o", rec]
+                        cmd = [enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
+                               f"--mode={preset}", "-b", bs, "-o", rec]
                         elapsed, peak_mib, _ = run_timed(cmd, rdir)
                         if hm_dec:
                             verify_hm_decode(hm_dec, bs, rec, rdir / "hm_dec.yuv")
                         if stats_enc is not None:
                             sdir = rdir / "stats_run"
                             sdir.mkdir()
-                            scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp, "-b", sdir / "s.hevc"]
+                            scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
+                                    f"--mode={preset}", "-b", sdir / "s.hevc"]
                             _, _, sout = run_timed(scmd, sdir)
                             hw_stats = parse_bench_stats(sout)
                     else:
@@ -305,8 +317,11 @@ def main() -> int:
                     runs.append(row)
                     hw_str = ""
                     if hw_stats:
+                        max_tu = hw_stats["max_tu_calls_per_ctu"]
+                        max_tu_str = f" maxTU/CTU={max_tu}" if max_tu is not None else ""
                         hw_str = (
                             f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f}"
+                            f"{max_tu_str}"
                             f" RDOQ/CTU={hw_stats['rdoq_calls_per_ctu']:.1f}"
                             f" CABAC_est/CTU={hw_stats['cabac_est_calls_per_ctu']:.1f}"
                             f" CABAC_estBit/CTU={hw_stats['cabac_estbit_calls_per_ctu']:.1f}"
@@ -314,13 +329,13 @@ def main() -> int:
                     print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{hw_str}", flush=True)
                 clip_res["configs"][label] = runs
 
-            anchor = clip_res["configs"]["edabk-hevc (1T)"]
+            anchor = clip_res["configs"][anchor_label]
             a_rates = [r["bitrate_kbps"] for r in anchor]
             a_y = [r["y_psnr_db"] for r in anchor]
             a_yuv = [r["yuv_psnr_db"] for r in anchor]
 
             for label, runs in clip_res["configs"].items():
-                if label == "edabk-hevc (1T)":
+                if label == anchor_label:
                     bd_y, bd_yuv = 0.0, 0.0
                 elif len(runs) == 4 and len(anchor) == 4:
                     bd_y = bjontegaard_bdrate(a_rates, a_y, [r["bitrate_kbps"] for r in runs], [r["y_psnr_db"] for r in runs])
@@ -339,11 +354,12 @@ def main() -> int:
                 bd_y_str = f"{bd_y:+.2f}%" if bd_y is not None else "—"
                 bd_yuv_str = f"{bd_yuv:+.2f}%" if bd_yuv is not None else "—"
                 tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
+                max_tu_s = f"{hw['max_tu_calls_per_ctu']}" if (hw and hw.get("max_tu_calls_per_ctu") is not None) else "—"
                 rq_s = f"{hw['rdoq_calls_per_ctu']:.1f}" if hw else "—"
                 cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
                 ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
                 md_lines.append(
-                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {rq_s} | {cb_s} | {ceb_s} |"
+                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {cb_s} | {ceb_s} |"
                 )
 
             report["clips"][cname] = clip_res

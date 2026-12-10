@@ -14,6 +14,8 @@ struct BenchCounters
 {
   uint64_t ctuCalls         = 0;
   uint64_t tuCalls          = 0;
+  uint64_t curCtuTuCalls    = 0;
+  uint64_t maxTuCallsPerCtu = 0;
   uint64_t rdoqCalls        = 0;
   uint64_t cabacEstCalls    = 0;
   uint64_t cabacEstBitCalls = 0;
@@ -28,14 +30,32 @@ struct BenchCounters
   {
     ctuCalls         = 0;
     tuCalls          = 0;
+    curCtuTuCalls    = 0;
+    maxTuCallsPerCtu = 0;
     rdoqCalls        = 0;
     cabacEstCalls    = 0;
     cabacEstBitCalls = 0;
   }
+
+  void beginCtu()
+  {
+    ++ctuCalls;
+    curCtuTuCalls = 0;
+  }
+
+  void incTu()
+  {
+    ++tuCalls;
+    ++curCtuTuCalls;
+    if (curCtuTuCalls > maxTuCallsPerCtu)
+    {
+      maxTuCallsPerCtu = curCtuTuCalls;
+    }
+  }
 };
 
-#define EDABK_BENCH_INC_CTU()          (++BenchCounters::instance().ctuCalls)
-#define EDABK_BENCH_INC_TU()           (++BenchCounters::instance().tuCalls)
+#define EDABK_BENCH_INC_CTU()          (BenchCounters::instance().beginCtu())
+#define EDABK_BENCH_INC_TU()           (BenchCounters::instance().incTu())
 #define EDABK_BENCH_INC_RDOQ()         (++BenchCounters::instance().rdoqCalls)
 #define EDABK_BENCH_INC_CABAC_EST()    (++BenchCounters::instance().cabacEstCalls)
 #define EDABK_BENCH_INC_CABAC_ESTBIT() (++BenchCounters::instance().cabacEstBitCalls)

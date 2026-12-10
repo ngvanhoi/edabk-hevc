@@ -312,6 +312,23 @@ bool applyKeyValue(const std::string& keyRaw, const std::string& valRaw, EncAppO
   {
     return parseBoolValue(val, opts.enc.cabacZeroWordPaddingEnabled);
   }
+  else if (key == "mode")
+  {
+    const std::string low = toLower(val);
+    if (low == "exact")
+    {
+      opts.enc.mode = EncMode::Exact;
+    }
+    else if (low == "turbo")
+    {
+      opts.enc.mode = EncMode::Turbo;
+    }
+    else
+    {
+      errMsg = "Invalid Mode '" + val + "' (expected 'exact' or 'turbo')";
+      return false;
+    }
+  }
   else if (key == "fastsearch" || key == "searchrange" || key == "hadamardme"
            || key == "fen" || key == "fdm" || key == "lastvalidframe")
   {

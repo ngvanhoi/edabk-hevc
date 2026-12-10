@@ -9,6 +9,7 @@ Covers:
   - VAL  (39): domain bounds, interdependent CU/TU geometry, FrameRate, DBF offsets, SAO rates
   - IO   (15): missing/empty/truncated YUV, FrameSkip, output preservation, /dev/full, aliases
   - DIM  (11): 4:2:0 even/padding/CTU/MinCU boundary dimensions
+  - MODE (6) : --mode=exact|turbo validation and TAppDecoder bit-exact recon check
 """
 
 import argparse
@@ -527,6 +528,14 @@ def main() -> int:
 
         run_std_case("DIM-10", "DIM", "48x48 w/ MaxPartitionDepth=2 (minMult=32) rejected when ConfWin=0", ["--MaxPartitionDepth=2", "--ConformanceWindowMode=0"], expect_rc_zero=False, w=48, h=48)
         run_std_case("DIM-11", "DIM", "48x48 w/ MaxPartitionDepth=2 (minMult=32) exact when ConfWin=1", ["--MaxPartitionDepth=2", "--ConformanceWindowMode=1"], expect_rc_zero=True, w=48, h=48, verify_hm=True)
+
+        # 7. MODE (6)
+        run_std_case("MODE-01", "MODE", "64x64 --mode=exact encodes & HM decodes exact", ["--mode=exact"], expect_rc_zero=True, verify_hm=True)
+        run_std_case("MODE-02", "MODE", "64x64 --mode=turbo encodes & HM decodes exact recon", ["--mode=turbo"], expect_rc_zero=True, verify_hm=True)
+        run_std_case("MODE-03", "MODE", "66x66 --mode=turbo --ConformanceWindowMode=1 encodes & HM decodes exact recon", ["--mode=turbo", "--ConformanceWindowMode=1"], expect_rc_zero=True, w=66, h=66, in_file=yuv_66_1f, verify_hm=True)
+        run_std_case("MODE-04", "MODE", "64x64 --mode=turbo --MaxPartitionDepth=3 encodes & HM decodes exact recon", ["--mode=turbo", "--MaxPartitionDepth=3"], expect_rc_zero=True, verify_hm=True)
+        run_std_case("MODE-05", "MODE", "64x64 --mode=turbo --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=turbo", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
+        run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False)
 
         passed_count = sum(1 for r in results if r["passed"])
         failed = [r for r in results if not r["passed"]]

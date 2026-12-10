@@ -11,11 +11,10 @@
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/Picture.h"
 #include "CommonLib/Slice.h"
-#include "EncCu.h"
 
 #include <cassert>
 
-void EncSlice::compressSlice(Picture& pic, size_t sliceIdx, EncCu& encCu, CabacRdState& cabacRd)
+void EncSlice::compressSlice(Picture& pic, size_t sliceIdx, CtuCompressor& ctuCompressor, CabacRdState& cabacRd)
 {
   Slice& slice = pic.slice(sliceIdx);
 
@@ -74,7 +73,7 @@ void EncSlice::compressSlice(Picture& pic, size_t sliceIdx, EncCu& encCu, CabacR
     cabacRd.goOn.load(cabacRd.levels[0][CI_CURR_BEST]);
     cabacRd.goOn.setBinCountingEnableFlag(true);
 
-    encCu.compressCtu(pic, ctuRsAddr, slice, cabacRd);
+    ctuCompressor.compressCtu(pic, ctuRsAddr, slice, cabacRd);
 
     cabacRd.levels[0][CI_CURR_BEST].init(nullptr);
     cabacRd.levels[0][CI_CURR_BEST].setBinCountingEnableFlag(true);

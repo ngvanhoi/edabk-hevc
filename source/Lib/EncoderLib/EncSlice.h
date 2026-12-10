@@ -11,15 +11,21 @@
 #include "CommonLib/CommonDef.h"
 #include "CommonLib/Contexts.h"
 
-class EncCu;
 class OutputBitstream;
 class Picture;
 class Slice;
 
+class CtuCompressor
+{
+public:
+  virtual ~CtuCompressor() = default;
+  virtual void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) = 0;
+};
+
 class EncSlice
 {
 public:
-  void compressSlice(Picture& pic, size_t sliceIdx, EncCu& encCu, CabacRdState& cabacRd);
+  void compressSlice(Picture& pic, size_t sliceIdx, CtuCompressor& ctuCompressor, CabacRdState& cabacRd);
 
   void countCtuBits(const Picture& pic, UInt ctuRsAddr, const Slice& slice, BinEncIf& coder) const;
 

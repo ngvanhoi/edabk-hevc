@@ -17,6 +17,7 @@
 #include "EncGOP.h"
 #include "EncSampleAdaptiveOffset.h"
 #include "EncSlice.h"
+#include "TurboEncCu.h"
 #include "VLCWriter.h"
 
 #include <algorithm>
@@ -190,7 +191,7 @@ void populateSequenceAndPictureParams(const EncCfg&   cfg,
   sps.quadtreeTULog2MinSize         = cfg.quadtreeTULog2MinSize;
   sps.quadtreeTULog2MaxSize         = cfg.quadtreeTULog2MaxSize;
   sps.quadtreeTUMaxDepthInter       = cfg.quadtreeTUMaxDepthInter;
-  sps.quadtreeTUMaxDepthIntra       = cfg.quadtreeTUMaxDepthIntra;
+  sps.quadtreeTUMaxDepthIntra       = (cfg.mode == EncMode::Turbo) ? 1u : cfg.quadtreeTUMaxDepthIntra;
   sps.useAMP                        = cfg.useAMP;
   sps.numShortTermRefPicSets        = 2u;
   sps.spsTemporalMVPEnabled         = (cfg.tmvpModeId == 1);
@@ -264,7 +265,8 @@ struct EncLib::Impl
   TrQuant                 trQuant;
   RdCost                  rdCost;
   CabacRdState            cabacRd;
-  std::unique_ptr<EncCu>  encCu;
+  std::unique_ptr<EncCu>      encCu;
+  std::unique_ptr<TurboEncCu> turboEncCu;
   EncSampleAdaptiveOffset sao;
   EncSlice                encSlice;
   EncGOP                  encGop;
@@ -282,6 +284,11 @@ EncLib::~EncLib()
 bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
 {
   errMsg.clear();
+  if (cfg.mode != EncMode::Exact && cfg.mode != EncMode::Turbo)
+  {
+    errMsg = "Unsupported EncMode";
+    return false;
+  }
   if (cfg.sourceWidth <= 0 || cfg.sourceHeight <= 0)
   {
     errMsg = "SourceWidth and SourceHeight must be > 0";
@@ -429,12 +436,19 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
   m_impl->trQuant.setFlatScalingList(m_impl->sps.maxLog2TrDynamicRange, m_impl->sps.bitDepths);
 
   m_impl->cabacRd.resize(m_impl->sps.maxTotalCUDepth);
-  m_impl->encCu = std::make_unique<EncCu>(m_impl->trQuant,
-                                          m_impl->rdCost,
-                                          m_impl->sps.ctuWidth,
-                                          m_impl->sps.maxTotalCUDepth,
-                                          cfg.fastUDIUseMPM,
-                                          0u);
+  if (cfg.mode == EncMode::Turbo)
+  {
+    m_impl->turboEncCu = std::make_unique<TurboEncCu>(m_impl->trQuant, m_impl->rdCost, cfg.fastUDIUseMPM, true);
+  }
+  else
+  {
+    m_impl->encCu = std::make_unique<EncCu>(m_impl->trQuant,
+                                            m_impl->rdCost,
+                                            m_impl->sps.ctuWidth,
+                                            m_impl->sps.maxTotalCUDepth,
+                                            cfg.fastUDIUseMPM,
+                                            0u);
+  }
   m_impl->pic.create(m_impl->sps, m_impl->pps);
 
   if (cfg.useSAO)
@@ -458,6 +472,7 @@ void EncLib::destroy()
   m_impl->sao.destroy();
   m_impl->pic.destroy();
   m_impl->encCu.reset();
+  m_impl->turboEncCu.reset();
   m_impl->initialized = false;
 }
 
@@ -520,7 +535,11 @@ void EncLib::encodePicture(Int                                           poc,
   slice.lambdas[COMPONENT_Cr] = dLambda / weightCr;
   m_impl->trQuant.setLambdas(slice.lambdas);
 
-  m_impl->encSlice.compressSlice(pic, 0u, *m_impl->encCu, m_impl->cabacRd);
+  CtuCompressor* compressor = (cfg.mode == EncMode::Turbo)
+                                ? static_cast<CtuCompressor*>(m_impl->turboEncCu.get())
+                                : static_cast<CtuCompressor*>(m_impl->encCu.get());
+  assert(compressor != nullptr);
+  m_impl->encSlice.compressSlice(pic, 0u, *compressor, m_impl->cabacRd);
   if (cfg.useSAO && cfg.saoLcuBoundary)
   {
     m_impl->encGop.runPreDbfSaoStats(pic, m_impl->sao);

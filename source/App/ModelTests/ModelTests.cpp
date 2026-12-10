@@ -529,6 +529,28 @@ void testEncAppCfgScopeValidation()
     TEST_CHECK(!errMsg.empty());
   }
 
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    TEST_CHECK(parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1", "--mode=exact" },
+                         opts, errMsg));
+    TEST_CHECK(opts.enc.mode == EncMode::Exact);
+  }
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    TEST_CHECK(parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1", "--mode=turbo" },
+                         opts, errMsg));
+    TEST_CHECK(opts.enc.mode == EncMode::Turbo);
+  }
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    TEST_CHECK(!parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1", "--mode=invalid" },
+                          opts, errMsg));
+    TEST_CHECK(!errMsg.empty());
+  }
+
   // Short flag parse failure populates non-empty diagnostic
   {
     EncAppOptions opts;
@@ -597,6 +619,7 @@ void testEncLibInitReleaseValidation()
   expectRejected([](EncCfg& c) { c.quadtreeTUMaxDepthIntra = 6; });
   expectRejected([](EncCfg& c) { c.quadtreeTUMaxDepthInter = 6; });
   expectRejected([](EncCfg& c) { c.log2MaxTransformSkipBlockSize = 3; });
+  expectRejected([](EncCfg& c) { c.mode = static_cast<EncMode>(99); });
 
   // After a rejected init(), re-initializing with valid cfg succeeds and stays deterministic.
   const EncCfg validCfg = makeValidCfg();
@@ -735,6 +758,91 @@ void testConcurrentEncLibMultiThread()
   }
 }
 
+void testTurboModeDeterminismAndBitWidthInvariants()
+{
+  auto runTurboCase = [](Int w, Int h, Int confRight, Int confBottom, Int qp, UInt maxPartDepth, UInt tuLog2Max, Int frames)
+  {
+    EncCfg cfg;
+    cfg.mode                    = EncMode::Turbo;
+    cfg.sourceWidth             = w + confRight;
+    cfg.sourceHeight            = h + confBottom;
+    cfg.confWinRight            = confRight;
+    cfg.confWinBottom           = confBottom;
+    cfg.framesToBeEncoded       = frames;
+    cfg.qp                      = qp;
+    cfg.maxPartitionDepth       = maxPartDepth;
+    cfg.quadtreeTULog2MaxSize   = tuLog2Max;
+    cfg.quadtreeTUMaxDepthIntra = 3;
+
+    const UInt       cw = static_cast<UInt>(w) / 2u;
+    const UInt       ch = static_cast<UInt>(h) / 2u;
+    std::vector<Pel> yBuf(static_cast<size_t>(w) * static_cast<size_t>(h));
+    std::vector<Pel> uBuf(cw * ch);
+    std::vector<Pel> vBuf(cw * ch);
+
+    auto runOnce = [&](std::vector<std::vector<uint8_t>>& outNalBytes, std::vector<Pel>& outY)
+    {
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      TEST_CHECK(enc.sps().quadtreeTUMaxDepthIntra == 1u);
+
+      for (Int poc = 0; poc < frames; ++poc)
+      {
+        for (Int y = 0; y < h; ++y)
+        {
+          for (Int x = 0; x < w; ++x)
+          {
+            const Int edge = (((x / 8) + (y / 8) + poc) & 1) ? 235 : 16;
+            const Int grad = (x * 11 + y * 5 + poc * 29) & 0xFF;
+            yBuf[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+              static_cast<Pel>((edge + (grad >> 2)) & 0xFF);
+          }
+        }
+        std::fill(uBuf.begin(), uBuf.end(), static_cast<Pel>((96 + poc * 23) & 0xFF));
+        std::fill(vBuf.begin(), vBuf.end(), static_cast<Pel>((160 - poc * 17) & 0xFF));
+
+        const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+          CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+          CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+          CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+        };
+        std::vector<NalUnitPacket> au;
+        Picture                    rec;
+        EncFrameStats              stats;
+        enc.encodePicture(poc, org, au, rec, &stats);
+        TEST_CHECK(!au.empty());
+        TEST_CHECK(stats.bits > 0u);
+        for (const auto& pkt : au)
+        {
+          outNalBytes.push_back(pkt.nalUnitData);
+        }
+        const CPelBuf recY = rec.recBuf(COMPONENT_Y);
+        for (UInt y = 0; y < recY.height; ++y)
+        {
+          const Pel* row = recY.row(y);
+          outY.insert(outY.end(), row, row + recY.width);
+        }
+      }
+      enc.destroy();
+    };
+
+    std::vector<std::vector<uint8_t>> nalsA, nalsB;
+    std::vector<Pel>                  recA, recB;
+    runOnce(nalsA, recA);
+    runOnce(nalsB, recB);
+    TEST_CHECK(nalsA == nalsB);
+    TEST_CHECK(recA == recB);
+  };
+
+  runTurboCase(64, 64, 0, 0, 0, 4, 5, 2);
+  runTurboCase(64, 64, 0, 0, 22, 4, 5, 1);
+  runTurboCase(64, 64, 0, 0, 32, 3, 5, 1);
+  runTurboCase(64, 64, 0, 0, 51, 4, 3, 1);
+  runTurboCase(66, 66, 6, 6, 27, 4, 5, 1);
+  runTurboCase(48, 48, 16, 16, 37, 2, 4, 1);
+}
+
 } // namespace
 
 int main()
@@ -749,6 +857,7 @@ int main()
   testEncAppCfgScopeValidation();
   testEncLibInitReleaseValidation();
   testConcurrentEncLibMultiThread();
+  testTurboModeDeterminismAndBitWidthInvariants();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }

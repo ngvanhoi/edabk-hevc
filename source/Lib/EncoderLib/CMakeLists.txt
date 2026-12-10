@@ -10,6 +10,7 @@ set( SRC_FILES
   EncSlice.cpp
   IntraSearch.cpp
   NALWriter.cpp
+  TurboEncCu.cpp
   VLCWriter.cpp
 )
 
@@ -23,6 +24,7 @@ set( INC_FILES
   EncSlice.h
   IntraSearch.h
   NALWriter.h
+  TurboEncCu.h
   VLCWriter.h
 )
 

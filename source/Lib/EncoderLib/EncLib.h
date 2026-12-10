@@ -13,9 +13,16 @@
 #include "NALWriter.h"
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
+
+enum class EncMode : uint8_t
+{
+  Exact = 0,
+  Turbo = 1,
+};
 
 struct EncCfg
 {
@@ -64,6 +71,7 @@ struct EncCfg
   bool        cabacZeroWordPaddingEnabled  = true;
   std::string profile                      = "main";
   std::string level                        = "none";
+  EncMode     mode                         = EncMode::Exact;
 };
 
 struct EncFrameStats

@@ -1,0 +1,1400 @@
+/* The copyright in this software is being made available under the BSD
+ * License, included below. This software may be subject to other third party
+ * and contributor rights, including patent rights, and no such rights are
+ * granted under this license.
+ */
+
+#include "TurboEncCu.h"
+
+#include "BinEncoder.h"
+#include "CABACWriter.h"
+#include "CommonLib/BenchCounters.h"
+#include "CommonLib/ChromaFormat.h"
+#include "CommonLib/ContextModelling.h"
+#include "CommonLib/IntraPrediction.h"
+#include "CommonLib/Picture.h"
+#include "CommonLib/PictureCodingStructure.h"
+#include "CommonLib/Quant.h"
+#include "CommonLib/RdCost.h"
+#include "CommonLib/Rom.h"
+#include "CommonLib/Slice.h"
+#include "CommonLib/TrQuant.h"
+#include "CommonLib/UnitTools.h"
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstring>
+
+namespace
+{
+
+struct PuLeafFlags
+{
+  bool cbf           = false;
+  bool transformSkip = false;
+};
+
+struct ChromaNodeFlags
+{
+  bool cbPresent = false;
+  bool cbCbf     = false;
+  bool cbTs      = false;
+  bool crPresent = false;
+  bool crCbf     = false;
+  bool crTs      = false;
+};
+
+void computeResidual(CPelBuf orig, CPelBuf pred, PelBuf resi, Int bitDepth)
+{
+  for (UInt y = 0; y < resi.height; ++y)
+  {
+    const Pel* origRow = orig.row(y);
+    const Pel* predRow = pred.row(y);
+    Pel*       resiRow = resi.row(y);
+    for (UInt x = 0; x < resi.width; ++x)
+    {
+      if (bitDepth == 8)
+      {
+        assert(origRow[x] >= 0 && origRow[x] <= 255);
+        assert(predRow[x] >= 0 && predRow[x] <= 255);
+      }
+      const Pel diff = origRow[x] - predRow[x];
+      if (bitDepth == 8)
+      {
+        assert(diff >= -255 && diff <= 255);
+      }
+      resiRow[x] = diff;
+    }
+  }
+  (void)bitDepth;
+}
+
+void zeroTuBlock(CoeffBuf coeffs, PelBuf resi)
+{
+  for (UInt y = 0; y < coeffs.height; ++y)
+  {
+    std::memset(coeffs.row(y), 0, sizeof(TCoeff) * coeffs.width);
+  }
+  for (UInt y = 0; y < resi.height; ++y)
+  {
+    std::memset(resi.row(y), 0, sizeof(Pel) * resi.width);
+  }
+}
+
+void reconstructTuBlock(CPelBuf pred, CPelBuf resi, PelBuf reco, PelBuf recPic, Int bitDepth)
+{
+  for (UInt y = 0; y < reco.height; ++y)
+  {
+    const Pel* predRow   = pred.row(y);
+    const Pel* resiRow   = resi.row(y);
+    Pel*       recoRow   = reco.row(y);
+    Pel*       recPicRow = recPic.row(y);
+    for (UInt x = 0; x < reco.width; ++x)
+    {
+      const Pel sample = Pel(ClipBD<Int>(Int(predRow[x]) + Int(resiRow[x]), bitDepth));
+      if (bitDepth == 8)
+      {
+        assert(sample >= 0 && sample <= 255);
+      }
+      recoRow[x]   = sample;
+      recPicRow[x] = sample;
+    }
+  }
+}
+
+void assertQuantizedLevelRange(const TCoeff* coeffs, size_t count)
+{
+  for (size_t i = 0; i < count; ++i)
+  {
+    assert(coeffs[i] >= -32768 && coeffs[i] <= 32767);
+  }
+  (void)coeffs;
+  (void)count;
+}
+
+void updateCandList(UInt mode, Double cost, UInt fastCandNum, UInt* candModeList, Double* candCostList)
+{
+  UInt shift = 0;
+  while (shift < fastCandNum && cost < candCostList[fastCandNum - 1u - shift])
+  {
+    ++shift;
+  }
+  if (shift != 0)
+  {
+    for (UInt i = 1; i < shift; ++i)
+    {
+      candModeList[fastCandNum - i] = candModeList[fastCandNum - 1u - i];
+      candCostList[fastCandNum - i] = candCostList[fastCandNum - 1u - i];
+    }
+    candModeList[fastCandNum - shift] = mode;
+    candCostList[fastCandNum - shift] = cost;
+  }
+}
+
+Int selectTurboRmdK(UInt puWidth)
+{
+  return (puWidth <= 8u) ? 3 : 2;
+}
+
+void getAllowedChromaDirs(UInt lumaMode, UInt uiModeList[NUM_CHROMA_MODE])
+{
+  uiModeList[0] = PLANAR_IDX;
+  uiModeList[1] = VER_IDX;
+  uiModeList[2] = HOR_IDX;
+  uiModeList[3] = DC_IDX;
+  uiModeList[4] = DM_CHROMA_IDX;
+  for (Int i = 0; i < NUM_CHROMA_MODE - 1; ++i)
+  {
+    if (lumaMode == uiModeList[i])
+    {
+      uiModeList[i] = 34;
+      break;
+    }
+  }
+}
+
+void loadCabac(CabacRdState& cabacRd, uint32_t depth, Int slot)
+{
+  cabacRd.goOn.load(cabacRd.levels[depth][slot]);
+}
+
+void storeCabac(CabacRdState& cabacRd, uint32_t depth, Int slot)
+{
+  cabacRd.goOn.store(cabacRd.levels[depth][slot]);
+}
+
+void copyCabac(CabacRdState& cabacRd, uint32_t dstDepth, Int dstSlot, uint32_t srcDepth, Int srcSlot)
+{
+  cabacRd.levels[dstDepth][dstSlot].load(cabacRd.levels[srcDepth][srcSlot]);
+}
+
+} // namespace
+
+TurboEncCu::TurboEncCu(TrQuant&      trQuant,
+                       const RdCost& rdCost,
+                       bool          fastUdiUseMpm,
+                       bool          enableAllZeroEarlyStop)
+  : m_trQuant(trQuant)
+  , m_rdCost(rdCost)
+  , m_fastUdiUseMpm(fastUdiUseMpm)
+  , m_enableAllZeroEarlyStop(enableAllZeroEarlyStop)
+{
+  for (uint32_t d = 0; d < kMaxCuDepth; ++d)
+  {
+    const uint32_t w        = MAX_CU_SIZE >> d;
+    m_orig[d].lumaWidth     = w;
+    m_recPoolA[d].lumaWidth = w;
+    m_recPoolB[d].lumaWidth = w;
+    m_bestRec[d]            = &m_recPoolA[d];
+    m_tempRec[d]            = &m_recPoolB[d];
+    m_bestCoeff[d]          = &m_coeffPoolA[d];
+    m_splitCoeff[d]         = &m_coeffPoolB[d];
+  }
+  m_trialCu.rqt.nodes.reserve(kMaxRqtNodesPerCtu);
+  m_puEstCu.rqt.nodes.resize(1);
+  m_publishCu.rqt.nodes.reserve(kMaxRqtNodesPerCtu);
+}
+
+void TurboEncCu::addSplitFlagCost(const Picture& pic,
+                                  const Slice&   slice,
+                                  CabacRdState&  cabacRd,
+                                  const Area&    cuArea,
+                                  uint32_t       depth,
+                                  bool           splitFlag,
+                                  UInt&          totalBits,
+                                  UInt&          totalBins)
+{
+  const UInt maxDiff = slice.sps.log2DiffMaxMinCodingBlockSize;
+  cabacRd.goOn.resetBits();
+  if (depth < maxDiff)
+  {
+    const UInt ctuRsAddr = (static_cast<UInt>(cuArea.y) / pic.ctuHeight) * pic.widthInCtus +
+                           (static_cast<UInt>(cuArea.x) / pic.ctuWidth);
+    const UInt ctx = querySplitFlagContext(pic.pcs,
+                                           cuArea.pos(),
+                                           static_cast<uint8_t>(depth),
+                                           slice.sliceCurStartCtuTsAddr,
+                                           pic.tileIdxMap[ctuRsAddr]);
+    CABACWriter(cabacRd.goOn).codeSplitFlag(splitFlag, ctx);
+  }
+  totalBits += cabacRd.goOn.getNumWrittenBits();
+  totalBins += cabacRd.goOn.getBinsCoded();
+}
+
+void TurboEncCu::initIntraPattern(const Picture&    pic,
+                                  const Slice&      slice,
+                                  ComponentID       compID,
+                                  const Area&       tbLumaArea,
+                                  UInt              ctuRsAddr,
+                                  Bool              bFilterRefSamples,
+                                  const CodingUnit& activeCandCU)
+{
+  const ChannelType chType     = toChannelType(compID);
+  const UInt        scaleX     = getComponentScaleX(compID, pic.chromaFormat);
+  const UInt        scaleY     = getComponentScaleY(compID, pic.chromaFormat);
+  const UInt        compWidth  = tbLumaArea.width >> scaleX;
+  const UInt        compHeight = tbLumaArea.height >> scaleY;
+
+  Bool bNeighborFlags[4 * MAX_NUM_PART_IDXS_IN_CTU_WIDTH + 1] = {};
+  Int  numAvail                                              = 0;
+  buildIntraRefAvailabilityFlags(pic.pcs, tbLumaArea, ctuRsAddr, slice.sliceCurStartCtuTsAddr,
+                                 pic.tileIdxMap[ctuRsAddr], bNeighborFlags, numAvail, &activeCandCU);
+
+  constexpr Int iBaseUnitSize = 4;
+  const Int     iUnitWidth    = iBaseUnitSize >> scaleX;
+  const Int     iUnitHeight   = iBaseUnitSize >> scaleY;
+  const UInt    uiROIWidth    = (compWidth << 1) + 1;
+  const UInt    uiROIHeight   = (compHeight << 1) + 1;
+  const Int     bitDepthChan  = slice.sps.bitDepths.recon[chType];
+
+  const CPelBuf  reconstructed = pic.recBuf(compID);
+  const Position origin(tbLumaArea.x >> scaleX, tbLumaArea.y >> scaleY);
+  PelBuf         reference(m_unfilteredRef.data(), uiROIWidth, uiROIWidth, uiROIHeight);
+
+  prepareIntraReferences(reconstructed, origin, { UInt(iUnitWidth), UInt(iUnitHeight) },
+                         bNeighborFlags, bitDepthChan, 0, reference);
+
+  if (bFilterRefSamples)
+  {
+    PelBuf filtered(m_filteredRef.data(), uiROIWidth, uiROIWidth, uiROIHeight);
+    filterIntraReferences(reference, filtered, bitDepthChan,
+                          isLuma(chType) && slice.sps.useStrongIntraSmoothing);
+  }
+}
+
+Int TurboEncCu::selectLumaRoughModesTopK(const Picture& pic,
+                                         const Slice&   slice,
+                                         const Area&    puArea,
+                                         CPelBuf        origPu,
+                                         Double         sqrtLambda,
+                                         CabacRdState&  cabacRd,
+                                         UInt           outModes[FAST_UDI_MAX_RDMODE_NUM],
+                                         Int            outMpm[NUM_MOST_PROBABLE_MODES])
+{
+  const Int numModesAvailable = 35;
+  const Int k                 = selectTurboRmdK(puArea.width);
+
+  initIntraPattern(pic, slice, COMPONENT_Y, puArea, m_trialCu.ctuRsAddr, true, m_trialCu);
+
+  Double candCostList[FAST_UDI_MAX_RDMODE_NUM];
+  for (Int i = 0; i < k; ++i)
+  {
+    outModes[i]     = 0;
+    candCostList[i] = MAX_DOUBLE;
+  }
+
+  const Int     bitDepth  = slice.sps.bitDepths.recon[CHANNEL_TYPE_LUMA];
+  const UInt    roiWidth  = (puArea.width << 1) + 1;
+  const UInt    roiHeight = (puArea.height << 1) + 1;
+  const CPelBuf unfilteredBuf(m_unfilteredRef.data(), roiWidth, roiWidth, roiHeight);
+  const CPelBuf filteredBuf(m_filteredRef.data(), roiWidth, roiWidth, roiHeight);
+  PelBuf        predBuf(m_scratchPred.data(), puArea.width, puArea.size());
+
+  std::array<int32_t, 3> modelMpm{};
+  int32_t                uniquePredCount = -1;
+  deriveIntraLumaMPM(pic.pcs, puArea.pos(), m_trialCu.sliceStartCtuTsAddr, m_trialCu.tileIdx,
+                     &m_trialCu, modelMpm, &uniquePredCount);
+  for (UInt i = 0; i < NUM_MOST_PROBABLE_MODES; ++i)
+  {
+    outMpm[i] = modelMpm[i];
+  }
+
+  for (Int modeIdx = 0; modeIdx < numModesAvailable; ++modeIdx)
+  {
+    const UInt uiMode     = UInt(modeIdx);
+    const Bool bUseFilter = shouldFilterIntraReferences(COMPONENT_Y, uiMode, puArea.width, puArea.height,
+                                                        pic.chromaFormat, slice.sps.intraSmoothingDisabled);
+    predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf, uiMode, CHANNEL_TYPE_LUMA, bitDepth, true);
+
+    const Distortion uiSad    = RdCost::calcHad(bitDepth, origPu, predBuf);
+    const UInt       modeBits = CABACWriter(cabacRd.goOn).estimateLumaModeBits(
+      cabacRd.levels[m_trialCu.cuDepth][CI_CURR_BEST], uiMode, outMpm);
+    const Double cost = Double(uiSad) + Double(modeBits) * sqrtLambda;
+
+    updateCandList(uiMode, cost, UInt(k), outModes, candCostList);
+  }
+
+  (void)uniquePredCount;
+  (void)m_fastUdiUseMpm;
+  return k;
+}
+
+void TurboEncCu::intraCodingTuBlockTurbo(Picture&      pic,
+                                         const Slice&  slice,
+                                         ComponentID   compID,
+                                         const Area&   tuLumaArea,
+                                         UInt          trDepthForCbfCtx,
+                                         bool          useTransformSkip,
+                                         CPelBuf       origBlk,
+                                         PelBuf        recoBlk,
+                                         CabacRdState& cabacRd,
+                                         TCoeff*       coeffOut,
+                                         bool&         cbfOut,
+                                         Distortion&   distOut,
+                                         Int           default0Save1Load2)
+{
+  const Bool        bIsLuma    = isLuma(compID);
+  const ChannelType chType     = toChannelType(compID);
+  const Int         bitDepth   = slice.sps.bitDepths.recon[chType];
+  const Size        tuSize(origBlk.width, origBlk.height);
+  const UInt        log2TrSize = static_cast<UInt>(g_aucConvertToBit[tuSize.width]) + 2u;
+  const UInt        chMode     = bIsLuma ? m_trialCu.puAtLuma(tuLumaArea.pos()).lumaIntraMode
+                                         : m_trialCu.resolvedChromaDir();
+
+  PelBuf predBuf(m_scratchPred.data(), tuSize.width, tuSize);
+  PelBuf resiBuf(m_scratchResi.data(), tuSize.width, tuSize);
+
+  if (default0Save1Load2 != 2)
+  {
+    const Bool bUseFiltered = shouldFilterIntraReferences(
+      compID, chMode, tuSize.width, tuSize.height, pic.chromaFormat, slice.sps.intraSmoothingDisabled);
+    initIntraPattern(pic, slice, compID, tuLumaArea, m_trialCu.ctuRsAddr, bUseFiltered, m_trialCu);
+
+    const UInt    roiWidth  = (tuSize.width << 1) + 1;
+    const UInt    roiHeight = (tuSize.height << 1) + 1;
+    const CPelBuf refBuf((bUseFiltered ? m_filteredRef : m_unfilteredRef).data(), roiWidth, roiWidth, roiHeight);
+    predictIntra(refBuf, predBuf, chMode, chType, bitDepth, true);
+
+    if (default0Save1Load2 == 1)
+    {
+      for (UInt y = 0; y < tuSize.height; ++y)
+      {
+        std::memcpy(m_sharedPredTs[compID].data() + y * tuSize.width, predBuf.row(y), tuSize.width * sizeof(Pel));
+      }
+    }
+  }
+  else
+  {
+    for (UInt y = 0; y < tuSize.height; ++y)
+    {
+      std::memcpy(predBuf.row(y), m_sharedPredTs[compID].data() + y * tuSize.width, tuSize.width * sizeof(Pel));
+    }
+  }
+
+  computeResidual(origBlk, predBuf, resiBuf, bitDepth);
+
+  if (useTransformSkip ? m_trQuant.useRDOQTS() : m_trQuant.useRDOQ())
+  {
+    const COEFF_SCAN_TYPE scanType = deriveIntraScanType(tuSize.width, compID, Int(chMode));
+    CABACWriter(cabacRd.goOn).estBit(m_trQuant.m_pcEstBitsSbac, Int(tuSize.width), Int(tuSize.height), chType, scanType);
+  }
+
+  const QpParam cQP(m_trialCu.qp,
+                    chType,
+                    slice.sps.qpBDOffset[chType],
+                    isChroma(compID) ? slice.pps.chromaQpOffset[compID] : 0,
+                    pic.chromaFormat);
+
+  m_trQuant.selectLambda(compID);
+
+  TuQuantParams quantParams;
+  quantParams.compID                   = compID;
+  quantParams.log2TrSize               = log2TrSize;
+  quantParams.scalingListType          = getScalingListType(MODE_INTRA, compID);
+  quantParams.channelBitDepth          = bitDepth;
+  quantParams.maxLog2TrDynamicRange    = slice.sps.maxLog2TrDynamicRange[chType];
+  quantParams.isIntraSlice             = slice.isIntra();
+  quantParams.isIntraCu                = true;
+  quantParams.useTransformSkip         = useTransformSkip;
+  quantParams.useDst                   = bIsLuma;
+  quantParams.isTransquantBypass       = false;
+  quantParams.rotateResidual           = slice.sps.transformSkipRotation && (tuSize.width == 4 && tuSize.height == 4);
+  quantParams.extendedPrecision        = slice.sps.extendedPrecision;
+  quantParams.signDataHiding           = slice.pps.signDataHidingEnabled;
+  quantParams.persistentRiceAdaptation = slice.sps.persistentRiceAdaptation;
+  quantParams.golombRiceStatsIdx       = (isChroma(compID) ? 2u : 0u) + (useTransformSkip ? 1u : 0u);
+  quantParams.useRootCbfCtx            = false;
+  quantParams.qtCbfCtx                 = isChroma(compID) ? trDepthForCbfCtx : (trDepthForCbfCtx == 0u ? 1u : 0u);
+  getTUEntropyCodingParameters(quantParams.codingParameters, tuSize.width, tuSize.height, compID,
+                               deriveIntraScanType(tuSize.width, compID, Int(chMode)),
+                               slice.sps.transformSkipContext && useTransformSkip);
+
+  TCoeff         uiAbsSum = 0;
+  const CoeffBuf coefficients(coeffOut, tuSize.width, tuSize);
+  m_trQuant.forwardBlock(quantParams, resiBuf, coefficients, uiAbsSum, cQP);
+  assertQuantizedLevelRange(coeffOut, tuSize.area());
+  cbfOut = (uiAbsSum > 0);
+
+  if (uiAbsSum > 0)
+  {
+    m_trQuant.inverseBlock(quantParams, resiBuf, coefficients, cQP);
+  }
+  else
+  {
+    zeroTuBlock(coefficients, resiBuf);
+  }
+
+  PelBuf recPicBuf = pic.recBuf(compID).subBuf(lumaToComponent420(tuLumaArea, compID));
+  reconstructTuBlock(predBuf, resiBuf, recoBlk, recPicBuf, bitDepth);
+
+  distOut += m_rdCost.calcDistPart(bitDepth, recoBlk, origBlk, compID);
+}
+
+void TurboEncCu::buildDeterministicRqtDepth1(const Area& cuArea, PartSize partSize, UInt tuLog2Max)
+{
+  auto& nodes = m_trialCu.rqt.nodes;
+  nodes.clear();
+
+  RQTNode root;
+  root.lumaArea  = cuArea;
+  root.parentIdx = -1;
+  root.trDepth   = 0;
+  nodes.push_back(root);
+
+  for (size_t idx = 0; idx < nodes.size(); ++idx)
+  {
+    const Area    nodeArea   = nodes[idx].lumaArea;
+    const uint8_t trDepth    = nodes[idx].trDepth;
+    const UInt    log2TrSize = static_cast<UInt>(g_aucConvertToBit[nodeArea.width]) + 2u;
+    const bool    forcedSplit = (partSize == SIZE_NxN && trDepth == 0u) || (log2TrSize > tuLog2Max);
+
+    nodes[idx].isSplit       = forcedSplit;
+    nodes[idx].splitSignaled = false;
+
+    if (forcedSplit)
+    {
+      const uint32_t hw = nodeArea.width >> 1;
+      const uint32_t hh = nodeArea.height >> 1;
+      for (uint32_t q = 0; q < 4u; ++q)
+      {
+        const int16_t childIdx = static_cast<int16_t>(nodes.size());
+        nodes[idx].childIdx[q] = childIdx;
+
+        RQTNode child;
+        child.lumaArea  = Area(nodeArea.x + static_cast<Int>((q & 1u) * hw),
+                               nodeArea.y + static_cast<Int>((q >> 1u) * hh),
+                               hw,
+                               hh);
+        child.parentIdx = static_cast<int16_t>(idx);
+        child.trDepth   = static_cast<uint8_t>(trDepth + 1u);
+        nodes.push_back(child);
+      }
+    }
+    else
+    {
+      const uint32_t      relX = static_cast<uint32_t>(nodeArea.x - cuArea.x);
+      const uint32_t      relY = static_cast<uint32_t>(nodeArea.y - cuArea.y);
+      TransformBlockSlot& slot = nodes[idx].tb[COMPONENT_Y];
+      slot.present             = true;
+      slot.cbf                 = false;
+      slot.transformSkip       = false;
+      slot.tbSize              = nodeArea.size();
+      slot.coeffOffset         = zOrderInCtu4x4(relX, relY) * 16u;
+    }
+  }
+
+  for (RQTNode& node : nodes)
+  {
+    if ((!node.isSplit && node.lumaArea.width >= 8u) || (node.isSplit && node.lumaArea.width == 8u))
+    {
+      const uint32_t relX    = static_cast<uint32_t>(node.lumaArea.x - cuArea.x);
+      const uint32_t relY    = static_cast<uint32_t>(node.lumaArea.y - cuArea.y);
+      const uint32_t offsetC = zOrderInCtu4x4(relX, relY) * 4u;
+      const Size     tbSize  = lumaToChroma420(node.lumaArea.size());
+      for (ComponentID comp : { COMPONENT_Cb, COMPONENT_Cr })
+      {
+        TransformBlockSlot& slot = node.tb[comp];
+        slot.present             = true;
+        slot.cbf                 = false;
+        slot.transformSkip       = false;
+        slot.tbSize              = tbSize;
+        slot.coeffOffset         = offsetC;
+      }
+    }
+  }
+}
+
+void TurboEncCu::estIntraPredLumaTurbo(Picture&      pic,
+                                       const Slice&  slice,
+                                       uint32_t      cuDepth,
+                                       CabacRdState& cabacRd,
+                                       Distortion&   outDistY)
+{
+  const UInt numPUs     = m_trialCu.numPUs;
+  const Double sqrtLam  = m_rdCost.getSqrtLambda();
+  Distortion totalDistY = 0;
+
+  IntraCoeffSource coeffSrc;
+  coeffSrc.useRealCoeff            = true;
+  coeffSrc.realCoeff[COMPONENT_Y]  = m_trialCoeffs.y.data();
+  coeffSrc.realCoeff[COMPONENT_Cb] = m_trialCoeffs.cb.data();
+  coeffSrc.realCoeff[COMPONENT_Cr] = m_trialCoeffs.cr.data();
+
+  std::array<PuLeafFlags, kMaxRqtNodesPerCtu> bestLeafFlags{};
+
+  for (UInt puIdx = 0; puIdx < numPUs; ++puIdx)
+  {
+    const Area& puArea = m_trialCu.pus[puIdx].lumaArea;
+    const Area  relPuArea(puArea.x - m_trialCu.lumaArea.x,
+                          puArea.y - m_trialCu.lumaArea.y,
+                          puArea.width,
+                          puArea.height);
+    const Size  puSize        = puArea.size();
+    const UInt  puCoeffOffset = zOrderInCtu4x4(static_cast<UInt>(relPuArea.x), static_cast<UInt>(relPuArea.y)) * 16u;
+    const CPelBuf origPu      = m_orig[cuDepth].subPlaneBuf(COMPONENT_Y, relPuArea);
+
+    Int  lumaPred[NUM_MOST_PROBABLE_MODES] = { -1, -1, -1 };
+    UInt rdModeList[FAST_UDI_MAX_RDMODE_NUM]{};
+    const Int numModes = selectLumaRoughModesTopK(pic, slice, puArea, origPu, sqrtLam, cabacRd, rdModeList, lumaPred);
+
+    std::array<uint16_t, kMaxRqtNodesPerCtu> puLeaves{};
+    uint16_t                                 numPuLeaves = 0;
+    if (m_trialCu.partSize == SIZE_NxN)
+    {
+      const int16_t leafIdx = m_trialCu.rqt.nodes[0].childIdx[puIdx];
+      assert(leafIdx >= 0);
+      puLeaves[numPuLeaves++] = static_cast<uint16_t>(leafIdx);
+    }
+    else
+    {
+      for (size_t i = 0; i < m_trialCu.rqt.nodes.size(); ++i)
+      {
+        if (m_trialCu.rqt.nodes[i].tb[COMPONENT_Y].present)
+        {
+          puLeaves[numPuLeaves++] = static_cast<uint16_t>(i);
+        }
+      }
+    }
+
+    UInt       bestPuMode  = 0;
+    Distortion bestPuDistY = 0;
+    Double     bestPuCost  = MAX_DOUBLE;
+
+    for (Int modeIdx = 0; modeIdx < numModes; ++modeIdx)
+    {
+      const UInt candMode = rdModeList[modeIdx];
+      m_trialCu.pus[puIdx].lumaIntraMode = static_cast<uint8_t>(candMode);
+      loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
+
+      Distortion modeDistY = 0;
+      for (uint16_t li = 0; li < numPuLeaves; ++li)
+      {
+        RQTNode&     node       = m_trialCu.rqt.nodes[puLeaves[li]];
+        const Area&  nodeArea   = node.lumaArea;
+        const Size   tuSize     = nodeArea.size();
+        const UInt   fullDepth  = cuDepth + node.trDepth;
+        const Area   relTuArea(nodeArea.x - m_trialCu.lumaArea.x,
+                               nodeArea.y - m_trialCu.lumaArea.y,
+                               nodeArea.width,
+                               nodeArea.height);
+        const CPelBuf origBlk   = m_orig[cuDepth].subPlaneBuf(COMPONENT_Y, relTuArea);
+        PelBuf        tempReco(m_scratchReco.data(), tuSize.width, tuSize);
+        TCoeff* const coeffPtr  = m_trialCoeffs.y.data() + node.tb[COMPONENT_Y].coeffOffset;
+
+        Bool checkTs = slice.pps.useTransformSkip &&
+                       (nodeArea.width <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
+        if (m_trQuant.useTransformSkipFast())
+        {
+          checkTs &= (m_trialCu.partSize == SIZE_NxN);
+        }
+
+        if (checkTs && numPuLeaves == 1u)
+        {
+          assert(fullDepth < cabacRd.levels.size());
+          storeCabac(cabacRd, fullDepth, CI_QT_TRAFO_ROOT);
+
+          Double bestTsCost = MAX_DOUBLE;
+          Distortion bestTsDist = 0;
+          bool bestTsCbf = false;
+          bool bestTsFlag = false;
+          Int bestTsModeId = 0;
+
+          for (Int tsMode = 0; tsMode < 2; ++tsMode)
+          {
+            Distortion distTmp = 0;
+            bool       cbfTmp  = false;
+            intraCodingTuBlockTurbo(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, (tsMode != 0),
+                                    origBlk, tempReco, cabacRd, coeffPtr, cbfTmp, distTmp, (tsMode == 0) ? 1 : 2);
+            node.tb[COMPONENT_Y].cbf           = cbfTmp;
+            node.tb[COMPONENT_Y].transformSkip = (tsMode != 0);
+
+            Double costTmp = MAX_DOUBLE;
+            if (!(tsMode == 1 && !cbfTmp))
+            {
+              UInt bitsTmp = 0;
+              if (m_trialCu.partSize == SIZE_NxN)
+              {
+                m_puEstCu              = m_trialCu;
+                m_puEstCu.rqt.nodes.resize(1);
+                m_puEstCu.rqt.nodes[0] = node;
+                bitsTmp = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
+                  m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, coeffSrc);
+              }
+              else
+              {
+                bitsTmp = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
+                  m_trialCu, slice, true, false, true, 0, lumaPred, coeffSrc);
+              }
+              costTmp = m_rdCost.calcRdCost(bitsTmp, distTmp);
+            }
+
+            if (costTmp < bestTsCost)
+            {
+              bestTsCost   = costTmp;
+              bestTsDist   = distTmp;
+              bestTsCbf    = cbfTmp;
+              bestTsFlag   = (tsMode != 0);
+              bestTsModeId = tsMode;
+              if (tsMode == 0)
+              {
+                const size_t tuPels = tuSize.area();
+                std::memcpy(m_bestTuCoeff.data(), coeffPtr, tuPels * sizeof(TCoeff));
+                PelBuf(m_bestTuReco.data(), static_cast<ptrdiff_t>(tuSize.width), tuSize).copyFrom(tempReco);
+                storeCabac(cabacRd, fullDepth, CI_TEMP_BEST);
+              }
+            }
+
+            if (tsMode == 0)
+            {
+              loadCabac(cabacRd, fullDepth, CI_QT_TRAFO_ROOT);
+            }
+          }
+
+          node.tb[COMPONENT_Y].cbf           = bestTsCbf;
+          node.tb[COMPONENT_Y].transformSkip = bestTsFlag;
+          if (bestTsModeId == 0)
+          {
+            const size_t tuPels = tuSize.area();
+            std::memcpy(coeffPtr, m_bestTuCoeff.data(), tuPels * sizeof(TCoeff));
+            const CPelBuf savedView(m_bestTuReco.data(), static_cast<ptrdiff_t>(tuSize.width), tuSize);
+            pic.recBuf(COMPONENT_Y).subBuf(nodeArea).copyFrom(savedView);
+            loadCabac(cabacRd, fullDepth, CI_TEMP_BEST);
+          }
+          modeDistY += bestTsDist;
+        }
+        else
+        {
+          Distortion distTmp = 0;
+          bool       cbfTmp  = false;
+          intraCodingTuBlockTurbo(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, false,
+                                  origBlk, tempReco, cabacRd, coeffPtr, cbfTmp, distTmp, 0);
+          node.tb[COMPONENT_Y].cbf           = cbfTmp;
+          node.tb[COMPONENT_Y].transformSkip = false;
+          modeDistY += distTmp;
+        }
+      }
+
+      loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
+      UInt modeBits = 0;
+      if (m_trialCu.partSize == SIZE_NxN)
+      {
+        const RQTNode& leafNode = m_trialCu.rqt.nodes[puLeaves[0]];
+        m_puEstCu               = m_trialCu;
+        m_puEstCu.rqt.nodes.resize(1);
+        m_puEstCu.rqt.nodes[0] = leafNode;
+        modeBits = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
+          m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, coeffSrc);
+      }
+      else
+      {
+        modeBits = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
+          m_trialCu, slice, true, false, true, 0, lumaPred, coeffSrc);
+      }
+
+      const Double modeCost = m_rdCost.calcRdCost(modeBits, modeDistY);
+      if (modeCost < bestPuCost)
+      {
+        bestPuCost  = modeCost;
+        bestPuDistY = modeDistY;
+        bestPuMode  = candMode;
+        for (uint16_t li = 0; li < numPuLeaves; ++li)
+        {
+          const uint16_t          nIdx = puLeaves[li];
+          const TransformBlockSlot& s  = m_trialCu.rqt.nodes[nIdx].tb[COMPONENT_Y];
+          bestLeafFlags[nIdx]          = { s.cbf, s.transformSkip };
+        }
+        std::memcpy(m_bestPuCoeffY.data(), m_trialCoeffs.y.data() + puCoeffOffset, puSize.area() * sizeof(TCoeff));
+        const CPelBuf srcRec = pic.recBuf(COMPONENT_Y).subBuf(puArea);
+        PelBuf(m_bestPuRecoY.data(), static_cast<ptrdiff_t>(puSize.width), puSize).copyFrom(srcRec);
+      }
+    }
+
+    totalDistY += bestPuDistY;
+    m_trialCu.pus[puIdx].lumaIntraMode = static_cast<uint8_t>(bestPuMode);
+    for (uint16_t li = 0; li < numPuLeaves; ++li)
+    {
+      const uint16_t      nIdx = puLeaves[li];
+      TransformBlockSlot& s    = m_trialCu.rqt.nodes[nIdx].tb[COMPONENT_Y];
+      s.cbf                    = bestLeafFlags[nIdx].cbf;
+      s.transformSkip          = bestLeafFlags[nIdx].transformSkip;
+    }
+    std::memcpy(m_trialCoeffs.y.data() + puCoeffOffset, m_bestPuCoeffY.data(), puSize.area() * sizeof(TCoeff));
+    const CPelBuf savedPuReco(m_bestPuRecoY.data(), static_cast<ptrdiff_t>(puSize.width), puSize);
+    m_tempRec[cuDepth]->subPlaneBuf(COMPONENT_Y, relPuArea).copyFrom(savedPuReco);
+    pic.recBuf(COMPONENT_Y).subBuf(puArea).copyFrom(savedPuReco);
+  }
+
+  loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
+  outDistY = totalDistY;
+}
+
+void TurboEncCu::estIntraPredChromaTurbo(Picture&      pic,
+                                         const Slice&  slice,
+                                         uint32_t      cuDepth,
+                                         CabacRdState& cabacRd,
+                                         Distortion&   outDistC)
+{
+  const UInt numComps     = getNumberValidComponents(pic.chromaFormat);
+  const Size chromaCuSize = lumaToChroma420(m_trialCu.lumaArea.size());
+  const Area relCuArea(0, 0, m_trialCu.lumaArea.width, m_trialCu.lumaArea.height);
+  const size_t chromaCuPels = chromaCuSize.area();
+
+  UInt uiModeList[NUM_CHROMA_MODE]{};
+  getAllowedChromaDirs(m_trialCu.pus[0].lumaIntraMode, uiModeList);
+
+  IntraCoeffSource coeffSrc;
+  coeffSrc.useRealCoeff            = true;
+  coeffSrc.realCoeff[COMPONENT_Y]  = m_trialCoeffs.y.data();
+  coeffSrc.realCoeff[COMPONENT_Cb] = m_trialCoeffs.cb.data();
+  coeffSrc.realCoeff[COMPONENT_Cr] = m_trialCoeffs.cr.data();
+
+  std::array<ChromaNodeFlags, kMaxRqtNodesPerCtu> bestChromaFlags{};
+  const size_t                                    numNodes = m_trialCu.rqt.nodes.size();
+
+  UInt       bestMode = 0;
+  Distortion bestDist = 0;
+  Double     bestCost = MAX_DOUBLE;
+
+  for (Int uiMode = 0; uiMode < NUM_CHROMA_MODE; ++uiMode)
+  {
+    loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
+
+    Distortion uiDist         = 0;
+    m_trialCu.chromaIntraMode = static_cast<uint8_t>(uiModeList[uiMode]);
+
+    for (size_t nodeIdx = 0; nodeIdx < numNodes; ++nodeIdx)
+    {
+      RQTNode& node = m_trialCu.rqt.nodes[nodeIdx];
+      if (!node.tb[COMPONENT_Cb].present)
+      {
+        continue;
+      }
+
+      const UInt fullDepth     = cuDepth + node.trDepth + (node.isSplit ? 1u : 0u);
+      const UInt trDepthCbfCtx = node.trDepth + (node.isSplit ? 1u : 0u);
+      const Area relLumaArea(node.lumaArea.x - m_trialCu.lumaArea.x,
+                             node.lumaArea.y - m_trialCu.lumaArea.y,
+                             node.lumaArea.width,
+                             node.lumaArea.height);
+      const Size chromaSize = node.tb[COMPONENT_Cb].tbSize;
+      const size_t chromaPels = chromaSize.area();
+
+      Bool checkTransformSkip = slice.pps.useTransformSkip &&
+                                (chromaSize.width <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
+      if (m_trQuant.useTransformSkipFast() && checkTransformSkip)
+      {
+        const UInt lumaWidthForTsFast = node.isSplit ? (node.lumaArea.width >> 1) : node.lumaArea.width;
+        checkTransformSkip &= (lumaWidthForTsFast <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
+        if (checkTransformSkip)
+        {
+          Int nbLumaSkip = 0;
+          if (node.isSplit)
+          {
+            for (int16_t childIdx : node.childIdx)
+            {
+              nbLumaSkip += m_trialCu.rqt.nodes[static_cast<size_t>(childIdx)].tb[COMPONENT_Y].transformSkip ? 1 : 0;
+            }
+          }
+          else
+          {
+            nbLumaSkip += node.tb[COMPONENT_Y].transformSkip ? 1 : 0;
+          }
+          checkTransformSkip &= (nbLumaSkip > 0);
+        }
+      }
+
+      const Int totalModesToTest = checkTransformSkip ? 2 : 1;
+      for (UInt ch = COMPONENT_Cb; ch < numComps; ++ch)
+      {
+        const ComponentID   compID    = ComponentID(ch);
+        TransformBlockSlot& slot      = node.tb[compID];
+        TCoeff* const       candCoeff = m_trialCoeffs.data(compID) + slot.coeffOffset;
+        const CPelBuf       origBlk   = m_orig[cuDepth].subPlaneBuf(compID, relLumaArea);
+        PelBuf              recoBlk   = m_tempRec[cuDepth]->subPlaneBuf(compID, relLumaArea);
+
+        assert(fullDepth < cabacRd.levels.size());
+        storeCabac(cabacRd, fullDepth, CI_QT_TRAFO_ROOT);
+
+        Double     singleCostBest        = MAX_DOUBLE;
+        Int        bestModeId            = 0;
+        Distortion singleDistC           = 0;
+        bool       singleCbfC            = false;
+        bool       bestTransformSkipMode = false;
+
+        for (Int tsMode = 0; tsMode < totalModesToTest; ++tsMode)
+        {
+          const Int  currModeId         = tsMode + 1;
+          const Bool isOneMode          = (totalModesToTest == 1);
+          const Bool isLastMode         = (currModeId == totalModesToTest);
+          const Int  default0Save1Load2 = isOneMode ? 0 : ((tsMode == 0) ? 1 : 2);
+
+          Distortion singleDistCTmp = 0;
+          bool       leafCbfTmp     = false;
+          intraCodingTuBlockTurbo(pic, slice, compID, node.lumaArea, trDepthCbfCtx, (tsMode != 0),
+                                  origBlk, recoBlk, cabacRd, candCoeff, leafCbfTmp, singleDistCTmp, default0Save1Load2);
+
+          slot.cbf           = leafCbfTmp;
+          slot.transformSkip = (tsMode != 0);
+
+          Double singleCostTmp = 0.0;
+          if ((tsMode == 1) && !leafCbfTmp)
+          {
+            singleCostTmp = MAX_DOUBLE;
+          }
+          else if (!isOneMode)
+          {
+            const UInt bitsTmp = CABACWriter(cabacRd.goOn).estimateIntraChromaBlockBits(
+              m_trialCu, compID, slot.cbf, slot.transformSkip,
+              CCoeffBuf(candCoeff, static_cast<ptrdiff_t>(chromaSize.width), chromaSize), slice, 0u);
+            singleCostTmp = m_rdCost.calcRdCost(bitsTmp, singleDistCTmp);
+          }
+
+          if (singleCostTmp < singleCostBest)
+          {
+            singleCostBest        = singleCostTmp;
+            singleDistC           = singleDistCTmp;
+            bestTransformSkipMode = (tsMode != 0);
+            bestModeId            = currModeId;
+            singleCbfC            = leafCbfTmp;
+
+            if (!isOneMode && !isLastMode)
+            {
+              std::memcpy(m_bestTuCoeff.data(), candCoeff, chromaPels * sizeof(TCoeff));
+              PelBuf(m_bestTuReco.data(), static_cast<ptrdiff_t>(chromaSize.width), chromaSize).copyFrom(recoBlk);
+              storeCabac(cabacRd, fullDepth, CI_TEMP_BEST);
+            }
+          }
+
+          if (!isOneMode && !isLastMode)
+          {
+            loadCabac(cabacRd, fullDepth, CI_QT_TRAFO_ROOT);
+          }
+        }
+
+        if (bestModeId < totalModesToTest)
+        {
+          std::memcpy(candCoeff, m_bestTuCoeff.data(), chromaPels * sizeof(TCoeff));
+          const CPelBuf savedView(m_bestTuReco.data(), static_cast<ptrdiff_t>(chromaSize.width), chromaSize);
+          recoBlk.copyFrom(savedView);
+          pic.recBuf(compID).subBuf(lumaToComponent420(node.lumaArea, compID)).copyFrom(savedView);
+
+          slot.cbf           = singleCbfC;
+          slot.transformSkip = bestTransformSkipMode;
+          loadCabac(cabacRd, fullDepth, CI_TEMP_BEST);
+        }
+
+        uiDist += singleDistC;
+      }
+    }
+
+    if (slice.pps.useTransformSkip)
+    {
+      loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
+    }
+
+    const Int  dummyPred[NUM_MOST_PROBABLE_MODES] = {};
+    const UInt uiBits = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
+      m_trialCu, slice, false, true, true, -1, dummyPred, coeffSrc);
+    const Double dCost = m_rdCost.calcRdCost(uiBits, uiDist);
+
+    if (dCost < bestCost)
+    {
+      bestCost = dCost;
+      bestDist = uiDist;
+      bestMode = uiModeList[uiMode];
+      for (size_t i = 0; i < numNodes; ++i)
+      {
+        const RQTNode& n = m_trialCu.rqt.nodes[i];
+        bestChromaFlags[i] = {
+          n.tb[COMPONENT_Cb].present, n.tb[COMPONENT_Cb].cbf, n.tb[COMPONENT_Cb].transformSkip,
+          n.tb[COMPONENT_Cr].present, n.tb[COMPONENT_Cr].cbf, n.tb[COMPONENT_Cr].transformSkip,
+        };
+      }
+      for (UInt c = COMPONENT_Cb; c < numComps; ++c)
+      {
+        const ComponentID compID = ComponentID(c);
+        const UInt        idx    = c - COMPONENT_Cb;
+        std::memcpy(m_bestChromaCoeff[idx].data(), m_trialCoeffs.data(compID), chromaCuPels * sizeof(TCoeff));
+        PelBuf(m_bestChromaReco[idx].data(), static_cast<ptrdiff_t>(chromaCuSize.width), chromaCuSize)
+          .copyFrom(m_tempRec[cuDepth]->subPlaneBuf(compID, relCuArea));
+      }
+    }
+  }
+
+  m_trialCu.chromaIntraMode = static_cast<uint8_t>(bestMode);
+  for (size_t i = 0; i < numNodes; ++i)
+  {
+    RQTNode& n = m_trialCu.rqt.nodes[i];
+    if (bestChromaFlags[i].cbPresent)
+    {
+      n.tb[COMPONENT_Cb].cbf           = bestChromaFlags[i].cbCbf;
+      n.tb[COMPONENT_Cb].transformSkip = bestChromaFlags[i].cbTs;
+    }
+    if (bestChromaFlags[i].crPresent)
+    {
+      n.tb[COMPONENT_Cr].cbf           = bestChromaFlags[i].crCbf;
+      n.tb[COMPONENT_Cr].transformSkip = bestChromaFlags[i].crTs;
+    }
+  }
+
+  for (UInt c = COMPONENT_Cb; c < numComps; ++c)
+  {
+    const ComponentID compID = ComponentID(c);
+    const UInt        idx    = c - COMPONENT_Cb;
+    std::memcpy(m_trialCoeffs.data(compID), m_bestChromaCoeff[idx].data(), chromaCuPels * sizeof(TCoeff));
+    const CPelBuf savedView(m_bestChromaReco[idx].data(), static_cast<ptrdiff_t>(chromaCuSize.width), chromaCuSize);
+    m_tempRec[cuDepth]->subPlaneBuf(compID, relCuArea).copyFrom(savedView);
+    pic.recBuf(compID).subBuf(lumaToComponent420(m_trialCu.lumaArea, compID)).copyFrom(savedView);
+  }
+
+  loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
+  outDistC = bestDist;
+}
+
+void TurboEncCu::checkIntraModeTurbo(Picture&      pic,
+                                     const Slice&  slice,
+                                     UInt          ctuRsAddr,
+                                     uint32_t      depth,
+                                     PartSize      partSize,
+                                     CabacRdState& cabacRd,
+                                     CuStackFrame& frame,
+                                     bool&         outAllZero)
+{
+  const Area& cuArea = frame.cuArea;
+
+  m_trialCu.cuId                = INVALID_CU_ID;
+  m_trialCu.ctuRsAddr           = ctuRsAddr;
+  m_trialCu.sliceStartCtuTsAddr = slice.sliceCurStartCtuTsAddr;
+  m_trialCu.tileIdx             = pic.tileIdxMap[ctuRsAddr];
+  m_trialCu.lumaArea            = cuArea;
+  m_trialCu.cuDepth             = static_cast<uint8_t>(depth);
+  m_trialCu.partSize            = partSize;
+  m_trialCu.qp                  = static_cast<int8_t>(slice.sliceQp);
+  m_trialCu.chromaIntraMode     = static_cast<uint8_t>(DM_CHROMA_IDX);
+
+  if (partSize == SIZE_NxN)
+  {
+    m_trialCu.numPUs = 4u;
+    const UInt hw    = cuArea.width >> 1;
+    const UInt hh    = cuArea.height >> 1;
+    for (UInt j = 0; j < 4u; ++j)
+    {
+      m_trialCu.pus[j].lumaArea = Area(cuArea.x + static_cast<Int>((j & 1u) * hw),
+                                       cuArea.y + static_cast<Int>((j >> 1u) * hh),
+                                       hw,
+                                       hh);
+      m_trialCu.pus[j].lumaIntraMode = static_cast<uint8_t>(DC_IDX);
+    }
+  }
+  else
+  {
+    m_trialCu.numPUs               = 1u;
+    m_trialCu.pus[0].lumaArea      = cuArea;
+    m_trialCu.pus[0].lumaIntraMode = static_cast<uint8_t>(DC_IDX);
+  }
+
+  const size_t lumaSamples   = cuArea.size().area();
+  const size_t chromaSamples = lumaToChroma420(cuArea.size()).area();
+  std::memset(m_trialCoeffs.y.data(), 0, lumaSamples * sizeof(TCoeff));
+  std::memset(m_trialCoeffs.cb.data(), 0, chromaSamples * sizeof(TCoeff));
+  std::memset(m_trialCoeffs.cr.data(), 0, chromaSamples * sizeof(TCoeff));
+
+  buildDeterministicRqtDepth1(cuArea, partSize, slice.sps.quadtreeTULog2MaxSize);
+
+  Distortion distY = 0;
+  estIntraPredLumaTurbo(pic, slice, depth, cabacRd, distY);
+
+  {
+    const Area localArea(0, 0, cuArea.width, cuArea.height);
+    pic.recBuf(COMPONENT_Y).subBuf(cuArea).copyFrom(m_tempRec[depth]->subPlaneBuf(COMPONENT_Y, localArea));
+  }
+
+  Distortion distC = 0;
+  if (pic.chromaFormat != CHROMA_400)
+  {
+    estIntraPredChromaTurbo(pic, slice, depth, cabacRd, distC);
+  }
+  const Distortion totalDist = distY + distC;
+
+  Int lumaPreds[4][NUM_MOST_PROBABLE_MODES] = {};
+  for (UInt j = 0; j < m_trialCu.numPUs; ++j)
+  {
+    std::array<int32_t, 3> modelMpm{};
+    deriveIntraLumaMPM(pic.pcs, m_trialCu.pus[j].lumaArea.pos(), m_trialCu.sliceStartCtuTsAddr, m_trialCu.tileIdx,
+                       &m_trialCu, modelMpm);
+    for (UInt k = 0; k < NUM_MOST_PROBABLE_MODES; ++k)
+    {
+      lumaPreds[j][k] = modelMpm[k];
+    }
+  }
+
+  IntraCoeffSource coeffs;
+  coeffs.useRealCoeff            = true;
+  coeffs.realCoeff[COMPONENT_Y]  = m_trialCoeffs.y.data();
+  coeffs.realCoeff[COMPONENT_Cb] = m_trialCoeffs.cb.data();
+  coeffs.realCoeff[COMPONENT_Cr] = m_trialCoeffs.cr.data();
+
+  CABACWriter(cabacRd.goOn).estimateIntraCuBits(m_trialCu, slice, lumaPreds, coeffs);
+  storeCabac(cabacRd, depth, CI_TEMP_BEST);
+  const UInt   totalBits = cabacRd.goOn.getNumWrittenBits();
+  const UInt   totalBins = cabacRd.goOn.getBinsCoded();
+  const Double totalCost = m_rdCost.calcRdCost(totalBits, totalDist);
+
+  if (totalCost < frame.bestCost)
+  {
+    frame.bestCost = totalCost;
+    frame.bestBits = totalBits;
+    frame.bestBins = totalBins;
+    frame.bestDist = totalDist;
+    std::swap(m_bestRec[depth], m_tempRec[depth]);
+    copyCabac(cabacRd, depth, CI_NEXT_BEST, depth, CI_TEMP_BEST);
+
+    std::memcpy(m_bestCoeff[depth]->y.data(), m_trialCoeffs.y.data(), lumaSamples * sizeof(TCoeff));
+    std::memcpy(m_bestCoeff[depth]->cb.data(), m_trialCoeffs.cb.data(), chromaSamples * sizeof(TCoeff));
+    std::memcpy(m_bestCoeff[depth]->cr.data(), m_trialCoeffs.cr.data(), chromaSamples * sizeof(TCoeff));
+
+    const uint16_t numRqtNodes = static_cast<uint16_t>(m_trialCu.rqt.nodes.size());
+    assert(numRqtNodes <= kMaxRqtNodesPerCtu);
+    for (uint16_t i = 0; i < numRqtNodes; ++i)
+    {
+      frame.bestRqtPool[i] = m_trialCu.rqt.nodes[i];
+    }
+    frame.bestRqtCount = numRqtNodes;
+
+    TurboCuLeaf& leaf        = frame.bestLeaves[0];
+    leaf.ctuRsAddr           = m_trialCu.ctuRsAddr;
+    leaf.sliceStartCtuTsAddr = m_trialCu.sliceStartCtuTsAddr;
+    leaf.tileIdx             = m_trialCu.tileIdx;
+    leaf.lumaArea            = m_trialCu.lumaArea;
+    leaf.cuDepth             = m_trialCu.cuDepth;
+    leaf.partSize            = m_trialCu.partSize;
+    leaf.qp                  = m_trialCu.qp;
+    leaf.chromaIntraMode     = m_trialCu.chromaIntraMode;
+    leaf.numPUs              = m_trialCu.numPUs;
+    leaf.pus                 = m_trialCu.pus;
+    leaf.rqtStart            = 0;
+    leaf.rqtCount            = numRqtNodes;
+    frame.bestLeafCount      = 1u;
+
+    bool allZero = true;
+    for (uint16_t i = 0; i < numRqtNodes && allZero; ++i)
+    {
+      const RQTNode& n = m_trialCu.rqt.nodes[i];
+      for (uint32_t c = 0; c < MAX_NUM_COMPONENT; ++c)
+      {
+        if (n.tb[c].present && n.tb[c].cbf)
+        {
+          allZero = false;
+          break;
+        }
+      }
+    }
+    outAllZero = allZero;
+  }
+}
+
+void TurboEncCu::publishLeavesMetadataToPcs(Picture&            pic,
+                                            uint32_t            ctuRsAddr,
+                                            const Area&         regionArea,
+                                            const CuStackFrame& frame)
+{
+  PictureCodingStructure& pcs = pic.pcs;
+  pcs.clearRegion(ctuRsAddr, regionArea);
+
+  for (uint16_t i = 0; i < frame.bestLeafCount; ++i)
+  {
+    const TurboCuLeaf& leaf   = frame.bestLeaves[i];
+    m_metaCu.cuId             = pcs.computeCuId(ctuRsAddr, leaf.lumaArea.pos());
+    m_metaCu.ctuRsAddr        = leaf.ctuRsAddr;
+    m_metaCu.sliceStartCtuTsAddr = leaf.sliceStartCtuTsAddr;
+    m_metaCu.tileIdx          = leaf.tileIdx;
+    m_metaCu.lumaArea         = leaf.lumaArea;
+    m_metaCu.cuDepth          = leaf.cuDepth;
+    m_metaCu.partSize         = leaf.partSize;
+    m_metaCu.qp               = leaf.qp;
+    m_metaCu.chromaIntraMode  = leaf.chromaIntraMode;
+    m_metaCu.numPUs           = leaf.numPUs;
+    m_metaCu.pus              = leaf.pus;
+    m_metaCu.rqt.nodes.clear();
+    pcs.publishCuLeaf(m_metaCu);
+  }
+}
+
+void TurboEncCu::publishFinalCtuToPcs(Picture&            pic,
+                                      uint32_t            ctuRsAddr,
+                                      const Area&         ctuArea,
+                                      const CuStackFrame& rootFrame,
+                                      const CoeffBlock&   ctuCoeffs,
+                                      const YuvBlock&     ctuRec)
+{
+  PictureCodingStructure& pcs     = pic.pcs;
+  const Position          ctuOrig = pcs.ctuOrigin(ctuRsAddr);
+  pcs.clearRegion(ctuRsAddr, ctuArea);
+
+  for (uint16_t i = 0; i < rootFrame.bestLeafCount; ++i)
+  {
+    const TurboCuLeaf& leaf      = rootFrame.bestLeaves[i];
+    m_publishCu.cuId             = pcs.computeCuId(ctuRsAddr, leaf.lumaArea.pos());
+    m_publishCu.ctuRsAddr        = leaf.ctuRsAddr;
+    m_publishCu.sliceStartCtuTsAddr = leaf.sliceStartCtuTsAddr;
+    m_publishCu.tileIdx          = leaf.tileIdx;
+    m_publishCu.lumaArea         = leaf.lumaArea;
+    m_publishCu.cuDepth          = leaf.cuDepth;
+    m_publishCu.partSize         = leaf.partSize;
+    m_publishCu.qp               = leaf.qp;
+    m_publishCu.chromaIntraMode  = leaf.chromaIntraMode;
+    m_publishCu.numPUs           = leaf.numPUs;
+    m_publishCu.pus              = leaf.pus;
+
+    m_publishCu.rqt.nodes.resize(leaf.rqtCount);
+    for (uint16_t nIdx = 0; nIdx < leaf.rqtCount; ++nIdx)
+    {
+      RQTNode node = rootFrame.bestRqtPool[leaf.rqtStart + nIdx];
+      for (uint32_t c = 0; c < MAX_NUM_COMPONENT; ++c)
+      {
+        TransformBlockSlot& slot = node.tb[c];
+        if (!slot.present)
+        {
+          continue;
+        }
+        const ComponentID comp   = ComponentID(c);
+        const uint32_t    relX   = static_cast<uint32_t>(node.lumaArea.x - ctuOrig.x);
+        const uint32_t    relY   = static_cast<uint32_t>(node.lumaArea.y - ctuOrig.y);
+        const uint32_t    candOff = zOrderInCtu4x4(relX, relY) * (c == COMPONENT_Y ? 16u : 4u);
+        const CCoeffBuf   srcView(ctuCoeffs.data(comp) + candOff, static_cast<ptrdiff_t>(slot.tbSize.width), slot.tbSize);
+        slot.coeffOffset = pcs.computeCoeffOffset(ctuRsAddr, node.lumaArea.pos(), comp);
+        pcs.tbCoeffsMutable(comp, slot).copyFrom(srcView);
+      }
+      m_publishCu.rqt.nodes[nIdx] = node;
+    }
+
+    pcs.publishCuLeaf(m_publishCu);
+  }
+
+  const Area clippedArea = ctuArea.clipTo(pcs.picWidth(), pcs.picHeight());
+  if (!clippedArea.empty())
+  {
+    const Area localClipped(0, 0, clippedArea.width, clippedArea.height);
+    pcs.publishRecRegion(clippedArea,
+                         ctuRec.subPlaneBuf(COMPONENT_Y, localClipped),
+                         ctuRec.subPlaneBuf(COMPONENT_Cb, localClipped),
+                         ctuRec.subPlaneBuf(COMPONENT_Cr, localClipped));
+  }
+}
+
+void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd)
+{
+  EDABK_BENCH_INC_CTU();
+  const Position ctuOrig   = pic.pcs.ctuOrigin(ctuRsAddr);
+  const uint32_t picWidth  = static_cast<uint32_t>(pic.picWidth);
+  const uint32_t picHeight = static_cast<uint32_t>(pic.picHeight);
+  const UInt     maxDiff   = slice.sps.log2DiffMaxMinCodingBlockSize;
+
+  {
+    CuStackFrame& root  = m_stack[0];
+    root.cuArea         = Area(ctuOrig.x, ctuOrig.y, slice.sps.ctuWidth, slice.sps.ctuHeight);
+    root.entered        = false;
+    root.partIdxInParent = 0;
+  }
+
+  int sp = 0;
+  while (sp >= 0)
+  {
+    const uint32_t d = static_cast<uint32_t>(sp);
+    CuStackFrame&  f = m_stack[d];
+
+    if (!f.entered)
+    {
+      f.entered        = true;
+      f.isBoundary     = (static_cast<uint32_t>(f.cuArea.x) + f.cuArea.width > picWidth) ||
+                         (static_cast<uint32_t>(f.cuArea.y) + f.cuArea.height > picHeight);
+      f.canSplit       = false;
+      f.splitAborted   = false;
+      f.parentAllZero  = false;
+      f.nextChildIdx   = 0;
+      f.bestCost       = MAX_DOUBLE;
+      f.bestBits       = 0;
+      f.bestBins       = 0;
+      f.bestDist       = 0;
+      f.bestLeafCount  = 0;
+      f.bestRqtCount   = 0;
+      f.splitBits      = 0;
+      f.splitBins      = 0;
+      f.splitDist      = 0;
+      f.splitLeafCount = 0;
+      f.splitRqtCount  = 0;
+
+      const Area clipped = f.cuArea.clipTo(picWidth, picHeight);
+      if (!clipped.empty())
+      {
+        const Area localArea(0, 0, clipped.width, clipped.height);
+        const UInt numComps = getNumberValidComponents(pic.chromaFormat);
+        for (UInt c = 0; c < numComps; ++c)
+        {
+          const ComponentID comp = ComponentID(c);
+          m_orig[d].subPlaneBuf(comp, localArea).copyFrom(pic.orgBuf(comp).subBuf(lumaToComponent420(clipped, comp)));
+        }
+      }
+
+      if (!f.isBoundary)
+      {
+        bool bestAllZero = false;
+        checkIntraModeTurbo(pic, slice, ctuRsAddr, d, SIZE_2Nx2N, cabacRd, f, bestAllZero);
+
+        if (d == maxDiff && f.cuArea.width > (1u << slice.sps.quadtreeTULog2MinSize) &&
+            !(m_enableAllZeroEarlyStop && bestAllZero))
+        {
+          checkIntraModeTurbo(pic, slice, ctuRsAddr, d, SIZE_NxN, cabacRd, f, bestAllZero);
+        }
+
+        if (f.bestCost != MAX_DOUBLE)
+        {
+          loadCabac(cabacRd, d, CI_NEXT_BEST);
+          addSplitFlagCost(pic, slice, cabacRd, f.cuArea, d, false, f.bestBits, f.bestBins);
+          f.bestCost = m_rdCost.calcRdCost(f.bestBits, f.bestDist);
+          storeCabac(cabacRd, d, CI_NEXT_BEST);
+          f.parentAllZero = bestAllZero;
+        }
+      }
+
+      f.canSplit = (d < maxDiff) && !(!f.isBoundary && m_enableAllZeroEarlyStop && f.parentAllZero);
+    }
+
+    if (f.canSplit && !f.splitAborted && f.nextChildIdx < 4u)
+    {
+      const uint32_t partIdx = f.nextChildIdx++;
+      const UInt     hw      = f.cuArea.width >> 1;
+      const UInt     hh      = f.cuArea.height >> 1;
+      const Area     subArea(f.cuArea.x + static_cast<Int>((partIdx & 1u) * hw),
+                             f.cuArea.y + static_cast<Int>((partIdx >> 1u) * hh),
+                             hw,
+                             hh);
+      if (static_cast<uint32_t>(subArea.x) < picWidth && static_cast<uint32_t>(subArea.y) < picHeight)
+      {
+        const uint32_t nextDepth = d + 1u;
+        copyCabac(cabacRd, nextDepth, CI_CURR_BEST, (partIdx == 0u) ? d : nextDepth,
+                  (partIdx == 0u) ? CI_CURR_BEST : CI_NEXT_BEST);
+
+        CuStackFrame& child   = m_stack[nextDepth];
+        child.cuArea          = subArea;
+        child.entered         = false;
+        child.partIdxInParent = static_cast<uint8_t>(partIdx);
+        ++sp;
+        continue;
+      }
+      continue;
+    }
+
+    bool splitWon = false;
+    if (f.canSplit && !f.splitAborted)
+    {
+      const uint32_t nextDepth = d + 1u;
+      loadCabac(cabacRd, nextDepth, CI_NEXT_BEST);
+      if (!f.isBoundary)
+      {
+        addSplitFlagCost(pic, slice, cabacRd, f.cuArea, d, true, f.splitBits, f.splitBins);
+      }
+      const Double splitCost = m_rdCost.calcRdCost(f.splitBits, f.splitDist);
+      storeCabac(cabacRd, d, CI_TEMP_BEST);
+
+      if (splitCost < f.bestCost)
+      {
+        splitWon   = true;
+        f.bestCost = splitCost;
+        f.bestBits = f.splitBits;
+        f.bestBins = f.splitBins;
+        f.bestDist = f.splitDist;
+        std::swap(m_bestRec[d], m_tempRec[d]);
+        std::swap(m_bestCoeff[d], m_splitCoeff[d]);
+        copyCabac(cabacRd, d, CI_NEXT_BEST, d, CI_TEMP_BEST);
+
+        f.bestLeafCount = f.splitLeafCount;
+        for (uint16_t i = 0; i < f.splitLeafCount; ++i)
+        {
+          f.bestLeaves[i] = f.splitLeaves[i];
+        }
+        f.bestRqtCount = f.splitRqtCount;
+        for (uint16_t i = 0; i < f.splitRqtCount; ++i)
+        {
+          f.bestRqtPool[i] = f.splitRqtPool[i];
+        }
+      }
+    }
+
+    {
+      const Area clipped = f.cuArea.clipTo(picWidth, picHeight);
+      if (!clipped.empty())
+      {
+        const Area localArea(0, 0, clipped.width, clipped.height);
+        const UInt numComps = getNumberValidComponents(pic.chromaFormat);
+        for (UInt c = 0; c < numComps; ++c)
+        {
+          const ComponentID comp = ComponentID(c);
+          pic.recBuf(comp).subBuf(lumaToComponent420(clipped, comp)).copyFrom(m_bestRec[d]->subPlaneBuf(comp, localArea));
+        }
+      }
+    }
+
+    if (d == 0u)
+    {
+      publishFinalCtuToPcs(pic, ctuRsAddr, f.cuArea, f, *m_bestCoeff[0], *m_bestRec[0]);
+    }
+    else
+    {
+      if (!splitWon)
+      {
+        publishLeavesMetadataToPcs(pic, ctuRsAddr, f.cuArea, f);
+      }
+
+      CuStackFrame&  p       = m_stack[d - 1u];
+      const uint32_t partIdx = f.partIdxInParent;
+
+      const uint16_t rqtBase = p.splitRqtCount;
+      assert(rqtBase + f.bestRqtCount <= kMaxRqtNodesPerCtu);
+      for (uint16_t i = 0; i < f.bestRqtCount; ++i)
+      {
+        p.splitRqtPool[rqtBase + i] = f.bestRqtPool[i];
+      }
+      p.splitRqtCount = static_cast<uint16_t>(rqtBase + f.bestRqtCount);
+
+      assert(p.splitLeafCount + f.bestLeafCount <= kMaxLeavesPerCtu);
+      for (uint16_t i = 0; i < f.bestLeafCount; ++i)
+      {
+        TurboCuLeaf leaf = f.bestLeaves[i];
+        leaf.rqtStart    = static_cast<uint16_t>(leaf.rqtStart + rqtBase);
+        p.splitLeaves[p.splitLeafCount++] = leaf;
+      }
+
+      const size_t qLumaPels   = f.cuArea.size().area();
+      const size_t qChromaPels = lumaToChroma420(f.cuArea.size()).area();
+      std::memcpy(m_splitCoeff[d - 1u]->y.data() + partIdx * qLumaPels,
+                  m_bestCoeff[d]->y.data(), qLumaPels * sizeof(TCoeff));
+      std::memcpy(m_splitCoeff[d - 1u]->cb.data() + partIdx * qChromaPels,
+                  m_bestCoeff[d]->cb.data(), qChromaPels * sizeof(TCoeff));
+      std::memcpy(m_splitCoeff[d - 1u]->cr.data() + partIdx * qChromaPels,
+                  m_bestCoeff[d]->cr.data(), qChromaPels * sizeof(TCoeff));
+
+      const UInt hw = f.cuArea.width;
+      const UInt hh = f.cuArea.height;
+      const Area dstLumaArea(static_cast<Int>((partIdx & 1u) * hw), static_cast<Int>((partIdx >> 1u) * hh), hw, hh);
+      for (UInt c = 0; c < MAX_NUM_COMPONENT; ++c)
+      {
+        const ComponentID comp = ComponentID(c);
+        m_tempRec[d - 1u]->subPlaneBuf(comp, dstLumaArea).copyFrom(m_bestRec[d]->planeBuf(comp));
+      }
+
+      p.splitBits += f.bestBits;
+      p.splitBins += f.bestBins;
+      p.splitDist += f.bestDist;
+
+      if (!p.isBoundary && p.bestCost != MAX_DOUBLE &&
+          m_rdCost.calcRdCost(p.splitBits, p.splitDist) >= p.bestCost)
+      {
+        p.splitAborted = true;
+      }
+    }
+
+    --sp;
+  }
+}
