@@ -18,6 +18,6 @@
 - [ ] Đính kèm báo cáo tổng hợp và P&R ZCU104 (`Fmax`, `LUT`, `DSP`, `BRAM`, `URAM`, `cycles/CTU`)
 - [ ] Bitstream giải mã bằng `TAppDecoderStatic` khớp 100% `rec.yuv` (áp dụng từ mức 1 nhân Tile trở lên)
 
-## Vệ sinh và phạm vi sở hữu
+## Kiểm tra phạm vi sửa đổi và tệp thừa
 - [ ] Chỉ sửa các tệp thuộc phạm vi Issue (không sửa ngược vùng bảo vệ ngoài phạm vi)
 - [ ] Không chứa đường dẫn máy cục bộ (`/home/...`, `/tmp/...`) hay tệp tạm/build

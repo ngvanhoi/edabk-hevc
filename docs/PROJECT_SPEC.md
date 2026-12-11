@@ -88,7 +88,7 @@ Hiệu quả nén được đo trên bộ dữ liệu chuẩn gồm 4 clip tự 
 |---|---|---|
 | `NFR-04.1` | Độc lập và an toàn đa luồng | Không dùng thư viện ngoài ở lõi mã hóa; toàn bộ bảng tra ROM là `constexpr` (không cấp phát động, không dùng khóa đồng bộ). |
 | `NFR-04.2` | Tách biệt phép đo hiệu năng | Thời gian và RAM đo trên bản Release sạch (`EDABK_ENABLE_BENCH_COUNTERS=OFF`); chỉ số tải phần cứng đo trên bản build tách riêng (`ON`). |
-| `NFR-04.3` | Vệ sinh kho mã nguồn | Không chứa đường dẫn máy cục bộ hoặc tệp tạm trong mã nguồn và tài liệu. |
+| `NFR-04.3` | Quy chuẩn tệp trong kho mã nguồn | Không chứa đường dẫn máy cục bộ hoặc tệp tạm trong mã nguồn và tài liệu. |
 
 ## 4. Ràng buộc kiến trúc và phần cứng (`HW`)
 
