@@ -9,6 +9,7 @@
 
 #include "CommonLib/Buffer.h"
 #include "CommonLib/CommonDef.h"
+#include "CommonLib/TurboQuant.h"
 #include "CommonLib/Unit.h"
 #include "EncSlice.h"
 
@@ -16,12 +17,11 @@
 #include <cstdint>
 
 class Picture;
-class RdCost;
 class Slice;
 class TrQuant;
 struct CabacRdState;
 
-/// Flat, non-recursive, zero-heap CTU/CU Intra encoder for --mode=turbo (Issue #11 Stage 1).
+/// Flat, non-recursive, zero-heap CTU/CU Intra encoder for --mode=turbo (Issue #11/#12).
 class TurboEncCu : public CtuCompressor
 {
 public:
@@ -32,9 +32,8 @@ public:
   static constexpr uint32_t kCtuChromaPels     = kCtuLumaPels >> 2;
   static constexpr uint32_t kRefSpan           = 2u * MAX_CU_SIZE + 1u;
 
-  TurboEncCu(TrQuant&      trQuant,
-             const RdCost& rdCost,
-             bool          enableAllZeroEarlyStop = true);
+  explicit TurboEncCu(TrQuant& trQuant,
+                      bool     enableAllZeroEarlyStop = true);
 
   void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) override;
 
@@ -123,7 +122,7 @@ private:
     uint8_t                                       partIdxInParent = 0;
     uint8_t                                       nextChildIdx   = 0;
 
-    Double                                        bestCost       = MAX_DOUBLE;
+    uint64_t                                      bestCost       = UINT64_MAX;
     UInt                                          bestBits       = 0;
     UInt                                          bestBins       = 0;
     Distortion                                    bestDist       = 0;
@@ -191,7 +190,6 @@ private:
                                const Slice&   slice,
                                const Area&    puArea,
                                CPelBuf        origPu,
-                               Double         sqrtLambda,
                                CabacRdState&  cabacRd,
                                UInt           outModes[FAST_UDI_MAX_RDMODE_NUM],
                                Int            outMpm[NUM_MOST_PROBABLE_MODES]);
@@ -232,9 +230,10 @@ private:
                             const CoeffBlock&   ctuCoeffs,
                             const YuvBlock&     ctuRec);
 
-  TrQuant&      m_trQuant;
-  const RdCost& m_rdCost;
-  bool          m_enableAllZeroEarlyStop = true;
+  TrQuant&       m_trQuant;
+  TurboRateTable m_rateTable{};
+  Int            m_rateTableQp           = -1;
+  bool           m_enableAllZeroEarlyStop = true;
 
   std::array<CuStackFrame, kMaxCuDepth>   m_stack{};
   std::array<YuvBlock, kMaxCuDepth>       m_orig{};

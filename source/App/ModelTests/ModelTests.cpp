@@ -6,12 +6,16 @@
 
 #include "CommonLib/BitStream.h"
 #include "CommonLib/ChromaFormat.h"
+#include "CommonLib/ContextModelling.h"
 #include "CommonLib/Contexts.h"
 #include "CommonLib/ParameterSets.h"
 #include "CommonLib/Picture.h"
 #include "CommonLib/PictureCodingStructure.h"
+#include "CommonLib/RdCost.h"
 #include "CommonLib/Rom.h"
 #include "CommonLib/Slice.h"
+#include "CommonLib/TrQuant.h"
+#include "CommonLib/TurboQuant.h"
 #include "CommonLib/UnitTools.h"
 #include "EncoderLib/BinEncoder.h"
 #include "EncoderLib/CABACWriter.h"
@@ -23,6 +27,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -843,6 +848,217 @@ void testTurboModeDeterminismAndBitWidthInvariants()
   runTurboCase(48, 48, 16, 16, 37, 2, 4, 1);
 }
 
+void testTurboFixedPointRdCostTables()
+{
+  for (Int qp = 0; qp <= 51; ++qp)
+  {
+    const double dLambda = 0.57 * std::pow(2.0, (static_cast<double>(qp) - 12.0) / 3.0);
+    const long long refLambdaQ16 = std::llround(dLambda * 65536.0);
+    const long long refSqrtQ12   = std::llround(std::sqrt(dLambda) * 4096.0);
+    const Int       qpc          = getScaledChromaQP(qp, CHROMA_420);
+    const double    weight       = std::pow(2.0, static_cast<double>(qp - qpc) / 3.0);
+    const long long refWeightQ12 = std::llround(weight * 4096.0);
+
+    const long long gotLambda = static_cast<long long>(FixedPointRdCost::lambdaQ16(qp));
+    const long long gotSqrt   = static_cast<long long>(FixedPointRdCost::sqrtLambdaQ12(qp));
+    const long long gotWeight = static_cast<long long>(FixedPointRdCost::chromaWeightQ12(qp));
+    TEST_CHECK(std::llabs(gotLambda - refLambdaQ16) <= 1);
+    TEST_CHECK(std::llabs(gotSqrt - refSqrtQ12) <= 1);
+    TEST_CHECK(std::llabs(gotWeight - refWeightQ12) <= 1);
+  }
+
+  // Worst-case 64-bit CTU RD cost bound check
+  const uint64_t worstCost = FixedPointRdCost::calcRdCostQ16(200000u, 800000000u, 51);
+  TEST_CHECK(worstCost < FixedPointRdCost::kMaxCost);
+  TEST_CHECK(worstCost > (static_cast<uint64_t>(800000000u) << FixedPointRdCost::kLambdaShift));
+
+  // Verify weighted SSE matches RdCost::calcDistPart within +/-1 across sample QPs
+  std::array<Pel, 64> origData{};
+  std::array<Pel, 64> curData{};
+  for (size_t i = 0; i < 64; ++i)
+  {
+    origData[i] = static_cast<Pel>((i * 19u + 13u) & 0xFFu);
+    curData[i]  = static_cast<Pel>((i * 17u + 31u) & 0xFFu);
+  }
+  const CPelBuf origBuf(origData.data(), 8, 8, 8);
+  const CPelBuf curBuf(curData.data(), 8, 8, 8);
+  const BitDepths bitDepths{};
+
+  for (Int qp : { 0, 22, 29, 30, 32, 37, 45, 51 })
+  {
+    const Int    qpc    = getScaledChromaQP(qp, CHROMA_420);
+    const double weight = std::pow(2.0, static_cast<double>(qp - qpc) / 3.0);
+    RdCost       refRd;
+    refRd.setLambda(0.57 * std::pow(2.0, (static_cast<double>(qp) - 12.0) / 3.0), bitDepths);
+    refRd.setDistortionWeight(COMPONENT_Y, 1.0);
+    refRd.setDistortionWeight(COMPONENT_Cb, weight);
+    refRd.setDistortionWeight(COMPONENT_Cr, weight);
+
+    for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb, COMPONENT_Cr })
+    {
+      const Distortion refDist = refRd.calcDistPart(8, curBuf, origBuf, comp);
+      const Distortion fixDist = FixedPointRdCost::calcWeightedSse(8, curBuf, origBuf, comp, qp);
+      const long long  diff    = static_cast<long long>(fixDist) - static_cast<long long>(refDist);
+      const long long  tol     = (comp == COMPONENT_Y) ? 0 : std::max<long long>(1, static_cast<long long>(refDist) / 2048);
+      TEST_CHECK(std::llabs(diff) <= tol);
+    }
+  }
+}
+
+void testTurboQuantFastIntRdoqAndQp0Ubsan()
+{
+  // 1. Verify rem-invariant integer RDOQ & SDH constants match HM formulas for all rem in [0..5], per in [0..8]
+  for (Int rem = 0; rem < SCALING_LIST_REM_NUM; ++rem)
+  {
+    for (Int per = 0; per <= 8; ++per)
+    {
+      const Int qp = 6 * per + rem;
+      if (qp > 51)
+      {
+        continue;
+      }
+      const double dLam = 0.57 * std::pow(2.0, (static_cast<double>(qp) - 12.0) / 3.0);
+      const double qs   = static_cast<double>(g_quantScales[rem]);
+      const double iqs  = static_cast<double>(g_invQuantScales[rem]);
+      const long long refLam = std::llround((dLam * qs * qs) / std::ldexp(1.0, 12 + 2 * per));
+      const long long refSdh = static_cast<long long>(iqs * iqs * std::ldexp(1.0, 2 * per) / dLam / 16.0 + 0.5);
+      TEST_CHECK(std::llabs(static_cast<long long>(TurboQuantConst::kRdoqLambdaPerBit[static_cast<size_t>(rem)]) - refLam) <= 1);
+      TEST_CHECK(std::llabs(TurboQuantConst::kSdhRdFactor[static_cast<size_t>(rem)] - refSdh) <= 1);
+    }
+  }
+
+  // 2. Test all-zero residual early exit in quantFastIntRdoq
+  {
+    TurboRateTable rateTable;
+    rateTable.initForIntraQp(32);
+
+    std::array<TCoeff, 64> zeroSrc{};
+    std::array<TCoeff, 64> dst{};
+    dst.fill(99);
+    TuQuantParams params;
+    params.compID        = COMPONENT_Y;
+    params.log2TrSize    = 3;
+    params.channelBitDepth = 8;
+    params.maxLog2TrDynamicRange = 15;
+    params.signDataHiding = true;
+    getTUEntropyCodingParameters(params.codingParameters, 8, 8, COMPONENT_Y, SCAN_DIAG, false);
+    const QpParam qpParam(32, CHANNEL_TYPE_LUMA, 0, 0, CHROMA_420);
+
+    TCoeff absSum = 123;
+    quantFastIntRdoq(params, rateTable, CCoeffBuf(zeroSrc.data(), 8, 8, 8), CoeffBuf(dst.data(), 8, 8, 8),
+                     absSum, qpParam);
+    TEST_CHECK(absSum == 0);
+    for (TCoeff c : dst)
+    {
+      TEST_CHECK(c == 0);
+    }
+  }
+
+  // 3. Direct quantFastIntRdoq unit test on non-zero residuals at QP=0 and QP=51 (SDH on/off, TS on/off)
+  {
+    TrQuant trQuant;
+    trQuant.init(32, false, false, false, false);
+    BitDepths bd{};
+    const Int maxDyn[MAX_NUM_CHANNEL_TYPE] = { 15, 15 };
+    trQuant.setFlatScalingList(maxDyn, bd);
+
+    std::array<Pel, 16> resiData{};
+    for (size_t i = 0; i < 16; ++i)
+    {
+      const size_t x = i & 3u;
+      const size_t y = i >> 2u;
+      resiData[i]    = (((x + y) & 1u) != 0u) ? Pel(255) : Pel(-255);
+    }
+
+    for (Int qp : { 0, 22, 32, 51 })
+    {
+      TurboRateTable rateTable;
+      rateTable.initForIntraQp(qp);
+      const QpParam qpParam(qp, CHANNEL_TYPE_LUMA, 0, 0, CHROMA_420);
+
+      for (bool useTs : { false, true })
+      {
+        for (bool useSdh : { true, false })
+        {
+          TuQuantParams params;
+          params.compID                = COMPONENT_Y;
+          params.log2TrSize            = 2;
+          params.channelBitDepth       = 8;
+          params.maxLog2TrDynamicRange = 15;
+          params.useTransformSkip      = useTs;
+          params.useDst                = true;
+          params.rotateResidual        = useTs;
+          params.signDataHiding        = useSdh;
+          getTUEntropyCodingParameters(params.codingParameters, 4, 4, COMPONENT_Y, SCAN_DIAG, useTs);
+
+          std::array<TCoeff, 16> coeffA{};
+          std::array<TCoeff, 16> coeffB{};
+          TCoeff                 sumA = 0;
+          TCoeff                 sumB = 0;
+          trQuant.forwardBlockTurbo(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
+                                    CoeffBuf(coeffA.data(), 4, 4, 4), sumA, qpParam);
+          trQuant.forwardBlockTurbo(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
+                                    CoeffBuf(coeffB.data(), 4, 4, 4), sumB, qpParam);
+          TEST_CHECK(sumA == sumB);
+          TEST_CHECK(coeffA == coeffB);
+          for (TCoeff c : coeffA)
+          {
+            TEST_CHECK(c >= -32768 && c <= 32767);
+          }
+        }
+      }
+    }
+  }
+
+  // 4. End-to-end 8-bit 0/255 checkerboard at QP=0 and QP=51 through Exact(useRDOQ=false -> Quant.cpp:264) and Turbo
+  for (EncMode mode : { EncMode::Exact, EncMode::Turbo })
+  {
+    for (Int qp : { 0, 51 })
+    {
+      EncCfg cfg;
+      cfg.mode                    = mode;
+      cfg.sourceWidth             = 64;
+      cfg.sourceHeight            = 64;
+      cfg.framesToBeEncoded       = 1;
+      cfg.qp                      = qp;
+      cfg.useRDOQ                 = false;
+      cfg.useRDOQTS               = false;
+      cfg.useSignDataHiding       = true;
+      cfg.maxPartitionDepth       = 4;
+      cfg.quadtreeTULog2MaxSize   = 5;
+      cfg.quadtreeTUMaxDepthIntra = 1;
+
+      std::vector<Pel> yBuf(64u * 64u);
+      std::vector<Pel> uBuf(32u * 32u, 128);
+      std::vector<Pel> vBuf(32u * 32u, 128);
+      for (UInt y = 0; y < 64u; ++y)
+      {
+        for (UInt x = 0; x < 64u; ++x)
+        {
+          yBuf[y * 64u + x] = (((x / 4u) + (y / 4u)) & 1u) ? Pel(255) : Pel(0);
+        }
+      }
+
+      const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+        CPelBuf(yBuf.data(), 64, 64u, 64u),
+        CPelBuf(uBuf.data(), 32, 32u, 32u),
+        CPelBuf(vBuf.data(), 32, 32u, 32u),
+      };
+
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      std::vector<NalUnitPacket> au;
+      Picture                    rec;
+      EncFrameStats              stats;
+      enc.encodePicture(0, org, au, rec, &stats);
+      TEST_CHECK(!au.empty());
+      TEST_CHECK(stats.bits > 0u);
+      enc.destroy();
+    }
+  }
+}
+
 } // namespace
 
 int main()
@@ -858,6 +1074,8 @@ int main()
   testEncLibInitReleaseValidation();
   testConcurrentEncLibMultiThread();
   testTurboModeDeterminismAndBitWidthInvariants();
+  testTurboFixedPointRdCostTables();
+  testTurboQuantFastIntRdoqAndQp0Ubsan();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }

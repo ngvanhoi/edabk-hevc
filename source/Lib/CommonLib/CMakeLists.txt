@@ -16,6 +16,7 @@ set( SRC_FILES
   SampleAdaptiveOffset.cpp
   Transform.cpp
   TrQuant.cpp
+  TurboQuant.cpp
   UnitTools.cpp
 )
 
@@ -41,6 +42,7 @@ set( INC_FILES
   Slice.h
   Transform.h
   TrQuant.h
+  TurboQuant.h
   TypeDef.h
   Unit.h
   UnitTools.h

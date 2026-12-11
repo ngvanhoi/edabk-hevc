@@ -96,6 +96,40 @@ void TrQuant::forwardBlock(const TuQuantParams& params, CPelBuf residual, CoeffB
   }
 }
 
+void TrQuant::forwardBlockTurbo(const TuQuantParams& params, const TurboRateTable& rateTable,
+                                CPelBuf residual, CoeffBuf coefficients, TCoeff& uiAbsSum,
+                                const QpParam& cQP)
+{
+  EDABK_BENCH_INC_TU();
+  assert(residual == coefficients);
+  const UInt uiWidth = residual.width;
+  assert(coefficients.stride == uiWidth);
+  assert(!params.isTransquantBypass);
+  assert(m_uiMaxTrSize >= uiWidth);
+
+  CoeffBuf transformed(m_plTempCoeff, uiWidth, residual);
+  uiAbsSum = 0;
+
+  const Int channelBitDepth       = params.channelBitDepth;
+  const Int maxLog2TrDynamicRange = params.maxLog2TrDynamicRange;
+
+  if (params.useTransformSkip)
+  {
+    Int transformShift = getTransformShift(channelBitDepth, params.log2TrSize, maxLog2TrDynamicRange);
+    if (params.extendedPrecision)
+    {
+      transformShift = std::max<Int>(0, transformShift);
+    }
+    forwardTransformSkip(residual, transformed, transformShift, params.rotateResidual);
+  }
+  else
+  {
+    forwardTransform2D(channelBitDepth, params.useDst, residual, transformed, maxLog2TrDynamicRange);
+  }
+
+  quantFastIntRdoq(params, rateTable, transformed, coefficients, uiAbsSum, cQP);
+}
+
 void TrQuant::inverseBlock(const TuQuantParams& params, PelBuf residual, CCoeffBuf coefficients,
                            const QpParam& cQP)
 {
