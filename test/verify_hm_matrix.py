@@ -36,8 +36,6 @@ def find_default_hm_bin(name: str, env_var: str) -> str:
     candidates = [
         EDABK_ROOT.parent / "HM/bin" / f"{name}Static",
         EDABK_ROOT.parent / "HEVC_reference_software/bin" / f"{name}Static",
-        Path("/tmp/hm20_ref_src/bin") / f"{name}Static",
-        Path("/tmp/hm20_ref_src/bin/ninja/gcc-15.2/x86_64/release") / name,
     ]
     for p in candidates:
         if p.is_file():

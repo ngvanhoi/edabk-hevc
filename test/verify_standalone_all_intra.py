@@ -19,7 +19,7 @@ import tempfile
 
 
 EDABK_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-def find_default_hm_bin(name: str, env_var: str, fallback: str) -> str:
+def find_default_hm_bin(name: str, env_var: str) -> str:
     env_val = os.environ.get(env_var, "")
     if env_val and os.path.isfile(env_val):
         return env_val
@@ -27,17 +27,16 @@ def find_default_hm_bin(name: str, env_var: str, fallback: str) -> str:
     for cand in (
         os.path.join(parent, "HM", "bin", f"{name}Static"),
         os.path.join(parent, "HEVC_reference_software", "bin", f"{name}Static"),
-        fallback,
     ):
         if os.path.isfile(cand):
             return cand
-    return fallback
+    return ""
 
 
 DEFAULT_CFG = os.path.join(EDABK_ROOT, "cfg", "encoder_intra_main.cfg")
 DEFAULT_ENCODER = os.path.join(EDABK_ROOT, "build", "bin", "EncApp")
-DEFAULT_HM_ENC = find_default_hm_bin("TAppEncoder", "HM_ENCODER", "/tmp/hm20_ref_src/bin/ninja/gcc-15.2/x86_64/release/TAppEncoder")
-DEFAULT_HM_DEC = find_default_hm_bin("TAppDecoder", "HM_DECODER", "/tmp/hm20_ref_src/bin/ninja/gcc-15.2/x86_64/release/TAppDecoder")
+DEFAULT_HM_ENC = find_default_hm_bin("TAppEncoder", "HM_ENCODER")
+DEFAULT_HM_DEC = find_default_hm_bin("TAppDecoder", "HM_DECODER")
 
 
 def sha256_file(path: str) -> str:
@@ -67,7 +66,6 @@ def find_racehorses_png(explicit_path: str) -> str:
     candidates = [
         os.path.join(os.path.dirname(EDABK_ROOT), "RaceHorses_416x240.png"),
         os.path.join(EDABK_ROOT, "RaceHorses_416x240.png"),
-        "/home/hoinguyen/Documents/Video_Compression/RaceHorses_416x240.png",
     ]
     for p in candidates:
         if os.path.isfile(p):

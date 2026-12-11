@@ -31,8 +31,6 @@ def find_default_hm_decoder() -> str:
     candidates = [
         EDABK_ROOT.parent / "HM/bin/TAppDecoderStatic",
         EDABK_ROOT.parent / "HEVC_reference_software/bin/TAppDecoderStatic",
-        Path("/tmp/hm20_ref_src/bin/TAppDecoderStatic"),
-        Path("/tmp/hm20_ref_src/bin/ninja/gcc-15.2/x86_64/release/TAppDecoder"),
     ]
     for p in candidates:
         if p.is_file():
