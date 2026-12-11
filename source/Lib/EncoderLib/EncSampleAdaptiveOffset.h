@@ -11,7 +11,7 @@
 #include "CABACWriter.h"
 #include "CommonLib/CommonDef.h"
 #include "CommonLib/SampleAdaptiveOffset.h"
-#include "CommonLib/TurboQuant.h"
+#include "CommonLib/FixedPointQuant.h"
 
 #include <array>
 #include <vector>
@@ -60,11 +60,11 @@ public:
                       Double        saoEncodingRateChroma,
                       bool          isPreDBFSamplesUsed);
 
-  void processPictureTurbo(Picture&              pic,
-                           Bool                  sliceEnabled[MAX_NUM_COMPONENT],
-                           const TurboRateTable& rateTable,
-                           bool                  testSAODisableAtPictureLevel,
-                           bool                  isPreDBFSamplesUsed);
+  void processPictureFixedPoint(Picture&               pic,
+                          Bool                   sliceEnabled[MAX_NUM_COMPONENT],
+                          const StaticRateTable& rateTable,
+                          bool                   testSAODisableAtPictureLevel,
+                          bool                   isPreDBFSamplesUsed);
 
 private:
   void getStatistics(std::vector<CtuSaoStats>& blkStats,
@@ -137,58 +137,58 @@ private:
                              Double& bestCost,
                              Int     offsetTh);
 
-  void deriveOffsetsTurbo(ComponentID        compIdx,
-                          Int                channelBitDepth,
-                          Int                typeIdc,
-                          int64_t            lambdaQ16,
-                          const SaoStatData& statData,
-                          Int*               quantOffsets,
-                          Int&               typeAuxInfo) const;
+  void deriveOffsetsFixedPoint(ComponentID        compIdx,
+                         Int                channelBitDepth,
+                         Int                typeIdc,
+                         int64_t            lambdaQ16,
+                         const SaoStatData& statData,
+                         Int*               quantOffsets,
+                         Int&               typeAuxInfo) const;
 
-  static Int estIterOffsetTurbo(Int     typeIdx,
-                                int64_t lambdaQ16,
-                                Int     offsetInput,
-                                Int64   count,
-                                Int64   diffSum,
-                                Int     shift,
-                                Int     bitIncrease,
-                                Int64&  bestDist,
-                                int64_t& bestCostQ16,
-                                Int     offsetTh);
+  static Int estIterOffsetFixedPoint(Int     typeIdx,
+                               int64_t lambdaQ16,
+                               Int     offsetInput,
+                               Int64   count,
+                               Int64   diffSum,
+                               Int     shift,
+                               Int     bitIncrease,
+                               Int64&  bestDist,
+                               int64_t& bestCostQ16,
+                               Int     offsetTh);
 
-  void deriveModeNewTurbo(const BitDepths&                bitDepths,
-                          Int                             ctuRsAddr,
-                          SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
-                          const Bool*                     sliceEnabled,
-                          const std::vector<CtuSaoStats>& blkStats,
-                          const TurboRateTable&           rateTable,
-                          int64_t                         lambdaYQ16,
-                          int64_t                         lambdaCQ16,
-                          uint32_t                        chromaWeightQ12,
-                          SAOBlkParam&                    modeParam,
-                          int64_t&                        modeNormCostQ16) const;
+  void deriveModeNewFixedPoint(const BitDepths&                bitDepths,
+                         Int                             ctuRsAddr,
+                         SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
+                         const Bool*                     sliceEnabled,
+                         const std::vector<CtuSaoStats>& blkStats,
+                         const StaticRateTable&          rateTable,
+                         int64_t                         lambdaYQ16,
+                         int64_t                         lambdaCQ16,
+                         uint32_t                        chromaWeightQ12,
+                         SAOBlkParam&                    modeParam,
+                         int64_t&                        modeNormCostQ16) const;
 
-  void deriveModeMergeTurbo(const BitDepths&                bitDepths,
-                            Int                             ctuRsAddr,
-                            SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
-                            const Bool*                     sliceEnabled,
-                            const std::vector<CtuSaoStats>& blkStats,
-                            const TurboRateTable&           rateTable,
-                            int64_t                         lambdaYQ16,
-                            uint32_t                        chromaWeightQ12,
-                            SAOBlkParam&                    modeParam,
-                            int64_t&                        modeNormCostQ16) const;
+  void deriveModeMergeFixedPoint(const BitDepths&                bitDepths,
+                           Int                             ctuRsAddr,
+                           SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
+                           const Bool*                     sliceEnabled,
+                           const std::vector<CtuSaoStats>& blkStats,
+                           const StaticRateTable&          rateTable,
+                           int64_t                         lambdaYQ16,
+                           uint32_t                        chromaWeightQ12,
+                           SAOBlkParam&                    modeParam,
+                           int64_t&                        modeNormCostQ16) const;
 
-  void decideBlkParamsTurbo(Picture&                        pic,
-                            Bool*                           sliceEnabled,
-                            const std::vector<CtuSaoStats>& blkStats,
-                            const TurboRateTable&           rateTable,
-                            int64_t                         lambdaYQ16,
-                            int64_t                         lambdaCQ16,
-                            uint32_t                        chromaWeightQ12,
-                            SAOBlkParam*                    reconParams,
-                            SAOBlkParam*                    codedParams,
-                            bool                            testSAODisableAtPictureLevel);
+  void decideBlkParamsFixedPoint(Picture&                        pic,
+                           Bool*                           sliceEnabled,
+                           const std::vector<CtuSaoStats>& blkStats,
+                           const StaticRateTable&          rateTable,
+                           int64_t                         lambdaYQ16,
+                           int64_t                         lambdaCQ16,
+                           uint32_t                        chromaWeightQ12,
+                           SAOBlkParam*                    reconParams,
+                           SAOBlkParam*                    codedParams,
+                           bool                            testSAODisableAtPictureLevel);
 
   BitEstimator                                       m_goOnState;
   std::array<BitEstimator, NUM_SAO_CABAC_LABELS>     m_rdStates;

@@ -10,7 +10,7 @@
 #include "CommonLib/Picture.h"
 #include "CommonLib/RdCost.h"
 #include "CommonLib/Slice.h"
-#include "TurboRateEst.h"
+#include "StaticRateEstimator.h"
 
 #include <algorithm>
 #include <cassert>
@@ -56,7 +56,7 @@ inline int64_t saoFracBitsCostQ16(uint32_t fracBitsQ15, int64_t lambdaQ16)
   return static_cast<int64_t>(cost);
 }
 
-constexpr int64_t kMaxSaoTurboCost = std::numeric_limits<int64_t>::max() / 4;
+constexpr int64_t kMaxSaoFixedPointCost = std::numeric_limits<int64_t>::max() / 4;
 
 } // namespace
 
@@ -1165,7 +1165,7 @@ void EncSampleAdaptiveOffset::getBlkStats(ComponentID             compIdx,
   }
 }
 
-Int EncSampleAdaptiveOffset::estIterOffsetTurbo(Int      typeIdx,
+Int EncSampleAdaptiveOffset::estIterOffsetFixedPoint(Int      typeIdx,
                                                 int64_t  lambdaQ16,
                                                 Int      offsetInput,
                                                 Int64    count,
@@ -1203,7 +1203,7 @@ Int EncSampleAdaptiveOffset::estIterOffsetTurbo(Int      typeIdx,
   return offsetOutput;
 }
 
-void EncSampleAdaptiveOffset::deriveOffsetsTurbo(ComponentID        compIdx,
+void EncSampleAdaptiveOffset::deriveOffsetsFixedPoint(ComponentID        compIdx,
                                                   Int                channelBitDepth,
                                                   Int                typeIdc,
                                                   int64_t            lambdaQ16,
@@ -1255,7 +1255,7 @@ void EncSampleAdaptiveOffset::deriveOffsetsTurbo(ComponentID        compIdx,
 
       if (quantOffsets[classIdx] != 0)
       {
-        quantOffsets[classIdx] = estIterOffsetTurbo(typeIdc,
+        quantOffsets[classIdx] = estIterOffsetFixedPoint(typeIdc,
                                                     lambdaQ16,
                                                     quantOffsets[classIdx],
                                                     statData.count[classIdx],
@@ -1279,7 +1279,7 @@ void EncSampleAdaptiveOffset::deriveOffsetsTurbo(ComponentID        compIdx,
       costBOClasses[classIdx] = lambdaQ16;
       if (quantOffsets[classIdx] != 0)
       {
-        quantOffsets[classIdx] = estIterOffsetTurbo(typeIdc,
+        quantOffsets[classIdx] = estIterOffsetFixedPoint(typeIdc,
                                                     lambdaQ16,
                                                     quantOffsets[classIdx],
                                                     statData.count[classIdx],
@@ -1292,7 +1292,7 @@ void EncSampleAdaptiveOffset::deriveOffsetsTurbo(ComponentID        compIdx,
       }
     }
 
-    int64_t minCost = kMaxSaoTurboCost;
+    int64_t minCost = kMaxSaoFixedPointCost;
     for (Int band = 0; band < NUM_SAO_BO_CLASSES - 4 + 1; ++band)
     {
       const int64_t cost =
@@ -1319,12 +1319,12 @@ void EncSampleAdaptiveOffset::deriveOffsetsTurbo(ComponentID        compIdx,
   }
 }
 
-void EncSampleAdaptiveOffset::deriveModeNewTurbo(const BitDepths&                bitDepths,
+void EncSampleAdaptiveOffset::deriveModeNewFixedPoint(const BitDepths&                bitDepths,
                                                  Int                             ctuRsAddr,
                                                  SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
                                                  const Bool*                     sliceEnabled,
                                                  const std::vector<CtuSaoStats>& blkStats,
-                                                 const TurboRateTable&           rateTable,
+                                                 const StaticRateTable&           rateTable,
                                                  int64_t                         lambdaYQ16,
                                                  int64_t                         lambdaCQ16,
                                                  uint32_t                        chromaWeightQ12,
@@ -1349,7 +1349,7 @@ void EncSampleAdaptiveOffset::deriveModeNewTurbo(const BitDepths&               
     modeParam[compIdx].modeIdc = SAO_MODE_OFF;
     modeDist[compIdx]          = 0;
     const uint32_t offFracBits =
-      TurboRateEst::estimateSaoOffsetFracBits(rateTable, compIdx, modeParam[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
+      StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, compIdx, modeParam[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
     int64_t minCostQ16 = saoFracBitsCostQ16(offFracBits, lambdaYQ16);
 
     if (sliceEnabled[compIdx] != 0)
@@ -1359,7 +1359,7 @@ void EncSampleAdaptiveOffset::deriveModeNewTurbo(const BitDepths&               
         testOffset[compIdx].modeIdc = SAO_MODE_NEW;
         testOffset[compIdx].typeIdc = typeIdc;
 
-        deriveOffsetsTurbo(compIdx,
+        deriveOffsetsFixedPoint(compIdx,
                            bitDepth,
                            typeIdc,
                            lambdaYQ16,
@@ -1378,7 +1378,7 @@ void EncSampleAdaptiveOffset::deriveModeNewTurbo(const BitDepths&               
                                       blkStats[static_cast<size_t>(ctuRsAddr)][compIdx][typeIdc]);
 
         const uint32_t rateQ15 =
-          TurboRateEst::estimateSaoOffsetFracBits(rateTable, compIdx, testOffset[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
+          StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, compIdx, testOffset[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
         const int64_t costQ16 = static_cast<int64_t>(dist[compIdx]) * 65536 + saoFracBitsCostQ16(rateQ15, lambdaYQ16);
         if (costQ16 < minCostQ16)
         {
@@ -1400,7 +1400,7 @@ void EncSampleAdaptiveOffset::deriveModeNewTurbo(const BitDepths&               
       modeParam[component].modeIdc = SAO_MODE_OFF;
       modeDist[component]          = 0;
       const uint32_t fracBits =
-        TurboRateEst::estimateSaoOffsetFracBits(rateTable, component, modeParam[component],
+        StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, component, modeParam[component],
                                                 sliceEnabled[component] != 0, chromaBitDepth);
       costQ16 += saoFracBitsCostQ16(fracBits, lambdaCQ16);
     }
@@ -1421,7 +1421,7 @@ void EncSampleAdaptiveOffset::deriveModeNewTurbo(const BitDepths&               
         testOffset[component].modeIdc = SAO_MODE_NEW;
         testOffset[component].typeIdc = typeIdc;
 
-        deriveOffsetsTurbo(component,
+        deriveOffsetsFixedPoint(component,
                            chromaBitDepth,
                            typeIdc,
                            lambdaCQ16,
@@ -1440,7 +1440,7 @@ void EncSampleAdaptiveOffset::deriveModeNewTurbo(const BitDepths&               
                                         blkStats[static_cast<size_t>(ctuRsAddr)][component][typeIdc]);
 
         const uint32_t fracBits =
-          TurboRateEst::estimateSaoOffsetFracBits(rateTable, component, testOffset[component],
+          StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, component, testOffset[component],
                                                   sliceEnabled[component] != 0, chromaBitDepth);
         costQ16 += static_cast<int64_t>(dist[component]) * 65536 + saoFracBitsCostQ16(fracBits, lambdaCQ16);
       }
@@ -1461,22 +1461,22 @@ void EncSampleAdaptiveOffset::deriveModeNewTurbo(const BitDepths&               
   const int64_t  normDistQ16   = static_cast<int64_t>(modeDist[COMPONENT_Y]) * 65536 +
                                  chromaDistSum * static_cast<int64_t>(chromaWeightQ12) * 16;
   const uint32_t blkFracBits   =
-    TurboRateEst::estimateSaoBlkParamFracBits(rateTable, modeParam, bitDepths, sliceEnabled, leftAvail, aboveAvail, false);
+    StaticRateEstimator::estimateSaoBlkParamFracBits(rateTable, modeParam, bitDepths, sliceEnabled, leftAvail, aboveAvail, false);
   modeNormCostQ16 = normDistQ16 + saoFracBitsCostQ16(blkFracBits, lambdaYQ16);
 }
 
-void EncSampleAdaptiveOffset::deriveModeMergeTurbo(const BitDepths&                bitDepths,
+void EncSampleAdaptiveOffset::deriveModeMergeFixedPoint(const BitDepths&                bitDepths,
                                                    Int                             ctuRsAddr,
                                                    SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
                                                    const Bool*                     sliceEnabled,
                                                    const std::vector<CtuSaoStats>& blkStats,
-                                                   const TurboRateTable&           rateTable,
+                                                   const StaticRateTable&           rateTable,
                                                    int64_t                         lambdaYQ16,
                                                    uint32_t                        chromaWeightQ12,
                                                    SAOBlkParam&                    modeParam,
                                                    int64_t&                        modeNormCostQ16) const
 {
-  modeNormCostQ16             = kMaxSaoTurboCost;
+  modeNormCostQ16             = kMaxSaoFixedPointCost;
   const Int numberOfComponents = static_cast<Int>(getNumberValidComponents(m_chromaFormatIDC));
   const bool leftAvail         = (mergeList[SAO_MERGE_LEFT] != nullptr);
   const bool aboveAvail        = (mergeList[SAO_MERGE_ABOVE] != nullptr);
@@ -1515,7 +1515,7 @@ void EncSampleAdaptiveOffset::deriveModeMergeTurbo(const BitDepths&             
       }
     }
 
-    const uint32_t fracBits = TurboRateEst::estimateSaoBlkParamFracBits(
+    const uint32_t fracBits = StaticRateEstimator::estimateSaoBlkParamFracBits(
       rateTable, testBlkParam, bitDepths, sliceEnabled, leftAvail, aboveAvail, false);
     const int64_t costQ16 = normDistQ16 + saoFracBitsCostQ16(fracBits, lambdaYQ16);
 
@@ -1527,10 +1527,10 @@ void EncSampleAdaptiveOffset::deriveModeMergeTurbo(const BitDepths&             
   }
 }
 
-void EncSampleAdaptiveOffset::decideBlkParamsTurbo(Picture&                        pic,
+void EncSampleAdaptiveOffset::decideBlkParamsFixedPoint(Picture&                        pic,
                                                    Bool*                           sliceEnabled,
                                                    const std::vector<CtuSaoStats>& blkStats,
-                                                   const TurboRateTable&           rateTable,
+                                                   const StaticRateTable&           rateTable,
                                                    int64_t                         lambdaYQ16,
                                                    int64_t                         lambdaCQ16,
                                                    uint32_t                        chromaWeightQ12,
@@ -1563,7 +1563,7 @@ void EncSampleAdaptiveOffset::decideBlkParamsTurbo(Picture&                     
     SAOBlkParam* mergeList[NUM_SAO_MERGE_TYPES] = { nullptr };
     getMergeList(pic, ctuRsAddr, reconParams, mergeList);
 
-    int64_t minCostQ16 = kMaxSaoTurboCost;
+    int64_t minCostQ16 = kMaxSaoFixedPointCost;
     for (Int mode = 0; mode < NUM_SAO_MODES; ++mode)
     {
       int64_t modeCostQ16 = 0;
@@ -1572,11 +1572,11 @@ void EncSampleAdaptiveOffset::decideBlkParamsTurbo(Picture&                     
       case SAO_MODE_OFF:
         continue;
       case SAO_MODE_NEW:
-        deriveModeNewTurbo(depths, ctuRsAddr, mergeList, sliceEnabled, blkStats, rateTable, lambdaYQ16, lambdaCQ16,
+        deriveModeNewFixedPoint(depths, ctuRsAddr, mergeList, sliceEnabled, blkStats, rateTable, lambdaYQ16, lambdaCQ16,
                            chromaWeightQ12, modeParam, modeCostQ16);
         break;
       case SAO_MODE_MERGE:
-        deriveModeMergeTurbo(depths, ctuRsAddr, mergeList, sliceEnabled, blkStats, rateTable, lambdaYQ16,
+        deriveModeMergeFixedPoint(depths, ctuRsAddr, mergeList, sliceEnabled, blkStats, rateTable, lambdaYQ16,
                              chromaWeightQ12, modeParam, modeCostQ16);
         break;
       default:
@@ -1611,9 +1611,9 @@ void EncSampleAdaptiveOffset::decideBlkParamsTurbo(Picture&                     
   }
 }
 
-void EncSampleAdaptiveOffset::processPictureTurbo(Picture&              pic,
+void EncSampleAdaptiveOffset::processPictureFixedPoint(Picture&              pic,
                                                   Bool                  sliceEnabled[MAX_NUM_COMPONENT],
-                                                  const TurboRateTable& rateTable,
+                                                  const StaticRateTable& rateTable,
                                                   bool                  testSAODisableAtPictureLevel,
                                                   bool                  isPreDBFSamplesUsed)
 {
@@ -1641,7 +1641,7 @@ void EncSampleAdaptiveOffset::processPictureTurbo(Picture&              pic,
   const uint32_t chromaWeightQ12 = FixedPointRdCost::chromaWeightQ12(sliceQp);
 
   std::fill(m_reconParams.begin(), m_reconParams.end(), SAOBlkParam{});
-  decideBlkParamsTurbo(pic,
+  decideBlkParamsFixedPoint(pic,
                        sliceEnabled,
                        m_statData,
                        rateTable,

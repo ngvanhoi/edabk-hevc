@@ -16,13 +16,13 @@
 #include "CommonLib/SampleAdaptiveOffset.h"
 #include "CommonLib/Slice.h"
 #include "CommonLib/TrQuant.h"
-#include "CommonLib/TurboQuant.h"
+#include "CommonLib/FixedPointQuant.h"
 #include "CommonLib/UnitTools.h"
 #include "EncoderLib/BinEncoder.h"
 #include "EncoderLib/CABACWriter.h"
 #include "EncoderLib/EncLib.h"
 #include "EncoderLib/NALWriter.h"
-#include "EncoderLib/TurboRateEst.h"
+#include "EncoderLib/StaticRateEstimator.h"
 #include "EncoderLib/VLCWriter.h"
 
 #include "../EncApp/EncAppCfg.h"
@@ -546,9 +546,9 @@ void testEncAppCfgScopeValidation()
   {
     EncAppOptions opts;
     std::string   errMsg;
-    TEST_CHECK(parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1", "--mode=turbo" },
+    TEST_CHECK(parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1", "--mode=fast" },
                          opts, errMsg));
-    TEST_CHECK(opts.enc.mode == EncMode::Turbo);
+    TEST_CHECK(opts.enc.mode == EncMode::Fast);
   }
   {
     EncAppOptions opts;
@@ -765,12 +765,12 @@ void testConcurrentEncLibMultiThread()
   }
 }
 
-void testTurboModeDeterminismAndBitWidthInvariants()
+void testFlatEncCuDeterminismAndBitWidthInvariants()
 {
-  auto runTurboCase = [](Int w, Int h, Int confRight, Int confBottom, Int qp, UInt maxPartDepth, UInt tuLog2Max, Int frames)
+  auto runFlatCase = [](Int w, Int h, Int confRight, Int confBottom, Int qp, UInt maxPartDepth, UInt tuLog2Max, Int frames)
   {
     EncCfg cfg;
-    cfg.mode                    = EncMode::Turbo;
+    cfg.mode                    = EncMode::Fast;
     cfg.sourceWidth             = w + confRight;
     cfg.sourceHeight            = h + confBottom;
     cfg.confWinRight            = confRight;
@@ -842,15 +842,15 @@ void testTurboModeDeterminismAndBitWidthInvariants()
     TEST_CHECK(recA == recB);
   };
 
-  runTurboCase(64, 64, 0, 0, 0, 4, 5, 2);
-  runTurboCase(64, 64, 0, 0, 22, 4, 5, 1);
-  runTurboCase(64, 64, 0, 0, 32, 3, 5, 1);
-  runTurboCase(64, 64, 0, 0, 51, 4, 3, 1);
-  runTurboCase(66, 66, 6, 6, 27, 4, 5, 1);
-  runTurboCase(48, 48, 16, 16, 37, 2, 4, 1);
+  runFlatCase(64, 64, 0, 0, 0, 4, 5, 2);
+  runFlatCase(64, 64, 0, 0, 22, 4, 5, 1);
+  runFlatCase(64, 64, 0, 0, 32, 3, 5, 1);
+  runFlatCase(64, 64, 0, 0, 51, 4, 3, 1);
+  runFlatCase(66, 66, 6, 6, 27, 4, 5, 1);
+  runFlatCase(48, 48, 16, 16, 37, 2, 4, 1);
 }
 
-void testTurboFixedPointRdCostTables()
+void testFixedPointRdCostTables()
 {
   for (Int qp = 0; qp <= 51; ++qp)
   {
@@ -907,7 +907,7 @@ void testTurboFixedPointRdCostTables()
   }
 }
 
-void testTurboQuantFastIntRdoqAndQp0Ubsan()
+void testFixedPointQuantIntRdoqAndQp0Ubsan()
 {
   // 1. Verify rem-invariant integer RDOQ & SDH constants match HM formulas for all rem in [0..5], per in [0..8]
   for (Int rem = 0; rem < SCALING_LIST_REM_NUM; ++rem)
@@ -924,14 +924,14 @@ void testTurboQuantFastIntRdoqAndQp0Ubsan()
       const double iqs  = static_cast<double>(g_invQuantScales[rem]);
       const long long refLam = std::llround((dLam * qs * qs) / std::ldexp(1.0, 12 + 2 * per));
       const long long refSdh = static_cast<long long>(iqs * iqs * std::ldexp(1.0, 2 * per) / dLam / 16.0 + 0.5);
-      TEST_CHECK(std::llabs(static_cast<long long>(TurboQuantConst::kRdoqLambdaPerBit[static_cast<size_t>(rem)]) - refLam) <= 1);
-      TEST_CHECK(std::llabs(TurboQuantConst::kSdhRdFactor[static_cast<size_t>(rem)] - refSdh) <= 1);
+      TEST_CHECK(std::llabs(static_cast<long long>(FixedPointQuantConst::kRdoqLambdaPerBit[static_cast<size_t>(rem)]) - refLam) <= 1);
+      TEST_CHECK(std::llabs(FixedPointQuantConst::kSdhRdFactor[static_cast<size_t>(rem)] - refSdh) <= 1);
     }
   }
 
-  // 2. Test all-zero residual early exit in quantFastIntRdoq
+  // 2. Test all-zero residual early exit in quantIntRdoq
   {
-    TurboRateTable rateTable;
+    StaticRateTable rateTable;
     rateTable.initForIntraQp(32);
 
     std::array<TCoeff, 64> zeroSrc{};
@@ -947,7 +947,7 @@ void testTurboQuantFastIntRdoqAndQp0Ubsan()
     const QpParam qpParam(32, CHANNEL_TYPE_LUMA, 0, 0, CHROMA_420);
 
     TCoeff absSum = 123;
-    quantFastIntRdoq(params, rateTable, CCoeffBuf(zeroSrc.data(), 8, 8, 8), CoeffBuf(dst.data(), 8, 8, 8),
+    quantIntRdoq(params, rateTable, CCoeffBuf(zeroSrc.data(), 8, 8, 8), CoeffBuf(dst.data(), 8, 8, 8),
                      absSum, qpParam);
     TEST_CHECK(absSum == 0);
     for (TCoeff c : dst)
@@ -956,7 +956,7 @@ void testTurboQuantFastIntRdoqAndQp0Ubsan()
     }
   }
 
-  // 3. Direct quantFastIntRdoq unit test on non-zero residuals at QP=0 and QP=51 (SDH on/off, TS on/off)
+  // 3. Direct quantIntRdoq unit test on non-zero residuals at QP=0 and QP=51 (SDH on/off, TS on/off)
   {
     TrQuant trQuant;
     trQuant.init(32, false, false, false, false);
@@ -974,7 +974,7 @@ void testTurboQuantFastIntRdoqAndQp0Ubsan()
 
     for (Int qp : { 0, 22, 32, 51 })
     {
-      TurboRateTable rateTable;
+      StaticRateTable rateTable;
       rateTable.initForIntraQp(qp);
       const QpParam qpParam(qp, CHANNEL_TYPE_LUMA, 0, 0, CHROMA_420);
 
@@ -997,9 +997,9 @@ void testTurboQuantFastIntRdoqAndQp0Ubsan()
           std::array<TCoeff, 16> coeffB{};
           TCoeff                 sumA = 0;
           TCoeff                 sumB = 0;
-          trQuant.forwardBlockTurbo(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
+          trQuant.forwardBlockFixedPoint(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
                                     CoeffBuf(coeffA.data(), 4, 4, 4), sumA, qpParam);
-          trQuant.forwardBlockTurbo(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
+          trQuant.forwardBlockFixedPoint(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
                                     CoeffBuf(coeffB.data(), 4, 4, 4), sumB, qpParam);
           TEST_CHECK(sumA == sumB);
           TEST_CHECK(coeffA == coeffB);
@@ -1012,8 +1012,8 @@ void testTurboQuantFastIntRdoqAndQp0Ubsan()
     }
   }
 
-  // 4. End-to-end 8-bit 0/255 checkerboard at QP=0 and QP=51 through Exact(useRDOQ=false -> Quant.cpp:264) and Turbo
-  for (EncMode mode : { EncMode::Exact, EncMode::Turbo })
+  // 4. End-to-end 8-bit 0/255 checkerboard at QP=0 and QP=51 through Exact(useRDOQ=false -> Quant.cpp:264) and Fast
+  for (EncMode mode : { EncMode::Exact, EncMode::Fast })
   {
     for (Int qp : { 0, 51 })
     {
@@ -1061,12 +1061,12 @@ void testTurboQuantFastIntRdoqAndQp0Ubsan()
   }
 }
 
-void testTurboRateEstAndFixedPointSao()
+void testStaticRateEstimatorAndFixedPointSao()
 {
-  // 1. Compare TurboRateEst against CABACWriter initialized at I_SLICE across QPs
+  // 1. Compare StaticRateEstimator against CABACWriter initialized at I_SLICE across QPs
   for (Int qp : { 0, 22, 32, 37, 51 })
   {
-    TurboRateTable rt;
+    StaticRateTable rt;
     rt.initForIntraQp(qp);
 
     Slice slice;
@@ -1102,7 +1102,7 @@ void testTurboRateEstAndFixedPointSao()
         makeFreshEst(est);
         CABACWriter(est).codeSplitFlag(split, ctx);
         const uint64_t refFrac = est.getEstFracBits();
-        const uint32_t gotFrac = TurboRateEst::estimateSplitFlagFracBits(rt, split, ctx);
+        const uint32_t gotFrac = StaticRateEstimator::estimateSplitFlagFracBits(rt, split, ctx);
         TEST_CHECK(gotFrac == refFrac);
       }
     }
@@ -1114,7 +1114,7 @@ void testTurboRateEstAndFixedPointSao()
       BitEstimator est;
       makeFreshEst(est);
       const UInt bits = CABACWriter(est).estimateLumaModeBits(est, mode, mpm);
-      const uint32_t gotFrac = TurboRateEst::estimateLumaModeFracBits(rt, mode, mpm);
+      const uint32_t gotFrac = StaticRateEstimator::estimateLumaModeFracBits(rt, mode, mpm);
       TEST_CHECK(gotFrac == est.getEstFracBits());
       TEST_CHECK((gotFrac >> 15) == bits);
     }
@@ -1140,10 +1140,10 @@ void testTurboRateEstAndFixedPointSao()
       CABACWriter(est).estimateIntraSubtreeBits(cu, slice, false, true, true, -1, mpm, cabacCoeffs);
       const Int      refBits = static_cast<Int>(est.getNumWrittenBits());
       const uint32_t gotFrac =
-        TurboRateEst::estimateIntraSubtreeFracBits(rt, cu, slice, false, true, true, -1, mpm, compCoeffs);
+        StaticRateEstimator::estimateIntraSubtreeFracBits(rt, cu, slice, false, true, true, -1, mpm, compCoeffs);
       const Int      gotBits = static_cast<Int>((gotFrac + 16384u) >> 15);
       TEST_CHECK(std::abs(gotBits - refBits) <= 2);
-      TEST_CHECK(TurboRateEst::estimateChromaModeFracBits(rt, chromaMode) < gotFrac);
+      TEST_CHECK(StaticRateEstimator::estimateChromaModeFracBits(rt, chromaMode) < gotFrac);
     }
 
     // Transform blocks (normal & TS)
@@ -1163,7 +1163,7 @@ void testTurboRateEstAndFixedPointSao()
         makeFreshEst(est);
         CABACWriter(est).estimateIntraChromaBlockBits(cu, COMPONENT_Y, true, ts, cBuf, slice, 0u);
         const Int      refBits = static_cast<Int>(est.getNumWrittenBits());
-        const uint32_t gotFrac = TurboRateEst::estimateIntraChromaBlockFracBits(rt, cu, COMPONENT_Y, true, ts, cBuf, slice);
+        const uint32_t gotFrac = StaticRateEstimator::estimateIntraChromaBlockFracBits(rt, cu, COMPONENT_Y, true, ts, cBuf, slice);
         const Int      gotBits = static_cast<Int>((gotFrac + 16384u) >> 15);
         TEST_CHECK(gotFrac > 0u);
         TEST_CHECK(std::abs(gotBits - refBits) <= 4);
@@ -1212,7 +1212,7 @@ void testTurboRateEstAndFixedPointSao()
           CABACWriter(est).codeSAOBlkParam(copyParam, slice.sps.bitDepths, sliceEnabled, true, true, onlyMerge);
           const Int      refBits = static_cast<Int>(est.getNumWrittenBits());
           const uint32_t gotFrac =
-            TurboRateEst::estimateSaoBlkParamFracBits(rt, param, slice.sps.bitDepths, sliceEnabled, true, true, onlyMerge);
+            StaticRateEstimator::estimateSaoBlkParamFracBits(rt, param, slice.sps.bitDepths, sliceEnabled, true, true, onlyMerge);
           const Int gotBits = static_cast<Int>((gotFrac + 16384u) >> 15);
           if (onlyMerge)
           {
@@ -1235,13 +1235,13 @@ void testTurboRateEstAndFixedPointSao()
     }
   }
 
-  // 2. End-to-end Turbo mode with SAO enabled (both saoLcuBoundary = true and false) at QP=0,22,32,51
+  // 2. End-to-end Fast mode with SAO enabled (both saoLcuBoundary = true and false) at QP=0,22,32,51
   for (bool saoBoundary : { true, false })
   {
     for (Int qp : { 0, 22, 32, 51 })
     {
       EncCfg cfg;
-      cfg.mode                    = EncMode::Turbo;
+      cfg.mode                    = EncMode::Fast;
       cfg.sourceWidth             = 128;
       cfg.sourceHeight            = 128;
       cfg.framesToBeEncoded       = 1;
@@ -1310,10 +1310,10 @@ int main()
   testEncAppCfgScopeValidation();
   testEncLibInitReleaseValidation();
   testConcurrentEncLibMultiThread();
-  testTurboModeDeterminismAndBitWidthInvariants();
-  testTurboFixedPointRdCostTables();
-  testTurboQuantFastIntRdoqAndQp0Ubsan();
-  testTurboRateEstAndFixedPointSao();
+  testFlatEncCuDeterminismAndBitWidthInvariants();
+  testFixedPointRdCostTables();
+  testFixedPointQuantIntRdoqAndQp0Ubsan();
+  testStaticRateEstimatorAndFixedPointSao();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }

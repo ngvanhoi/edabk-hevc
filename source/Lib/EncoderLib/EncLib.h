@@ -21,7 +21,7 @@
 enum class EncMode : uint8_t
 {
   Exact = 0,
-  Turbo = 1,
+  Fast  = 1,
 };
 
 struct EncCfg

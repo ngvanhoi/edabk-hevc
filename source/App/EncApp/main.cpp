@@ -22,7 +22,7 @@ namespace
 void printUsage(const char* prog)
 {
   std::cout << "Usage: " << prog << " -c <encoder_intra_main.cfg> -i <in.yuv> -wdt <W> -hgt <H> "
-            << "-fr <fps> -f <frames> -q <QP> -b <str.bin> [-o <rec.yuv>] [--mode=exact|turbo]\n";
+            << "-fr <fps> -f <frames> -q <QP> -b <str.bin> [-o <rec.yuv>] [--mode=exact|fast]\n";
 }
 
 bool areSameFilePath(const std::string& pathA, const std::string& pathB)

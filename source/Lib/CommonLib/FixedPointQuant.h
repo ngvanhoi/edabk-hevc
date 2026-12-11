@@ -4,8 +4,8 @@
  * granted under this license.
  */
 
-#ifndef EDABK_HEVC_COMMONLIB_TURBOQUANT_H
-#define EDABK_HEVC_COMMONLIB_TURBOQUANT_H
+#ifndef EDABK_HEVC_COMMONLIB_FIXEDPOINTQUANT_H
+#define EDABK_HEVC_COMMONLIB_FIXEDPOINTQUANT_H
 
 #include "CommonDef.h"
 #include "ContextTables.h"
@@ -14,8 +14,8 @@
 #include <array>
 #include <cstdint>
 
-/// Precomputed static integer Q15 bit-cost tables for Intra QP (shared with Fast-Int-RDOQ and future #13 TurboRateEst).
-struct TurboRateTable
+/// Precomputed static integer Q15 bit-cost tables for Intra QP (shared with fixed-point integer RDOQ and StaticRateEstimator).
+struct StaticRateTable
 {
   static constexpr uint32_t kNumTuSizeLevels = 4u; // log2TrSize - 2 in [0..3] => 4x4, 8x8, 16x16, 32x32
   static constexpr uint32_t kNumSigFlagCtx   = 44u;
@@ -39,7 +39,7 @@ struct TurboRateTable
   void initForIntraQp(Int qp);
 };
 
-namespace TurboQuantConst
+namespace FixedPointQuantConst
 {
 // Exact normalized RDOQ lambda per Q0-bit (in (err >> qBits8)^2 units), invariant over cQP.per and channel.
 inline constexpr std::array<uint64_t, SCALING_LIST_REM_NUM> kRdoqLambdaPerBit = {
@@ -50,14 +50,14 @@ inline constexpr std::array<uint64_t, SCALING_LIST_REM_NUM> kRdoqLambdaPerBit = 
 inline constexpr std::array<int64_t, SCALING_LIST_REM_NUM> kSdhRdFactor = {
   2807, 2820, 2875, 2850, 2852, 2865,
 };
-} // namespace TurboQuantConst
+} // namespace FixedPointQuantConst
 
-/// Pure-integer, scalar fixed-point, 0-CABAC-feedback Fast-Int-RDOQ for --mode=turbo (Issue #12 Stage 2).
-void quantFastIntRdoq(const TuQuantParams&  params,
-                      const TurboRateTable& rateTable,
-                      CCoeffBuf             source,
-                      CoeffBuf              destination,
-                      TCoeff&               uiAbsSum,
-                      const QpParam&        cQP);
+/// Pure-integer, scalar fixed-point, 0-CABAC-feedback integer RDOQ for --mode=fast (Issue #12 Stage 2).
+void quantIntRdoq(const TuQuantParams&   params,
+                  const StaticRateTable& rateTable,
+                  CCoeffBuf              source,
+                  CoeffBuf               destination,
+                  TCoeff&                uiAbsSum,
+                  const QpParam&         cQP);
 
-#endif // EDABK_HEVC_COMMONLIB_TURBOQUANT_H
+#endif // EDABK_HEVC_COMMONLIB_FIXEDPOINTQUANT_H

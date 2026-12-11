@@ -179,7 +179,7 @@ def main() -> int:
     parser.add_argument("--no-verify-decode", action="store_true", help="Skip TAppDecoder byte-exact check for edabk")
     parser.add_argument("--cfg", default=str(DEFAULT_CFG))
     parser.add_argument("--qps", default="22,27,32,37")
-    parser.add_argument("--modes", default="exact", help="Comma-separated edabk modes (exact,turbo)")
+    parser.add_argument("--modes", default="exact", help="Comma-separated edabk modes (exact,fast)")
     parser.add_argument("--presets", default="ultrafast,medium,slow")
     parser.add_argument("--clips", default="", help="Optional comma-separated clip name filter")
     parser.add_argument("--no-x265", action="store_true")
@@ -216,8 +216,8 @@ def main() -> int:
     modes = [m.strip().lower() for m in args.modes.split(",") if m.strip()]
     presets = [p.strip() for p in args.presets.split(",") if p.strip()]
     for m in modes:
-        if m not in ("exact", "turbo"):
-            print(f"ERROR: Invalid mode '{m}' (expected exact or turbo)", file=sys.stderr)
+        if m not in ("exact", "fast"):
+            print(f"ERROR: Invalid mode '{m}' (expected exact or fast)", file=sys.stderr)
             return 2
 
     with tempfile.TemporaryDirectory(prefix="edabk_bench_") as tmp_str:

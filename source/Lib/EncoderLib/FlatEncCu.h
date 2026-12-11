@@ -4,12 +4,12 @@
  * granted under this license.
  */
 
-#ifndef EDABK_HEVC_ENCODERLIB_TURBOENCCU_H
-#define EDABK_HEVC_ENCODERLIB_TURBOENCCU_H
+#ifndef EDABK_HEVC_ENCODERLIB_FLATENCCU_H
+#define EDABK_HEVC_ENCODERLIB_FLATENCCU_H
 
 #include "CommonLib/Buffer.h"
 #include "CommonLib/CommonDef.h"
-#include "CommonLib/TurboQuant.h"
+#include "CommonLib/FixedPointQuant.h"
 #include "CommonLib/Unit.h"
 #include "EncSlice.h"
 
@@ -21,8 +21,8 @@ class Slice;
 class TrQuant;
 struct CabacRdState;
 
-/// Flat, non-recursive, zero-heap, CABAC-free CTU/CU Intra encoder for --mode=turbo (Issue #11/#12/#13).
-class TurboEncCu : public CtuCompressor
+/// Flat, non-recursive, zero-heap, CABAC-free CTU/CU Intra encoder for --mode=fast (Issue #11/#12/#13).
+class FlatEncCu : public CtuCompressor
 {
 public:
   static constexpr uint32_t kMaxCuDepth        = 4u;
@@ -32,9 +32,9 @@ public:
   static constexpr uint32_t kCtuChromaPels     = kCtuLumaPels >> 2;
   static constexpr uint32_t kRefSpan           = 2u * MAX_CU_SIZE + 1u;
 
-  TurboEncCu(TrQuant&              trQuant,
-             const TurboRateTable& rateTable,
-             bool                  enableAllZeroEarlyStop = true);
+  FlatEncCu(TrQuant&               trQuant,
+            const StaticRateTable& rateTable,
+            bool                   enableAllZeroEarlyStop = true);
 
   bool usesCabacRdState() const override { return false; }
   void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) override;
@@ -223,9 +223,9 @@ private:
                             const CoeffBlock&   ctuCoeffs,
                             const YuvBlock&     ctuRec);
 
-  TrQuant&              m_trQuant;
-  const TurboRateTable& m_rateTable;
-  bool                  m_enableAllZeroEarlyStop = true;
+  TrQuant&               m_trQuant;
+  const StaticRateTable& m_rateTable;
+  bool                   m_enableAllZeroEarlyStop = true;
 
   std::array<CuStackFrame, kMaxCuDepth>   m_stack{};
   std::array<YuvBlock, kMaxCuDepth>       m_orig{};
@@ -264,4 +264,4 @@ private:
   CodingUnit m_publishCu{};
 };
 
-#endif // EDABK_HEVC_ENCODERLIB_TURBOENCCU_H
+#endif // EDABK_HEVC_ENCODERLIB_FLATENCCU_H

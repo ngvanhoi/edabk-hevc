@@ -319,13 +319,13 @@ bool applyKeyValue(const std::string& keyRaw, const std::string& valRaw, EncAppO
     {
       opts.enc.mode = EncMode::Exact;
     }
-    else if (low == "turbo")
+    else if (low == "fast")
     {
-      opts.enc.mode = EncMode::Turbo;
+      opts.enc.mode = EncMode::Fast;
     }
     else
     {
-      errMsg = "Invalid Mode '" + val + "' (expected 'exact' or 'turbo')";
+      errMsg = "Invalid Mode '" + val + "' (expected 'exact' or 'fast')";
       return false;
     }
   }

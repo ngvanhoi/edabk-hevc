@@ -4,7 +4,7 @@
  * granted under this license.
  */
 
-#include "TurboQuant.h"
+#include "FixedPointQuant.h"
 
 #include "BenchCounters.h"
 #include "ChromaFormat.h"
@@ -45,7 +45,7 @@ inline int64_t errToDistCost(int64_t err, Int qBits8)
   return absErrQ8 * absErrQ8;
 }
 
-inline int32_t getICRateInt(const TurboRateTable& rateTable,
+inline int32_t getICRateInt(const StaticRateTable& rateTable,
                             UInt                  uiAbsLevel,
                             UShort                ui16CtxNumOne,
                             UShort                ui16CtxNumAbs,
@@ -120,7 +120,7 @@ inline int32_t getICRateInt(const TurboRateTable& rateTable,
   return iRate;
 }
 
-inline UInt getCodedLevelInt(const TurboRateTable& rateTable,
+inline UInt getCodedLevelInt(const StaticRateTable& rateTable,
                              uint64_t              lamPerBit,
                              int64_t&              codedCost,
                              int64_t               codedCost0,
@@ -179,7 +179,7 @@ inline UInt getCodedLevelInt(const TurboRateTable& rateTable,
   return bestAbsLevel;
 }
 
-inline int64_t getRateLastCost(const TurboRateTable& rateTable,
+inline int64_t getRateLastCost(const StaticRateTable& rateTable,
                                uint64_t              lamPerBit,
                                UInt                  sizeIdx,
                                UInt                  posX,
@@ -202,7 +202,7 @@ inline int64_t getRateLastCost(const TurboRateTable& rateTable,
 
 } // namespace
 
-void TurboRateTable::initForIntraQp(Int qp)
+void StaticRateTable::initForIntraQp(Int qp)
 {
   assert(qp >= 0 && qp <= 51);
   Ctx ctx;
@@ -329,8 +329,8 @@ void TurboRateTable::initForIntraQp(Int qp)
   }
 }
 
-void quantFastIntRdoq(const TuQuantParams&  params,
-                      const TurboRateTable& rateTable,
+void quantIntRdoq(const TuQuantParams&  params,
+                      const StaticRateTable& rateTable,
                       CCoeffBuf             source,
                       CoeffBuf              destination,
                       TCoeff&               uiAbsSum,
@@ -346,7 +346,7 @@ void quantFastIntRdoq(const TuQuantParams&  params,
   const UInt        sizeIdx      = uiLog2TrSize - 2u;
 
   assert(compID < MAX_NUM_COMPONENT);
-  assert(uiWidth == uiHeight && sizeIdx < TurboRateTable::kNumTuSizeLevels);
+  assert(uiWidth == uiHeight && sizeIdx < StaticRateTable::kNumTuSizeLevels);
 
   const Bool extendedPrecision     = params.extendedPrecision;
   const Int  maxLog2TrDynamicRange = params.maxLog2TrDynamicRange;
@@ -392,7 +392,7 @@ void quantFastIntRdoq(const TuQuantParams&  params,
 
   std::memset(piDstCoeff, 0, sizeof(TCoeff) * uiMaxNumCoeff);
 
-  const uint64_t lamPerBit = TurboQuantConst::kRdoqLambdaPerBit[static_cast<size_t>(cQP.rem)];
+  const uint64_t lamPerBit = FixedPointQuantConst::kRdoqLambdaPerBit[static_cast<size_t>(cQP.rem)];
   const TCoeff   entropyCodingMinimum = -(1 << maxLog2TrDynamicRange);
   const TCoeff   entropyCodingMaximum = (1 << maxLog2TrDynamicRange) - 1;
 
@@ -665,7 +665,7 @@ void quantFastIntRdoq(const TuQuantParams&  params,
   // Step D: Integer RDOQ Sign Data Hiding.
   if (params.signDataHiding && uiAbsSum >= 2)
   {
-    const int64_t rdFactor = TurboQuantConst::kSdhRdFactor[static_cast<size_t>(cQP.rem)];
+    const int64_t rdFactor = FixedPointQuantConst::kSdhRdFactor[static_cast<size_t>(cQP.rem)];
     Int           lastCG   = -1;
 
     for (Int subSet = static_cast<Int>(uiMaxNumCoeff - 1u) >> MLS_CG_SIZE; subSet >= 0; --subSet)

@@ -65,22 +65,22 @@ void EncGOP::runInLoopFilters(Picture&                 pic,
   }
 }
 
-void EncGOP::runInLoopFiltersTurbo(Picture&                 pic,
-                                   EncSampleAdaptiveOffset& sao,
-                                   bool                     useSAO,
-                                   bool                     saoCtuBoundary,
-                                   bool                     testSAODisableAtPictureLevel,
-                                   const TurboRateTable&    rateTable,
-                                   Bool                     sliceEnabled[MAX_NUM_COMPONENT]) const
+void EncGOP::runInLoopFiltersFixedPoint(Picture&                 pic,
+                                  EncSampleAdaptiveOffset& sao,
+                                  bool                     useSAO,
+                                  bool                     saoCtuBoundary,
+                                  bool                     testSAODisableAtPictureLevel,
+                                  const StaticRateTable&   rateTable,
+                                  Bool                     sliceEnabled[MAX_NUM_COMPONENT]) const
 {
   deblockIntraPicture(pic);
   if (useSAO)
   {
-    sao.processPictureTurbo(pic,
-                            sliceEnabled,
-                            rateTable,
-                            testSAODisableAtPictureLevel,
-                            saoCtuBoundary);
+    sao.processPictureFixedPoint(pic,
+                           sliceEnabled,
+                           rateTable,
+                           testSAODisableAtPictureLevel,
+                           saoCtuBoundary);
     assert(sliceEnabled[COMPONENT_Cb] == sliceEnabled[COMPONENT_Cr]);
     for (Slice& s : pic.slices)
     {

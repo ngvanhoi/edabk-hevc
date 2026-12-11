@@ -4,7 +4,7 @@
  * granted under this license.
  */
 
-#include "TurboRateEst.h"
+#include "StaticRateEstimator.h"
 
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/ContextModelling.h"
@@ -22,7 +22,7 @@ namespace
 {
 
 constexpr uint32_t kEpBitQ15        = 32768u;
-constexpr uint32_t kMaxTurboRqtNodes = 341u;
+constexpr uint32_t kMaxRqtNodes = 341u;
 
 uint32_t exGolombRemainEpBins(UInt symbol, UInt rParam, bool useLimitedPrefixLength, Int maxLog2TrDynRange)
 {
@@ -81,7 +81,7 @@ uint32_t saoMaxUvlcEpBins(UInt code, UInt maxSymbol)
   return code + ((maxSymbol > code) ? 1u : 0u);
 }
 
-uint32_t qtCbfRateQ15(const TurboRateTable& rt, ChannelType chType, UInt ctx, UInt binVal)
+uint32_t qtCbfRateQ15(const StaticRateTable& rt, ChannelType chType, UInt ctx, UInt binVal)
 {
   const uint32_t idx = static_cast<uint32_t>(chType) * NUM_QT_CBF_CTX_PER_SET + ctx;
   assert(idx < rt.blockCbpBits.size() && binVal <= 1u);
@@ -97,11 +97,11 @@ CCoeffBuf lookupRealCoeff(const std::array<const TCoeff*, MAX_NUM_COMPONENT>& co
 }
 
 void computeChromaEffectiveCbf(const RQTTree&                             tree,
-                                 std::array<bool, kMaxTurboRqtNodes>&       cbCbf,
-                                 std::array<bool, kMaxTurboRqtNodes>&       crCbf)
+                                 std::array<bool, kMaxRqtNodes>&        cbCbf,
+                                 std::array<bool, kMaxRqtNodes>&        crCbf)
 {
   const size_t n = tree.nodes.size();
-  assert(n <= kMaxTurboRqtNodes);
+  assert(n <= kMaxRqtNodes);
   for (size_t i = n; i > 0; --i)
   {
     const size_t   idx  = i - 1u;
@@ -152,16 +152,16 @@ void computeChromaEffectiveCbf(const RQTTree&                             tree,
 
 } // namespace
 
-namespace TurboRateEst
+namespace StaticRateEstimator
 {
 
-uint32_t estimateSplitFlagFracBits(const TurboRateTable& rt, bool splitFlag, UInt ctx)
+uint32_t estimateSplitFlagFracBits(const StaticRateTable& rt, bool splitFlag, UInt ctx)
 {
   assert(ctx < NUM_SPLIT_FLAG_CTX);
   return static_cast<uint32_t>(rt.splitFlagBits[ctx][splitFlag ? 1u : 0u]);
 }
 
-uint32_t estimateLumaModeFracBits(const TurboRateTable& rt, UInt mode, const Int mpm[NUM_MOST_PROBABLE_MODES])
+uint32_t estimateLumaModeFracBits(const StaticRateTable& rt, UInt mode, const Int mpm[NUM_MOST_PROBABLE_MODES])
 {
   static_assert(NUM_MOST_PROBABLE_MODES == 3, "Expected 3 MPM candidates in HEVC");
   Int predIdx = -1;
@@ -180,7 +180,7 @@ uint32_t estimateLumaModeFracBits(const TurboRateTable& rt, UInt mode, const Int
   return static_cast<uint32_t>(rt.intraLumaPredModeBits[0]) + 5u * kEpBitQ15;
 }
 
-uint32_t estimateChromaModeFracBits(const TurboRateTable& rt, UInt chromaIntraMode)
+uint32_t estimateChromaModeFracBits(const StaticRateTable& rt, UInt chromaIntraMode)
 {
   const bool explicitChroma = (chromaIntraMode != DM_CHROMA_IDX);
   uint32_t   bits           = static_cast<uint32_t>(rt.intraChromaPredModeBits[explicitChroma ? 1u : 0u]);
@@ -191,7 +191,7 @@ uint32_t estimateChromaModeFracBits(const TurboRateTable& rt, UInt chromaIntraMo
   return bits;
 }
 
-uint32_t estimateCoeffLevelsFracBits(const TurboRateTable&            rt,
+uint32_t estimateCoeffLevelsFracBits(const StaticRateTable&            rt,
                                      const TCoeff*                    coeff,
                                      UInt                             width,
                                      UInt                             height,
@@ -217,7 +217,7 @@ uint32_t estimateCoeffLevelsFracBits(const TurboRateTable&            rt,
   const UInt        sizeIdx           = log2BlockWidth - 2u;
   const bool        extendedPrecision = slice.sps.extendedPrecision;
   const Int         maxLog2TrDynRange = slice.sps.maxLog2TrDynamicRange[chType];
-  assert(width == height && sizeIdx < TurboRateTable::kNumTuSizeLevels);
+  assert(width == height && sizeIdx < StaticRateTable::kNumTuSizeLevels);
 
   Int  scanPosLast = -1;
   Int  posLast     = 0;
@@ -407,7 +407,7 @@ uint32_t estimateCoeffLevelsFracBits(const TurboRateTable&            rt,
   return bits;
 }
 
-uint32_t estimateTransformBlockFracBits(const TurboRateTable& rt,
+uint32_t estimateTransformBlockFracBits(const StaticRateTable& rt,
                                         const CodingUnit&     cu,
                                         Position              lumaPos,
                                         ComponentID           comp,
@@ -432,7 +432,7 @@ uint32_t estimateTransformBlockFracBits(const TurboRateTable& rt,
   return bits;
 }
 
-uint32_t estimateIntraSubtreeFracBits(const TurboRateTable&                              rt,
+uint32_t estimateIntraSubtreeFracBits(const StaticRateTable&                              rt,
                                       const CodingUnit&                                  cu,
                                       const Slice&                                       slice,
                                       bool                                               includeLuma,
@@ -460,8 +460,8 @@ uint32_t estimateIntraSubtreeFracBits(const TurboRateTable&                     
     bits += estimateChromaModeFracBits(rt, cu.chromaIntraMode);
   }
 
-  std::array<bool, kMaxTurboRqtNodes> cbEffCbf{};
-  std::array<bool, kMaxTurboRqtNodes> crEffCbf{};
+  std::array<bool, kMaxRqtNodes> cbEffCbf{};
+  std::array<bool, kMaxRqtNodes> crEffCbf{};
   if (includeChroma)
   {
     computeChromaEffectiveCbf(cu.rqt, cbEffCbf, crEffCbf);
@@ -525,7 +525,7 @@ uint32_t estimateIntraSubtreeFracBits(const TurboRateTable&                     
   return bits;
 }
 
-uint32_t estimateIntraChromaBlockFracBits(const TurboRateTable& rt,
+uint32_t estimateIntraChromaBlockFracBits(const StaticRateTable& rt,
                                           const CodingUnit&     cu,
                                           ComponentID           comp,
                                           bool                  cbf,
@@ -540,7 +540,7 @@ uint32_t estimateIntraChromaBlockFracBits(const TurboRateTable& rt,
   return estimateTransformBlockFracBits(rt, cu, cu.lumaArea.pos(), comp, transformSkip, coeff, slice);
 }
 
-uint32_t estimateIntraCuFracBits(const TurboRateTable&                              rt,
+uint32_t estimateIntraCuFracBits(const StaticRateTable&                              rt,
                                  const CodingUnit&                                  cu,
                                  const Slice&                                       slice,
                                  const Int                                          lumaPreds[4][NUM_MOST_PROBABLE_MODES],
@@ -560,7 +560,7 @@ uint32_t estimateIntraCuFracBits(const TurboRateTable&                          
   return bits;
 }
 
-uint32_t estimateSaoOffsetFracBits(const TurboRateTable& rt,
+uint32_t estimateSaoOffsetFracBits(const StaticRateTable& rt,
                                    ComponentID           compIdx,
                                    const SAOOffset&      ctbParam,
                                    bool                  sliceEnabled,
@@ -629,7 +629,7 @@ uint32_t estimateSaoOffsetFracBits(const TurboRateTable& rt,
   return bits;
 }
 
-uint32_t estimateSaoBlkParamFracBits(const TurboRateTable& rt,
+uint32_t estimateSaoBlkParamFracBits(const StaticRateTable& rt,
                                      const SAOBlkParam&    saoBlkParam,
                                      const BitDepths&      bitDepths,
                                      const Bool*           sliceEnabled,
@@ -671,4 +671,4 @@ uint32_t estimateSaoBlkParamFracBits(const TurboRateTable& rt,
   return bits;
 }
 
-} // namespace TurboRateEst
+} // namespace StaticRateEstimator
