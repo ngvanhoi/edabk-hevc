@@ -169,6 +169,38 @@ def verify_hm_decode(hm_dec: str, bs_path: Path, rec_path: Path, dec_yuv: Path):
         raise RuntimeError(f"HM decode mismatch for {bs_path} vs {rec_path}")
 
 
+def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list):
+    anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+    anchor_set = anchor.get("dataset_set")
+    if anchor_set and anchor_set != dataset_set:
+        raise ValueError(f"Anchor dataset_set mismatch: expected '{dataset_set}', got '{anchor_set}' in {anchor_path}")
+    anchor_clips = anchor.get("clips")
+    if not isinstance(anchor_clips, dict):
+        raise ValueError(f"Missing 'clips' map in anchor JSON: {anchor_path}")
+    for clip in entries:
+        cname = clip["name"]
+        if cname not in anchor_clips:
+            raise ValueError(f"Clip '{cname}' not found in anchor JSON: {anchor_path}")
+        aclip = anchor_clips[cname]
+        for field in ("width", "height", "fps", "frames"):
+            if aclip.get(field) != clip.get(field):
+                raise ValueError(
+                    f"Clip '{cname}' {field} mismatch vs anchor JSON: expected {clip.get(field)}, got {aclip.get(field)}"
+                )
+    return anchor
+
+
+def find_reusable_runs(anchor_clip: dict, label: str, required_qps: list):
+    configs = anchor_clip.get("configs", {})
+    runs = configs.get(label)
+    if not isinstance(runs, list):
+        return None
+    by_qp = {r.get("qp"): dict(r) for r in runs if isinstance(r, dict) and "qp" in r}
+    if any(qp not in by_qp for qp in required_qps):
+        return None
+    return [by_qp[qp] for qp in required_qps]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standardized CPU/RAM/BD-rate/HW-load benchmark for edabk-hevc.")
     parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
@@ -183,6 +215,11 @@ def main() -> int:
     parser.add_argument("--presets", default="ultrafast,medium,slow")
     parser.add_argument("--clips", default="", help="Optional comma-separated clip name filter")
     parser.add_argument("--no-x265", action="store_true")
+    parser.add_argument(
+        "--anchor-json",
+        default="",
+        help="Optional anchor benchmark JSON (e.g. docs/reports/data/gen1-full90f-results.json) to reuse exact/x265 results",
+    )
     parser.add_argument("--json-out", default="")
     parser.add_argument("--md-out", default="")
     args = parser.parse_args()
@@ -191,6 +228,7 @@ def main() -> int:
     cfg = Path(args.cfg).resolve()
     manifest_path = Path(args.manifest).resolve()
     stats_enc = Path(args.stats_encoder).resolve() if args.stats_encoder else None
+    anchor_path = Path(args.anchor_json).resolve() if args.anchor_json else None
     hm_dec = "" if args.no_verify_decode else args.hm_decoder
     for label, p in (("encoder", enc), ("cfg", cfg), ("manifest", manifest_path)):
         if not p.is_file():
@@ -201,6 +239,9 @@ def main() -> int:
         return 2
     if stats_enc and not stats_enc.is_file():
         print(f"ERROR: Missing stats-encoder: {stats_enc}", file=sys.stderr)
+        return 2
+    if anchor_path and not anchor_path.is_file():
+        print(f"ERROR: Missing anchor-json: {anchor_path}", file=sys.stderr)
         return 2
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -220,6 +261,14 @@ def main() -> int:
             print(f"ERROR: Invalid mode '{m}' (expected exact or fast)", file=sys.stderr)
             return 2
 
+    anchor_data = None
+    if anchor_path:
+        try:
+            anchor_data = load_anchor_json(anchor_path, args.dataset_set, entries)
+        except (ValueError, json.JSONDecodeError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+
     with tempfile.TemporaryDirectory(prefix="edabk_bench_") as tmp_str:
         work = Path(tmp_str)
 
@@ -228,7 +277,7 @@ def main() -> int:
         wdir = work / "warmup"
         wdir.mkdir()
         run_timed([enc, "-c", cfg, "-i", first["file"], "-wdt", first["width"], "-hgt", first["height"],
-                   "-fr", first["fps"], "-f", 1, "-q", 32, "-b", wdir / "w.bin"], wdir)
+                   "-fr", first["fps"], "-f", 1, "-q", 32, f"--mode={modes[0]}", "-b", wdir / "w.bin"], wdir)
 
         report = {
             "dataset_set": args.dataset_set,
@@ -236,6 +285,7 @@ def main() -> int:
             "qps": qps,
             "encoder": str(enc),
             "stats_encoder": str(stats_enc) if stats_enc else None,
+            "anchor_json": str(anchor_path) if anchor_path else None,
             "clips": {},
             "summary": {},
         }
@@ -248,18 +298,37 @@ def main() -> int:
         ]
 
         bd_accum = {}
-        anchor_label = f"edabk-{modes[0]} (1T)" if "exact" not in modes else "edabk-exact (1T)"
         for clip in entries:
             cname = clip["name"]
             yuv = Path(clip["file"])
             w, h, fps, frames = clip["width"], clip["height"], clip["fps"], clip["frames"]
             clip_res = {"width": w, "height": h, "fps": fps, "frames": frames, "configs": {}, "bdrate_vs_edabk": {}}
+            anchor_clip = anchor_data["clips"][cname] if anchor_data else None
+            reused_configs = []
+
+            if anchor_clip and "exact" not in modes:
+                reused_exact = find_reusable_runs(anchor_clip, "edabk-exact (1T)", qps)
+                if reused_exact is not None:
+                    clip_res["configs"]["edabk-exact (1T)"] = reused_exact
+                    reused_configs.append("edabk-exact (1T)")
+                    print(f"[{cname} {w}x{h}] {'edabk-exact (1T)':18s}: reused from anchor JSON ({len(reused_exact)} QPs)", flush=True)
 
             cfgs_to_run = [(f"edabk-{m} (1T)", "edabk", m, True) for m in modes]
             if not args.no_x265:
-                for p in presets:
-                    cfgs_to_run.append((f"x265-{p} (1T)", "x265", p, True))
-                cfgs_to_run.append(("x265-medium (MT)", "x265", "medium", False))
+                x265_candidates = [(f"x265-{p} (1T)", "x265", p, True) for p in presets]
+                x265_candidates.append(("x265-medium (MT)", "x265", "medium", False))
+                for label, kind, preset, single_thread in x265_candidates:
+                    req_qps = qps if single_thread else ([32] if 32 in qps else [qps[len(qps) // 2]])
+                    reused_x265 = find_reusable_runs(anchor_clip, label, req_qps) if anchor_clip else None
+                    if reused_x265 is not None:
+                        clip_res["configs"][label] = reused_x265
+                        reused_configs.append(label)
+                        print(f"[{cname} {w}x{h}] {label:18s}: reused from anchor JSON ({len(reused_x265)} QPs)", flush=True)
+                    else:
+                        cfgs_to_run.append((label, kind, preset, single_thread))
+
+            if reused_configs:
+                clip_res["reused_configs"] = reused_configs
 
             for label, kind, preset, single_thread in cfgs_to_run:
                 run_qps = qps if single_thread else ([32] if 32 in qps else [qps[len(qps) // 2]])
@@ -329,6 +398,7 @@ def main() -> int:
                     print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{hw_str}", flush=True)
                 clip_res["configs"][label] = runs
 
+            anchor_label = "edabk-exact (1T)" if "edabk-exact (1T)" in clip_res["configs"] else f"edabk-{modes[0]} (1T)"
             anchor = clip_res["configs"][anchor_label]
             a_rates = [r["bitrate_kbps"] for r in anchor]
             a_y = [r["y_psnr_db"] for r in anchor]
@@ -344,7 +414,7 @@ def main() -> int:
                         "bd_rate_y_pct": round(bd_y, 2) if bd_y is not None else None,
                         "bd_rate_yuv_pct": round(bd_yuv, 2) if bd_yuv is not None else None,
                     }
-                    if bd_y is not None:
+                    if bd_y is not None and bd_yuv is not None:
                         bd_accum.setdefault(label, []).append((bd_y, bd_yuv))
                 else:
                     bd_y = bd_yuv = None

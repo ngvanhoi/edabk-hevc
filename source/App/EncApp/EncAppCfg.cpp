@@ -94,283 +94,253 @@ bool parseDoubleValue(const std::string& val, Double& out)
   return true;
 }
 
+template <std::string EncAppOptions::* Member>
+bool setAppString(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
+{
+  opts.*Member = val;
+  return true;
+}
+
+template <Int EncAppOptions::* Member>
+bool setAppInt(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
+{
+  return parseIntValue(val, opts.*Member);
+}
+
+template <std::string EncCfg::* Member>
+bool setEncLowerString(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
+{
+  opts.enc.*Member = toLower(val);
+  return true;
+}
+
+template <Int EncCfg::* Member>
+bool setEncInt(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
+{
+  return parseIntValue(val, opts.enc.*Member);
+}
+
+template <UInt EncCfg::* Member>
+bool setEncNonNegUInt(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
+{
+  Int v = 0;
+  if (!parseIntValue(val, v) || v < 0)
+  {
+    return false;
+  }
+  opts.enc.*Member = static_cast<UInt>(v);
+  return true;
+}
+
+template <bool EncCfg::* Member>
+bool setEncBool(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
+{
+  return parseBoolValue(val, opts.enc.*Member);
+}
+
+template <Double EncCfg::* Member>
+bool setEncDouble(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
+{
+  return parseDoubleValue(val, opts.enc.*Member);
+}
+
+bool setEncMode(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& errMsg)
+{
+  const std::string low = toLower(val);
+  if (low == "exact")
+  {
+    opts.enc.mode = EncMode::Exact;
+    return true;
+  }
+  if (low == "fast")
+  {
+    opts.enc.mode = EncMode::Fast;
+    return true;
+  }
+  errMsg = "Invalid Mode '" + val + "' (expected 'exact' or 'fast')";
+  return false;
+}
+
+bool ignoreOption(EncAppOptions& /*opts*/, const std::string& /*keyRaw*/, const std::string& /*val*/, std::string& /*errMsg*/)
+{
+  return true;
+}
+
+bool rejectNonZeroInt(EncAppOptions& /*opts*/, const std::string& keyRaw, const std::string& val, std::string& errMsg)
+{
+  Int v = 0;
+  if (!parseIntValue(val, v))
+  {
+    return false;
+  }
+  if (v != 0)
+  {
+    errMsg = "Unsupported out-of-scope option '" + keyRaw + "' (must be 0)";
+    return false;
+  }
+  return true;
+}
+
+bool rejectTrueBool(EncAppOptions& /*opts*/, const std::string& keyRaw, const std::string& val, std::string& errMsg)
+{
+  bool v = false;
+  if (!parseBoolValue(val, v))
+  {
+    return false;
+  }
+  if (v)
+  {
+    errMsg = "Unsupported out-of-scope option '" + keyRaw + "' (must be disabled)";
+    return false;
+  }
+  return true;
+}
+
+using OptionSetter = bool (*)(EncAppOptions& opts, const std::string& keyRaw, const std::string& val, std::string& errMsg);
+
+struct OptionDescriptor
+{
+  const char*  key;
+  const char*  shortFlag;
+  bool         rawCliVal;
+  OptionSetter apply;
+};
+
+constexpr OptionDescriptor kOptionTable[] = {
+  // File I/O & App options
+  { "inputfile", "-i", true, &setAppString<&EncAppOptions::inputFile> },
+  { "bitstreamfile", "-b", true, &setAppString<&EncAppOptions::bitstreamFile> },
+  { "reconfile", "-o", true, &setAppString<&EncAppOptions::reconFile> },
+  { "profile", nullptr, false, &setEncLowerString<&EncCfg::profile> },
+  { "level", nullptr, false, &setEncLowerString<&EncCfg::level> },
+  { "sourcewidth", "-wdt", false, &setAppInt<&EncAppOptions::inputWidth> },
+  { "sourceheight", "-hgt", false, &setAppInt<&EncAppOptions::inputHeight> },
+  { "framerate", "-fr", false, &setEncInt<&EncCfg::frameRate> },
+  { "frameskip", "-fs", false, &setAppInt<&EncAppOptions::frameSkip> },
+  { "framestobeencoded", "-f", false, &setEncInt<&EncCfg::framesToBeEncoded> },
+  { "qp", "-q", false, &setEncInt<&EncCfg::qp> },
+  { "intraperiod", "-ip", false, &setEncInt<&EncCfg::intraPeriod> },
+  { "decodingrefreshtype", "-dr", false, &setEncInt<&EncCfg::decodingRefreshType> },
+  { "gopsize", "-g", false, &setEncInt<&EncCfg::gopSize> },
+  { "rewriteparamsetsflag", nullptr, false, &setEncBool<&EncCfg::reWriteParamSetsFlag> },
+
+  // CU / TU structure
+  { "maxcuwidth", nullptr, false, &setEncNonNegUInt<&EncCfg::maxCUWidth> },
+  { "maxcuheight", nullptr, false, &setEncNonNegUInt<&EncCfg::maxCUHeight> },
+  { "maxpartitiondepth", nullptr, false, &setEncNonNegUInt<&EncCfg::maxPartitionDepth> },
+  { "quadtreetulog2maxsize", nullptr, false, &setEncNonNegUInt<&EncCfg::quadtreeTULog2MaxSize> },
+  { "quadtreetulog2minsize", nullptr, false, &setEncNonNegUInt<&EncCfg::quadtreeTULog2MinSize> },
+  { "quadtreetumaxdepthintra", nullptr, false, &setEncNonNegUInt<&EncCfg::quadtreeTUMaxDepthIntra> },
+  { "quadtreetumaxdepthinter", nullptr, false, &setEncNonNegUInt<&EncCfg::quadtreeTUMaxDepthInter> },
+  { "amp", nullptr, false, &setEncBool<&EncCfg::useAMP> },
+
+  // SAO
+  { "sao", nullptr, false, &setEncBool<&EncCfg::useSAO> },
+  { "saolcuboundary", nullptr, false, &setEncBool<&EncCfg::saoLcuBoundary> },
+  { "testsaodisableatpicturelevel", nullptr, false, &setEncBool<&EncCfg::testSAODisableAtPictureLevel> },
+  { "saoencodingrate", nullptr, false, &setEncDouble<&EncCfg::saoEncodingRate> },
+  { "saoencodingratechroma", nullptr, false, &setEncDouble<&EncCfg::saoEncodingRateChroma> },
+
+  // Quant / TransformSkip / Intra
+  { "rdoq", nullptr, false, &setEncBool<&EncCfg::useRDOQ> },
+  { "rdoqts", nullptr, false, &setEncBool<&EncCfg::useRDOQTS> },
+  { "transformskip", nullptr, false, &setEncBool<&EncCfg::useTransformSkip> },
+  { "transformskipfast", nullptr, false, &setEncBool<&EncCfg::useTransformSkipFast> },
+  { "transformskiplog2maxsize", nullptr, false, &setEncNonNegUInt<&EncCfg::log2MaxTransformSkipBlockSize> },
+  { "signhideflag", nullptr, false, &setEncBool<&EncCfg::useSignDataHiding> },
+  { "strongintrasmoothing", nullptr, false, &setEncBool<&EncCfg::useStrongIntraSmoothing> },
+  { "fastudiusempmenabled", nullptr, false, &setEncBool<&EncCfg::fastUDIUseMPM> },
+  { "tmvpmode", nullptr, false, &setEncInt<&EncCfg::tmvpModeId> },
+
+  // Deblocking
+  { "loopfilterdisable", nullptr, false, &setEncBool<&EncCfg::loopFilterDisable> },
+  { "loopfilteroffsetinpps", nullptr, false, &setEncBool<&EncCfg::loopFilterOffsetInPPS> },
+  { "loopfilterbetaoffset_div2", nullptr, false, &setEncInt<&EncCfg::loopFilterBetaOffsetDiv2> },
+  { "loopfiltertcoffset_div2", nullptr, false, &setEncInt<&EncCfg::loopFilterTcOffsetDiv2> },
+  { "lfcrosssliceboundaryflag", nullptr, false, &setEncBool<&EncCfg::lfCrossSliceBoundaryFlag> },
+  { "lfcrosstileboundaryflag", nullptr, false, &setEncBool<&EncCfg::lfCrossTileBoundaryFlag> },
+
+  // Bit depth / Chroma / Window / Mode
+  { "internalbitdepth", nullptr, false, &setEncInt<&EncCfg::internalBitDepth> },
+  { "inputbitdepth", nullptr, false, &setAppInt<&EncAppOptions::inputBitDepth> },
+  { "inputchromaformat", nullptr, false, &setAppInt<&EncAppOptions::inputChromaFormat> },
+  { "chromaformatidc", nullptr, false, &setAppInt<&EncAppOptions::chromaFormatIDC> },
+  { "conformancewindowmode", nullptr, false, &setAppInt<&EncAppOptions::conformanceWindowMode> },
+  { "cabaczerowordpadding", nullptr, false, &setEncBool<&EncCfg::cabacZeroWordPaddingEnabled> },
+  { "mode", nullptr, false, &setEncMode },
+
+  // Harmless Inter-only / sequence-metadata keys ignored in All-Intra mode
+  { "fastsearch", nullptr, false, &ignoreOption },
+  { "searchrange", nullptr, false, &ignoreOption },
+  { "hadamardme", nullptr, false, &ignoreOption },
+  { "fen", nullptr, false, &ignoreOption },
+  { "fdm", nullptr, false, &ignoreOption },
+  { "lastvalidframe", nullptr, false, &ignoreOption },
+
+  // Out-of-scope numeric options (enforced == 0)
+  { "maxdeltaqp", nullptr, false, &rejectNonZeroInt },
+  { "maxcudqpdepth", nullptr, false, &rejectNonZeroInt },
+  { "deltaqprd", nullptr, false, &rejectNonZeroInt },
+  { "deblockingfiltermetric", nullptr, false, &rejectNonZeroInt },
+  { "slicemode", nullptr, false, &rejectNonZeroInt },
+  { "numtilecolumnsminus1", nullptr, false, &rejectNonZeroInt },
+  { "numtilerowsminus1", nullptr, false, &rejectNonZeroInt },
+  { "wavefrontsynchro", nullptr, false, &rejectNonZeroInt },
+  { "scalinglist", nullptr, false, &rejectNonZeroInt },
+
+  // Out-of-scope boolean options (enforced == false)
+  { "pcmenabledflag", nullptr, false, &rejectTrueBool },
+  { "tileuniformspacing", nullptr, false, &rejectTrueBool },
+  { "transquantbypassenable", nullptr, false, &rejectTrueBool },
+  { "cutransquantbypassflagforce", nullptr, false, &rejectTrueBool },
+
+  // Companion keys for disabled out-of-scope features
+  { "sliceargument", nullptr, false, &ignoreOption },
+  { "pcmlog2maxsize", nullptr, false, &ignoreOption },
+  { "pcmlog2minsize", nullptr, false, &ignoreOption },
+  { "pcminputbitdepthflag", nullptr, false, &ignoreOption },
+  { "pcmfilterdisableflag", nullptr, false, &ignoreOption },
+  { "tilecolumnwidtharray", nullptr, false, &ignoreOption },
+  { "tilerowheightarray", nullptr, false, &ignoreOption },
+  { "scalinglistfile", nullptr, false, &ignoreOption },
+};
+
+const OptionDescriptor* findOptionByKey(const std::string& lowerKey)
+{
+  for (const auto& desc : kOptionTable)
+  {
+    if (lowerKey == desc.key)
+    {
+      return &desc;
+    }
+  }
+  return nullptr;
+}
+
+const OptionDescriptor* findOptionByShortFlag(const std::string& flag)
+{
+  for (const auto& desc : kOptionTable)
+  {
+    if (desc.shortFlag != nullptr && flag == desc.shortFlag)
+    {
+      return &desc;
+    }
+  }
+  return nullptr;
+}
+
 bool applyKeyValue(const std::string& keyRaw, const std::string& valRaw, EncAppOptions& opts, std::string& errMsg)
 {
   errMsg.clear();
-  const std::string key = toLower(trim(keyRaw));
-  const std::string val = trim(valRaw);
-
-  if (key == "inputfile")
-  {
-    opts.inputFile = val;
-  }
-  else if (key == "bitstreamfile")
-  {
-    opts.bitstreamFile = val;
-  }
-  else if (key == "reconfile")
-  {
-    opts.reconFile = val;
-  }
-  else if (key == "profile")
-  {
-    opts.enc.profile = toLower(val);
-  }
-  else if (key == "level")
-  {
-    opts.enc.level = toLower(val);
-  }
-  else if (key == "sourcewidth")
-  {
-    return parseIntValue(val, opts.inputWidth);
-  }
-  else if (key == "sourceheight")
-  {
-    return parseIntValue(val, opts.inputHeight);
-  }
-  else if (key == "framerate")
-  {
-    return parseIntValue(val, opts.enc.frameRate);
-  }
-  else if (key == "frameskip")
-  {
-    return parseIntValue(val, opts.frameSkip);
-  }
-  else if (key == "framestobeencoded")
-  {
-    return parseIntValue(val, opts.enc.framesToBeEncoded);
-  }
-  else if (key == "qp")
-  {
-    return parseIntValue(val, opts.enc.qp);
-  }
-  else if (key == "intraperiod")
-  {
-    return parseIntValue(val, opts.enc.intraPeriod);
-  }
-  else if (key == "decodingrefreshtype")
-  {
-    return parseIntValue(val, opts.enc.decodingRefreshType);
-  }
-  else if (key == "gopsize")
-  {
-    return parseIntValue(val, opts.enc.gopSize);
-  }
-  else if (key == "rewriteparamsetsflag")
-  {
-    return parseBoolValue(val, opts.enc.reWriteParamSetsFlag);
-  }
-  else if (key == "maxcuwidth")
-  {
-    Int v = 0;
-    if (!parseIntValue(val, v) || v < 0) return false;
-    opts.enc.maxCUWidth = static_cast<UInt>(v);
-  }
-  else if (key == "maxcuheight")
-  {
-    Int v = 0;
-    if (!parseIntValue(val, v) || v < 0) return false;
-    opts.enc.maxCUHeight = static_cast<UInt>(v);
-  }
-  else if (key == "maxpartitiondepth")
-  {
-    Int v = 0;
-    if (!parseIntValue(val, v) || v < 0) return false;
-    opts.enc.maxPartitionDepth = static_cast<UInt>(v);
-  }
-  else if (key == "quadtreetulog2maxsize")
-  {
-    Int v = 0;
-    if (!parseIntValue(val, v) || v < 0) return false;
-    opts.enc.quadtreeTULog2MaxSize = static_cast<UInt>(v);
-  }
-  else if (key == "quadtreetulog2minsize")
-  {
-    Int v = 0;
-    if (!parseIntValue(val, v) || v < 0) return false;
-    opts.enc.quadtreeTULog2MinSize = static_cast<UInt>(v);
-  }
-  else if (key == "quadtreetumaxdepthintra")
-  {
-    Int v = 0;
-    if (!parseIntValue(val, v) || v < 0) return false;
-    opts.enc.quadtreeTUMaxDepthIntra = static_cast<UInt>(v);
-  }
-  else if (key == "quadtreetumaxdepthinter")
-  {
-    Int v = 0;
-    if (!parseIntValue(val, v) || v < 0) return false;
-    opts.enc.quadtreeTUMaxDepthInter = static_cast<UInt>(v);
-  }
-  else if (key == "amp")
-  {
-    return parseBoolValue(val, opts.enc.useAMP);
-  }
-  else if (key == "sao")
-  {
-    return parseBoolValue(val, opts.enc.useSAO);
-  }
-  else if (key == "saolcuboundary")
-  {
-    return parseBoolValue(val, opts.enc.saoLcuBoundary);
-  }
-  else if (key == "testsaodisableatpicturelevel")
-  {
-    return parseBoolValue(val, opts.enc.testSAODisableAtPictureLevel);
-  }
-  else if (key == "saoencodingrate")
-  {
-    return parseDoubleValue(val, opts.enc.saoEncodingRate);
-  }
-  else if (key == "saoencodingratechroma")
-  {
-    return parseDoubleValue(val, opts.enc.saoEncodingRateChroma);
-  }
-  else if (key == "rdoq")
-  {
-    return parseBoolValue(val, opts.enc.useRDOQ);
-  }
-  else if (key == "rdoqts")
-  {
-    return parseBoolValue(val, opts.enc.useRDOQTS);
-  }
-  else if (key == "transformskip")
-  {
-    return parseBoolValue(val, opts.enc.useTransformSkip);
-  }
-  else if (key == "transformskipfast")
-  {
-    return parseBoolValue(val, opts.enc.useTransformSkipFast);
-  }
-  else if (key == "transformskiplog2maxsize")
-  {
-    Int v = 0;
-    if (!parseIntValue(val, v) || v < 0) return false;
-    opts.enc.log2MaxTransformSkipBlockSize = static_cast<UInt>(v);
-  }
-  else if (key == "signhideflag")
-  {
-    return parseBoolValue(val, opts.enc.useSignDataHiding);
-  }
-  else if (key == "strongintrasmoothing")
-  {
-    return parseBoolValue(val, opts.enc.useStrongIntraSmoothing);
-  }
-  else if (key == "fastudiusempmenabled")
-  {
-    return parseBoolValue(val, opts.enc.fastUDIUseMPM);
-  }
-  else if (key == "tmvpmode")
-  {
-    return parseIntValue(val, opts.enc.tmvpModeId);
-  }
-  else if (key == "loopfilterdisable")
-  {
-    return parseBoolValue(val, opts.enc.loopFilterDisable);
-  }
-  else if (key == "loopfilteroffsetinpps")
-  {
-    return parseBoolValue(val, opts.enc.loopFilterOffsetInPPS);
-  }
-  else if (key == "loopfilterbetaoffset_div2")
-  {
-    return parseIntValue(val, opts.enc.loopFilterBetaOffsetDiv2);
-  }
-  else if (key == "loopfiltertcoffset_div2")
-  {
-    return parseIntValue(val, opts.enc.loopFilterTcOffsetDiv2);
-  }
-  else if (key == "lfcrosssliceboundaryflag")
-  {
-    return parseBoolValue(val, opts.enc.lfCrossSliceBoundaryFlag);
-  }
-  else if (key == "lfcrosstileboundaryflag")
-  {
-    return parseBoolValue(val, opts.enc.lfCrossTileBoundaryFlag);
-  }
-  else if (key == "internalbitdepth")
-  {
-    return parseIntValue(val, opts.enc.internalBitDepth);
-  }
-  else if (key == "inputbitdepth")
-  {
-    return parseIntValue(val, opts.inputBitDepth);
-  }
-  else if (key == "inputchromaformat")
-  {
-    return parseIntValue(val, opts.inputChromaFormat);
-  }
-  else if (key == "chromaformatidc")
-  {
-    return parseIntValue(val, opts.chromaFormatIDC);
-  }
-  else if (key == "conformancewindowmode")
-  {
-    return parseIntValue(val, opts.conformanceWindowMode);
-  }
-  else if (key == "cabaczerowordpadding")
-  {
-    return parseBoolValue(val, opts.enc.cabacZeroWordPaddingEnabled);
-  }
-  else if (key == "mode")
-  {
-    const std::string low = toLower(val);
-    if (low == "exact")
-    {
-      opts.enc.mode = EncMode::Exact;
-    }
-    else if (low == "fast")
-    {
-      opts.enc.mode = EncMode::Fast;
-    }
-    else
-    {
-      errMsg = "Invalid Mode '" + val + "' (expected 'exact' or 'fast')";
-      return false;
-    }
-  }
-  else if (key == "fastsearch" || key == "searchrange" || key == "hadamardme"
-           || key == "fen" || key == "fdm" || key == "lastvalidframe")
-  {
-    // Harmless Inter-only / sequence-metadata keys ignored in All-Intra mode.
-  }
-  else if (key == "maxdeltaqp" || key == "maxcudqpdepth" || key == "deltaqprd"
-           || key == "deblockingfiltermetric" || key == "slicemode"
-           || key == "numtilecolumnsminus1" || key == "numtilerowsminus1"
-           || key == "wavefrontsynchro" || key == "scalinglist")
-  {
-    Int v = 0;
-    if (!parseIntValue(val, v)) return false;
-    if (v != 0)
-    {
-      errMsg = "Unsupported out-of-scope option '" + keyRaw + "' (must be 0)";
-      return false;
-    }
-  }
-  else if (key == "pcmenabledflag" || key == "tileuniformspacing"
-           || key == "transquantbypassenable" || key == "cutransquantbypassflagforce")
-  {
-    bool v = false;
-    if (!parseBoolValue(val, v)) return false;
-    if (v)
-    {
-      errMsg = "Unsupported out-of-scope option '" + keyRaw + "' (must be disabled)";
-      return false;
-    }
-  }
-  else if (key == "sliceargument" || key == "pcmlog2maxsize" || key == "pcmlog2minsize"
-           || key == "pcminputbitdepthflag" || key == "pcmfilterdisableflag"
-           || key == "tilecolumnwidtharray" || key == "tilerowheightarray"
-           || key == "scalinglistfile")
-  {
-    // Companion keys for disabled out-of-scope features (enforced to 0 above).
-  }
-  else
+  const std::string       key  = toLower(trim(keyRaw));
+  const std::string       val  = trim(valRaw);
+  const OptionDescriptor* desc = findOptionByKey(key);
+  if (desc == nullptr)
   {
     errMsg = "Unsupported or unknown config key: '" + keyRaw + "'";
     return false;
   }
-  return true;
+  return desc->apply(opts, keyRaw, val, errMsg);
 }
 
 bool parseConfigFile(const std::string& path, EncAppOptions& opts, std::string& errMsg)
@@ -505,17 +475,6 @@ bool parseEncAppArgs(int argc, const char* const* argv, EncAppOptions& opts, std
     }
     return argv[++i];
   };
-  auto applyShortOpt = [&](const char* key, const std::string& flag, int& i) -> bool {
-    const char* v = needValue(i, flag);
-    if (!v) return false;
-    if (!applyKeyValue(key, v, opts, errMsg))
-    {
-      if (errMsg.empty()) errMsg = "Invalid value for option " + flag + " ('" + std::string(v) + "')";
-      return false;
-    }
-    return true;
-  };
-
   for (int i = 1; i < argc; ++i)
   {
     const std::string arg = argv[i];
@@ -532,59 +491,17 @@ bool parseEncAppArgs(int argc, const char* const* argv, EncAppOptions& opts, std
         return false;
       }
     }
-    else if (arg == "-i")
+    else if (const OptionDescriptor* shortOpt = findOptionByShortFlag(arg))
     {
       const char* v = needValue(i, arg);
       if (!v) return false;
-      opts.inputFile = v;
-    }
-    else if (arg == "-b")
-    {
-      const char* v = needValue(i, arg);
-      if (!v) return false;
-      opts.bitstreamFile = v;
-    }
-    else if (arg == "-o")
-    {
-      const char* v = needValue(i, arg);
-      if (!v) return false;
-      opts.reconFile = v;
-    }
-    else if (arg == "-wdt")
-    {
-      if (!applyShortOpt("SourceWidth", arg, i)) return false;
-    }
-    else if (arg == "-hgt")
-    {
-      if (!applyShortOpt("SourceHeight", arg, i)) return false;
-    }
-    else if (arg == "-fr")
-    {
-      if (!applyShortOpt("FrameRate", arg, i)) return false;
-    }
-    else if (arg == "-fs")
-    {
-      if (!applyShortOpt("FrameSkip", arg, i)) return false;
-    }
-    else if (arg == "-f")
-    {
-      if (!applyShortOpt("FramesToBeEncoded", arg, i)) return false;
-    }
-    else if (arg == "-q")
-    {
-      if (!applyShortOpt("QP", arg, i)) return false;
-    }
-    else if (arg == "-ip")
-    {
-      if (!applyShortOpt("IntraPeriod", arg, i)) return false;
-    }
-    else if (arg == "-dr")
-    {
-      if (!applyShortOpt("DecodingRefreshType", arg, i)) return false;
-    }
-    else if (arg == "-g")
-    {
-      if (!applyShortOpt("GOPSize", arg, i)) return false;
+      errMsg.clear();
+      const std::string valStr = shortOpt->rawCliVal ? std::string(v) : trim(v);
+      if (!shortOpt->apply(opts, shortOpt->key, valStr, errMsg))
+      {
+        if (errMsg.empty()) errMsg = "Invalid value for option " + arg + " ('" + std::string(v) + "')";
+        return false;
+      }
     }
     else if (arg.size() > 2 && arg[0] == '-' && arg[1] == '-')
     {
