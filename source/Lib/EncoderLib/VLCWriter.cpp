@@ -285,7 +285,22 @@ void VLCWriter::codePPS(const PictureParams& pps)
   {
     writeUvlc(static_cast<UInt>(pps.numTileColumnsMinus1));
     writeUvlc(static_cast<UInt>(pps.numTileRowsMinus1));
-    writeFlag(1u); // uniform_spacing_flag
+    writeFlag(pps.tileUniformSpacing ? 1u : 0u); // uniform_spacing_flag
+    if (!pps.tileUniformSpacing)
+    {
+      for (Int i = 0; i < pps.numTileColumnsMinus1; ++i)
+      {
+        assert(static_cast<size_t>(i) < pps.tileColumnWidths.size());
+        assert(pps.tileColumnWidths[static_cast<size_t>(i)] >= 1u);
+        writeUvlc(pps.tileColumnWidths[static_cast<size_t>(i)] - 1u);
+      }
+      for (Int i = 0; i < pps.numTileRowsMinus1; ++i)
+      {
+        assert(static_cast<size_t>(i) < pps.tileRowHeights.size());
+        assert(pps.tileRowHeights[static_cast<size_t>(i)] >= 1u);
+        writeUvlc(pps.tileRowHeights[static_cast<size_t>(i)] - 1u);
+      }
+    }
     writeFlag(pps.loopFilterAcrossTilesEnabled ? 1u : 0u);
   }
   writeFlag(pps.loopFilterAcrossSlicesEnabled ? 1u : 0u);
@@ -340,8 +355,7 @@ void VLCWriter::codeSliceHeader(const Slice& slice)
     ++bitsSliceAddr;
   }
 
-  // Note: currently All-Intra encodes one slice covering whole frame (start TS == 0 -> RS == 0).
-  const UInt sliceSegmentRsAddress = slice.sliceSegmentCurStartCtuTsAddr;
+  const UInt sliceSegmentRsAddress = slice.sliceSegmentCurStartCtuRsAddr;
   writeFlag(sliceSegmentRsAddress == 0u ? 1u : 0u); // first_slice_segment_in_pic_flag
   if (slice.isIRAP())
   {

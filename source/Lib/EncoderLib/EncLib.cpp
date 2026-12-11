@@ -228,9 +228,17 @@ void populateSequenceAndPictureParams(const EncCfg&   cfg,
   pps.loopFilterAcrossTilesEnabled    = cfg.lfCrossTileBoundaryFlag;
   pps.loopFilterAcrossSlicesEnabled   = cfg.lfCrossSliceBoundaryFlag;
   pps.dependentSliceSegmentsEnabled   = false;
-  pps.entropyCodingSyncEnabled        = false;
-  pps.numTileColumnsMinus1            = 0;
-  pps.numTileRowsMinus1               = 0;
+  pps.entropyCodingSyncEnabled        = cfg.waveFrontSynchro;
+  pps.tileUniformSpacing              = cfg.tileUniformSpacing;
+  pps.numTileColumnsMinus1            = cfg.numTileColumnsMinus1;
+  pps.numTileRowsMinus1               = cfg.numTileRowsMinus1;
+  if (!cfg.tileUniformSpacing && (cfg.numTileColumnsMinus1 > 0 || cfg.numTileRowsMinus1 > 0))
+  {
+    pps.tileColumnWidths.assign(cfg.tileColumnWidthArray.begin(),
+                                cfg.tileColumnWidthArray.begin() + std::min<size_t>(cfg.tileColumnWidthArray.size(), static_cast<size_t>(cfg.numTileColumnsMinus1)));
+    pps.tileRowHeights.assign(cfg.tileRowHeightArray.begin(),
+                              cfg.tileRowHeightArray.begin() + std::min<size_t>(cfg.tileRowHeightArray.size(), static_cast<size_t>(cfg.numTileRowsMinus1)));
+  }
   pps.deblockingFilterOverrideEnabled = !cfg.loopFilterOffsetInPPS;
   pps.picDisableDeblockingFilter      = cfg.loopFilterDisable;
   pps.betaOffsetDiv2                  = pps.picDisableDeblockingFilter ? 0 : cfg.loopFilterBetaOffsetDiv2;
@@ -251,6 +259,66 @@ void populateSequenceAndPictureParams(const EncCfg&   cfg,
   vps.maxDecPicBuffering     = sps.maxDecPicBuffering;
   vps.numReorderPics         = sps.numReorderPics;
   vps.maxLatencyIncreasePlus1 = sps.maxLatencyIncreasePlus1;
+}
+
+UInt calculateSliceEndCtuTsAddr(const Picture& pic, const PictureParams& pps, UInt startTs, Int sliceMode, Int sliceArgument)
+{
+  const UInt numCtus = pic.numCtus;
+  UInt       endTs   = numCtus;
+
+  if (sliceMode == 1)
+  {
+    const UInt inc = static_cast<UInt>(sliceArgument);
+    endTs          = (inc < numCtus && startTs < numCtus - inc) ? (startTs + inc) : numCtus;
+  }
+  else if (sliceMode == 3)
+  {
+    const UInt startRs        = pic.ctuTsToRsAddrMap[startTs];
+    const UInt startTileIdx   = pic.tileIdxMap[startRs];
+    const UInt tileTotalCount = static_cast<UInt>(pic.tiles.size());
+    const UInt remainingTiles = (startTileIdx < tileTotalCount) ? (tileTotalCount - startTileIdx) : 0u;
+    const UInt tilesToTake    = std::min<UInt>(static_cast<UInt>(sliceArgument), remainingTiles);
+    UInt       ctuInc         = 0u;
+    for (UInt tOff = 0u; tOff < tilesToTake; ++tOff)
+    {
+      const UInt tIdx = startTileIdx + tOff;
+      ctuInc += pic.tiles[tIdx].widthInCtus * pic.tiles[tIdx].heightInCtus;
+    }
+    endTs = (ctuInc < numCtus && startTs < numCtus - ctuInc) ? (startTs + ctuInc) : numCtus;
+  }
+
+  const bool tilesEnabled = (pps.numTileColumnsMinus1 > 0 || pps.numTileRowsMinus1 > 0);
+  const bool wppEnabled   = pps.entropyCodingSyncEnabled;
+  if (sliceMode == 1 && tilesEnabled)
+  {
+    const UInt      startRs       = pic.ctuTsToRsAddrMap[startTs];
+    const UInt      startTileIdx  = pic.tileIdxMap[startRs];
+    const TileInfo& tile          = pic.tiles[startTileIdx];
+    const UInt      tileStartTs   = pic.ctuRsToTsAddrMap[tile.firstCtuRsAddr];
+    const UInt      tileEndTs     = tileStartTs + tile.widthInCtus * tile.heightInCtus;
+    const UInt      colInTile     = (startTs - tileStartTs) % tile.widthInCtus;
+    if (wppEnabled && colInTile != 0u)
+    {
+      const UInt rowEndTs = startTs + (tile.widthInCtus - colInTile);
+      if (rowEndTs < endTs)
+      {
+        endTs = rowEndTs;
+      }
+    }
+    if (tileEndTs < endTs)
+    {
+      endTs = tileEndTs;
+    }
+  }
+  else if (sliceMode == 1 && wppEnabled && (startTs % pic.widthInCtus) != 0u)
+  {
+    const UInt rowEndTs = startTs - (startTs % pic.widthInCtus) + pic.widthInCtus;
+    if (rowEndTs < endTs)
+    {
+      endTs = rowEndTs;
+    }
+  }
+  return endTs;
 }
 
 } // namespace
@@ -405,6 +473,141 @@ bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
            + " (or use --ConformanceWindowMode=1)";
     return false;
   }
+
+  if (cfg.sliceMode != 0 && cfg.sliceMode != 1 && cfg.sliceMode != 3)
+  {
+    errMsg = "EncLib currently supports SliceMode 0, 1, or 3 only";
+    return false;
+  }
+  if (cfg.sliceMode != 0 && cfg.sliceArgument < 1)
+  {
+    errMsg = "SliceArgument must be >= 1 when SliceMode != 0";
+    return false;
+  }
+  if (cfg.numTileColumnsMinus1 < 0 || cfg.numTileRowsMinus1 < 0)
+  {
+    errMsg = "NumTileColumnsMinus1 and NumTileRowsMinus1 must be >= 0";
+    return false;
+  }
+
+  const bool tilesEnabled = (cfg.numTileColumnsMinus1 > 0 || cfg.numTileRowsMinus1 > 0);
+  if (tilesEnabled && cfg.waveFrontSynchro)
+  {
+    errMsg = "Tiles and WaveFrontSynchro (WPP) cannot be enabled together in Main profile";
+    return false;
+  }
+
+  if (tilesEnabled)
+  {
+    const UInt widthInCtus  = (static_cast<UInt>(cfg.sourceWidth) + cfg.maxCUWidth - 1u) / cfg.maxCUWidth;
+    const UInt heightInCtus = (static_cast<UInt>(cfg.sourceHeight) + cfg.maxCUHeight - 1u) / cfg.maxCUHeight;
+    if (static_cast<UInt>(cfg.numTileColumnsMinus1) >= widthInCtus)
+    {
+      errMsg = "NumTileColumnsMinus1 must be < picture width in CTUs";
+      return false;
+    }
+    if (static_cast<UInt>(cfg.numTileRowsMinus1) >= heightInCtus)
+    {
+      errMsg = "NumTileRowsMinus1 must be < picture height in CTUs";
+      return false;
+    }
+    const UInt numCols      = static_cast<UInt>(cfg.numTileColumnsMinus1) + 1u;
+    const UInt numRows      = static_cast<UInt>(cfg.numTileRowsMinus1) + 1u;
+    const UInt minTileW     = 256u / cfg.maxCUWidth;
+    const UInt minTileH     = 64u / cfg.maxCUHeight;
+
+    if (cfg.tileUniformSpacing)
+    {
+      for (UInt c = 0; c < numCols; ++c)
+      {
+        const UInt colW = ((c + 1u) * widthInCtus) / numCols - (c * widthInCtus) / numCols;
+        if (colW < minTileW)
+        {
+          errMsg = "Uniform tile column width (" + std::to_string(colW) + " CTUs) must be >= " + std::to_string(minTileW);
+          return false;
+        }
+      }
+      for (UInt r = 0; r < numRows; ++r)
+      {
+        const UInt rowH = ((r + 1u) * heightInCtus) / numRows - (r * heightInCtus) / numRows;
+        if (rowH < minTileH)
+        {
+          errMsg = "Uniform tile row height (" + std::to_string(rowH) + " CTUs) must be >= " + std::to_string(minTileH);
+          return false;
+        }
+      }
+    }
+    else
+    {
+      if (cfg.numTileColumnsMinus1 > 0)
+      {
+        if (cfg.tileColumnWidthArray.size() != static_cast<size_t>(cfg.numTileColumnsMinus1))
+        {
+          errMsg = "TileColumnWidthArray must contain exactly NumTileColumnsMinus1 entries";
+          return false;
+        }
+        UInt64 sumW = 0u;
+        for (UInt w : cfg.tileColumnWidthArray)
+        {
+          if (w < minTileW)
+          {
+            errMsg = "Each tile column width must be >= " + std::to_string(minTileW) + " CTUs";
+            return false;
+          }
+          sumW += static_cast<UInt64>(w);
+          if (sumW >= static_cast<UInt64>(widthInCtus))
+          {
+            errMsg = "TileColumnWidthArray sum leaves < " + std::to_string(minTileW) + " CTUs for last column";
+            return false;
+          }
+        }
+        if ((static_cast<UInt64>(widthInCtus) - sumW) < static_cast<UInt64>(minTileW))
+        {
+          errMsg = "TileColumnWidthArray sum leaves < " + std::to_string(minTileW) + " CTUs for last column";
+          return false;
+        }
+      }
+      else if (widthInCtus < minTileW)
+      {
+        errMsg = "Picture width in CTUs must be >= " + std::to_string(minTileW) + " when tiles are enabled";
+        return false;
+      }
+
+      if (cfg.numTileRowsMinus1 > 0)
+      {
+        if (cfg.tileRowHeightArray.size() != static_cast<size_t>(cfg.numTileRowsMinus1))
+        {
+          errMsg = "TileRowHeightArray must contain exactly NumTileRowsMinus1 entries";
+          return false;
+        }
+        UInt64 sumH = 0u;
+        for (UInt h : cfg.tileRowHeightArray)
+        {
+          if (h < minTileH)
+          {
+            errMsg = "Each tile row height must be >= " + std::to_string(minTileH) + " CTUs";
+            return false;
+          }
+          sumH += static_cast<UInt64>(h);
+          if (sumH >= static_cast<UInt64>(heightInCtus))
+          {
+            errMsg = "TileRowHeightArray sum leaves < " + std::to_string(minTileH) + " CTUs for last row";
+            return false;
+          }
+        }
+        if ((static_cast<UInt64>(heightInCtus) - sumH) < static_cast<UInt64>(minTileH))
+        {
+          errMsg = "TileRowHeightArray sum leaves < " + std::to_string(minTileH) + " CTUs for last row";
+          return false;
+        }
+      }
+      else if (heightInCtus < minTileH)
+      {
+        errMsg = "Picture height in CTUs must be >= " + std::to_string(minTileH) + " when tiles are enabled";
+        return false;
+      }
+    }
+  }
   return true;
 }
 
@@ -501,26 +704,22 @@ void EncLib::encodePicture(Int                                           poc,
   pic.create(m_impl->sps, m_impl->pps);
   copyFrameToOrgPlanes(orgFrame, pic);
 
-  Slice& slice                         = pic.slice(0);
-  slice.poc                            = poc;
-  slice.lastIDR                        = m_impl->lastIDR;
-  slice.sliceIdx                       = 0u;
-  slice.sliceQp                        = cfg.qp;
-  slice.depth                          = 0;
-  slice.sliceType                      = I_SLICE;
-  slice.encCABACTableIdx               = I_SLICE;
-  slice.nalUnitType                    = nalType;
-  slice.tLayer                         = 0u;
-  slice.enableTMVPFlag                 = (cfg.tmvpModeId == 1);
-  slice.lfCrossSliceBoundaryFlag       = m_impl->pps.loopFilterAcrossSlicesEnabled;
-  slice.deblockingFilterOverrideFlag   = m_impl->pps.deblockingFilterControlPresent ? m_impl->pps.deblockingFilterOverrideEnabled : false;
-  slice.deblockingFilterDisable        = m_impl->pps.picDisableDeblockingFilter;
-  slice.deblockingFilterBetaOffsetDiv2 = m_impl->pps.betaOffsetDiv2;
-  slice.deblockingFilterTcOffsetDiv2   = m_impl->pps.tcOffsetDiv2;
-  slice.sliceCurStartCtuTsAddr         = 0u;
-  slice.sliceCurEndCtuTsAddr           = pic.numCtus;
-  slice.sliceSegmentCurStartCtuTsAddr  = 0u;
-  slice.sliceSegmentCurEndCtuTsAddr    = pic.numCtus;
+  Slice templateSlice                  = pic.slice(0);
+  templateSlice.poc                    = poc;
+  templateSlice.lastIDR                = m_impl->lastIDR;
+  templateSlice.sliceIdx               = 0u;
+  templateSlice.sliceQp                = cfg.qp;
+  templateSlice.depth                  = 0;
+  templateSlice.sliceType              = I_SLICE;
+  templateSlice.encCABACTableIdx       = I_SLICE;
+  templateSlice.nalUnitType            = nalType;
+  templateSlice.tLayer                 = 0u;
+  templateSlice.enableTMVPFlag         = (cfg.tmvpModeId == 1);
+  templateSlice.lfCrossSliceBoundaryFlag       = m_impl->pps.loopFilterAcrossSlicesEnabled;
+  templateSlice.deblockingFilterOverrideFlag   = m_impl->pps.deblockingFilterControlPresent ? m_impl->pps.deblockingFilterOverrideEnabled : false;
+  templateSlice.deblockingFilterDisable        = m_impl->pps.picDisableDeblockingFilter;
+  templateSlice.deblockingFilterBetaOffsetDiv2 = m_impl->pps.betaOffsetDiv2;
+  templateSlice.deblockingFilterTcOffsetDiv2   = m_impl->pps.tcOffsetDiv2;
 
   if (cfg.mode == EncMode::Exact)
   {
@@ -537,10 +736,10 @@ void EncLib::encodePicture(Int                                           poc,
     m_impl->rdCost.setDistortionWeight(COMPONENT_Cb, weightCb);
     m_impl->rdCost.setDistortionWeight(COMPONENT_Cr, weightCr);
 
-    slice.lambdas[COMPONENT_Y]  = dLambda;
-    slice.lambdas[COMPONENT_Cb] = dLambda / weightCb;
-    slice.lambdas[COMPONENT_Cr] = dLambda / weightCr;
-    m_impl->trQuant.setLambdas(slice.lambdas);
+    templateSlice.lambdas[COMPONENT_Y]  = dLambda;
+    templateSlice.lambdas[COMPONENT_Cb] = dLambda / weightCb;
+    templateSlice.lambdas[COMPONENT_Cr] = dLambda / weightCr;
+    m_impl->trQuant.setLambdas(templateSlice.lambdas);
   }
   else
   {
@@ -551,11 +750,37 @@ void EncLib::encodePicture(Int                                           poc,
     }
   }
 
+  pic.slices.clear();
+  for (UInt startTs = 0u, sIdx = 0u; startTs < pic.numCtus; ++sIdx)
+  {
+    const UInt endTs = calculateSliceEndCtuTsAddr(pic, m_impl->pps, startTs, cfg.sliceMode, cfg.sliceArgument);
+    assert(endTs > startTs && endTs <= pic.numCtus);
+
+    Slice s                        = templateSlice;
+    s.sliceIdx                     = sIdx;
+    s.sliceCurStartCtuTsAddr       = startTs;
+    s.sliceCurEndCtuTsAddr         = endTs;
+    s.sliceSegmentCurStartCtuTsAddr = startTs;
+    s.sliceSegmentCurStartCtuRsAddr = pic.ctuTsToRsAddrMap[startTs];
+    s.sliceSegmentCurEndCtuTsAddr  = endTs;
+    s.dependentSliceSegmentFlag    = false;
+    pic.slices.push_back(s);
+
+    for (UInt ts = startTs; ts < endTs; ++ts)
+    {
+      pic.ctuSliceIdx[pic.ctuTsToRsAddrMap[ts]] = sIdx;
+    }
+    startTs = endTs;
+  }
+
   CtuCompressor* compressor = (cfg.mode == EncMode::Fast)
                                 ? static_cast<CtuCompressor*>(m_impl->flatEncCu.get())
                                 : static_cast<CtuCompressor*>(m_impl->encCu.get());
   assert(compressor != nullptr);
-  m_impl->encSlice.compressSlice(pic, 0u, *compressor, m_impl->cabacRd);
+  for (size_t sIdx = 0; sIdx < pic.slices.size(); ++sIdx)
+  {
+    m_impl->encSlice.compressSlice(pic, sIdx, *compressor, m_impl->cabacRd);
+  }
   if (cfg.useSAO && cfg.saoLcuBoundary)
   {
     m_impl->encGop.runPreDbfSaoStats(pic, m_impl->sao);
@@ -584,7 +809,7 @@ void EncLib::encodePicture(Int                                           poc,
                                     sliceSaoEnabled);
   }
 
-  const bool writePS = (poc == 0) || (cfg.reWriteParamSetsFlag && slice.isIRAP());
+  const bool writePS = (poc == 0) || (cfg.reWriteParamSetsFlag && pic.slice(0).isIRAP());
   if (writePS)
   {
     OutputBitstream psBs;
@@ -603,21 +828,50 @@ void EncLib::encodePicture(Int                                           poc,
     outAccessUnit.push_back(writeNaluContent(NAL_UNIT_PPS, psBs.getByteStream()));
   }
 
-  OutputBitstream substream;
-  UInt            numBinsCoded = 0u;
-  m_impl->encGop.encodeSliceBitstream(pic, 0u, m_impl->encSlice, m_impl->binEncoder, &substream, numBinsCoded);
+  const Int numSubstreamCols = m_impl->pps.numTileColumnsMinus1 + 1;
+  const Int numSubstreamRows = m_impl->pps.entropyCodingSyncEnabled
+                                 ? static_cast<Int>(pic.heightInCtus)
+                                 : (m_impl->pps.numTileRowsMinus1 + 1);
+  std::vector<OutputBitstream> substreams(static_cast<size_t>(numSubstreamCols) * static_cast<size_t>(numSubstreamRows));
 
-  OutputBitstream sliceBs;
-  VLCWriter       vlc(&sliceBs);
-  vlc.codeSliceHeader(slice);
-  vlc.writeByteAlignment();
-  sliceBs.appendBytes(substream.getFIFO().data(), substream.getByteStreamLength());
+  std::size_t totalBinsInNalUnits   = 0u;
+  std::size_t totalBytesInVclNalUnits = 0u;
 
-  NalUnitPacket     slicePkt           = writeNaluContent(slice.nalUnitType, sliceBs.getByteStream(), slice.tLayer, 0u);
-  const std::size_t bytesBeforePadding = slicePkt.nalUnitData.size();
-  applyCabacZeroWordPadding(
-    slice.sps, numBinsCoded, bytesBeforePadding, slicePkt.nalUnitData, cfg.cabacZeroWordPaddingEnabled);
-  outAccessUnit.push_back(std::move(slicePkt));
+  for (size_t sIdx = 0; sIdx < pic.slices.size(); ++sIdx)
+  {
+    for (OutputBitstream& sb : substreams)
+    {
+      sb.clear();
+    }
+
+    UInt numBinsCoded = 0u;
+    m_impl->encGop.encodeSliceBitstream(pic, sIdx, m_impl->encSlice, m_impl->binEncoder, substreams.data(), numBinsCoded);
+    totalBinsInNalUnits += numBinsCoded;
+
+    const Slice&    curSlice = pic.slice(sIdx);
+    OutputBitstream sliceBs;
+    VLCWriter       vlc(&sliceBs);
+    vlc.codeSliceHeader(curSlice);
+    vlc.writeByteAlignment();
+
+    const UInt firstSubstream = pic.substreamForCtuAddr(curSlice.sliceSegmentCurStartCtuTsAddr, false, curSlice);
+    const size_t numSubstreamsToCode = curSlice.substreamSizes.size() + 1u;
+    for (size_t i = 0; i < numSubstreamsToCode; ++i)
+    {
+      const OutputBitstream& sub = substreams[static_cast<size_t>(firstSubstream) + i];
+      sliceBs.appendBytes(sub.getFIFO().data(), sub.getByteStreamLength());
+    }
+
+    NalUnitPacket slicePkt = writeNaluContent(curSlice.nalUnitType, sliceBs.getByteStream(), curSlice.tLayer, 0u);
+    totalBytesInVclNalUnits += slicePkt.nalUnitData.size();
+    outAccessUnit.push_back(std::move(slicePkt));
+  }
+
+  applyCabacZeroWordPadding(pic.slice(0).sps,
+                            totalBinsInNalUnits,
+                            totalBytesInVclNalUnits,
+                            outAccessUnit.back().nalUnitData,
+                            cfg.cabacZeroWordPaddingEnabled);
 
   copyRecPlanesToOutput(pic, outRecPic);
 
@@ -629,8 +883,8 @@ void EncLib::encodePicture(Int                                           poc,
       totalBits += static_cast<UInt64>(pkt.nalUnitData.size()) * 8u;
     }
     outStats->poc         = poc;
-    outStats->nalUnitType = slice.nalUnitType;
-    outStats->qp          = slice.sliceQp;
+    outStats->nalUnitType = pic.slice(0).nalUnitType;
+    outStats->qp          = pic.slice(0).sliceQp;
     outStats->bits        = totalBits;
   }
 }

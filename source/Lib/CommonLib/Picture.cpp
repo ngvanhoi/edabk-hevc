@@ -23,15 +23,96 @@ void Picture::create(const SequenceParams& sps, const PictureParams& pps)
   heightInCtus = (static_cast<UInt>(picHeight) + ctuHeight - 1u) / ctuHeight;
   numCtus      = widthInCtus * heightInCtus;
 
+  const UInt numCols  = static_cast<UInt>(pps.numTileColumnsMinus1 + 1);
+  const UInt numRows  = static_cast<UInt>(pps.numTileRowsMinus1 + 1);
+  const UInt numTiles = numCols * numRows;
+  assert(numCols >= 1u && numRows >= 1u);
+
+  std::vector<UInt> colWidths(numCols, 0u);
+  std::vector<UInt> rowHeights(numRows, 0u);
+  if (numTiles == 1u)
+  {
+    colWidths[0]  = widthInCtus;
+    rowHeights[0] = heightInCtus;
+  }
+  else if (pps.tileUniformSpacing)
+  {
+    for (UInt c = 0; c < numCols; ++c)
+    {
+      colWidths[c] = ((c + 1u) * widthInCtus) / numCols - (c * widthInCtus) / numCols;
+    }
+    for (UInt r = 0; r < numRows; ++r)
+    {
+      rowHeights[r] = ((r + 1u) * heightInCtus) / numRows - (r * heightInCtus) / numRows;
+    }
+  }
+  else
+  {
+    UInt cumW = 0u;
+    for (UInt c = 0; c + 1u < numCols; ++c)
+    {
+      assert(c < pps.tileColumnWidths.size());
+      colWidths[c] = pps.tileColumnWidths[c];
+      cumW += colWidths[c];
+    }
+    assert(widthInCtus > cumW);
+    colWidths[numCols - 1u] = widthInCtus - cumW;
+
+    UInt cumH = 0u;
+    for (UInt r = 0; r + 1u < numRows; ++r)
+    {
+      assert(r < pps.tileRowHeights.size());
+      rowHeights[r] = pps.tileRowHeights[r];
+      cumH += rowHeights[r];
+    }
+    assert(heightInCtus > cumH);
+    rowHeights[numRows - 1u] = heightInCtus - cumH;
+  }
+
+  tiles.resize(numTiles);
+  for (UInt r = 0; r < numRows; ++r)
+  {
+    UInt topEdge = 0u;
+    for (UInt pr = 0; pr < r; ++pr)
+    {
+      topEdge += rowHeights[pr];
+    }
+
+    for (UInt c = 0; c < numCols; ++c)
+    {
+      UInt leftEdge = 0u;
+      for (UInt pc = 0; pc < c; ++pc)
+      {
+        leftEdge += colWidths[pc];
+      }
+
+      TileInfo& tile        = tiles[r * numCols + c];
+      tile.widthInCtus      = colWidths[c];
+      tile.heightInCtus     = rowHeights[r];
+      tile.firstCtuRsAddr   = topEdge * widthInCtus + leftEdge;
+    }
+  }
+
   ctuTsToRsAddrMap.resize(numCtus);
   ctuRsToTsAddrMap.resize(numCtus);
   tileIdxMap.assign(numCtus, 0u);
-  for (UInt i = 0; i < numCtus; ++i)
+  UInt ts = 0u;
+  for (UInt tileIdx = 0; tileIdx < numTiles; ++tileIdx)
   {
-    ctuTsToRsAddrMap[i] = i;
-    ctuRsToTsAddrMap[i] = i;
+    const TileInfo& tile = tiles[tileIdx];
+    for (UInt ty = 0; ty < tile.heightInCtus; ++ty)
+    {
+      for (UInt tx = 0; tx < tile.widthInCtus; ++tx)
+      {
+        const UInt rs = tile.firstCtuRsAddr + ty * widthInCtus + tx;
+        ctuTsToRsAddrMap[ts] = rs;
+        ctuRsToTsAddrMap[rs] = ts;
+        tileIdxMap[rs]       = tileIdx;
+        ++ts;
+      }
+    }
   }
-  tiles = { TileInfo{ 0u, widthInCtus, heightInCtus } };
+  assert(ts == numCtus);
   ctuSliceIdx.assign(numCtus, 0u);
 
   const UInt numComps = getNumberValidComponents(chromaFormat);

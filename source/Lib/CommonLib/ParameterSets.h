@@ -10,6 +10,7 @@
 #include "CommonDef.h"
 
 #include <array>
+#include <vector>
 
 struct ProfileTierLevelParams
 {
@@ -103,9 +104,12 @@ struct PictureParams
   bool loopFilterAcrossTilesEnabled    = true;
   bool loopFilterAcrossSlicesEnabled   = true;
   bool dependentSliceSegmentsEnabled   = false;
-  bool entropyCodingSyncEnabled        = false;
-  Int  numTileColumnsMinus1            = 0;
-  Int  numTileRowsMinus1               = 0;
+  bool              entropyCodingSyncEnabled        = false;
+  bool              tileUniformSpacing              = false;
+  Int               numTileColumnsMinus1            = 0;
+  Int               numTileRowsMinus1               = 0;
+  std::vector<UInt> tileColumnWidths;
+  std::vector<UInt> tileRowHeights;
   bool deblockingFilterControlPresent  = false;
   bool deblockingFilterOverrideEnabled = false;
   bool picDisableDeblockingFilter      = false;

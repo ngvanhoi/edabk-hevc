@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Exhaustive CLI & I/O Regression Suite for edabk-hevc (138 cases).
+Exhaustive CLI & I/O Regression Suite for edabk-hevc (150 cases).
 
 Covers:
   - BASE (11): path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
@@ -10,6 +10,7 @@ Covers:
   - IO   (15): missing/empty/truncated YUV, FrameSkip, output preservation, /dev/full, aliases
   - DIM  (11): 4:2:0 even/padding/CTU/MinCU boundary dimensions
   - MODE (6) : --mode=exact|fast validation and TAppDecoder bit-exact recon check
+  - TILE (17): Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
 """
 
 import argparse
@@ -384,12 +385,12 @@ def main() -> int:
         rc_4b, out_4b, _ = run_cmd(cmd_4b, cwd=d4)
         add_result("CFG-04", "CFG", "Precedence order: later option (.cfg or CLI) overrides earlier", rc_4a == 0 and "QP 22" in out_4a and rc_4b == 0 and "QP 32" in out_4b, "QP 22 then QP 32", f"rc=({rc_4a},{rc_4b})", cmd_4b)
 
-        oos_int_keys = ["MaxDeltaQP", "MaxCuDQPDepth", "DeltaQpRD", "DeblockingFilterMetric", "SliceMode", "NumTileColumnsMinus1", "NumTileRowsMinus1", "WaveFrontSynchro", "ScalingList"]
+        oos_int_keys = ["MaxDeltaQP", "MaxCuDQPDepth", "DeltaQpRD", "DeblockingFilterMetric", "ScalingList"]
         for idx, k in enumerate(oos_int_keys, start=5):
             run_std_case(f"CFG-{idx:02d}", "CFG", f"Out-of-scope int option {k}=1 rejected", [f"--{k}=1"], expect_rc_zero=False, in_file=yuv_64_1f)
 
-        oos_bool_keys = ["PCMEnabledFlag", "TileUniformSpacing", "TransquantBypassEnable", "CUTransquantBypassFlagForce"]
-        for idx, k in enumerate(oos_bool_keys, start=14):
+        oos_bool_keys = ["PCMEnabledFlag", "TransquantBypassEnable", "CUTransquantBypassFlagForce"]
+        for idx, k in enumerate(oos_bool_keys, start=10):
             run_std_case(f"CFG-{idx:02d}", "CFG", f"Out-of-scope bool option {k}=1 rejected", [f"--{k}=1"], expect_rc_zero=False, in_file=yuv_64_1f)
 
         run_std_case(
@@ -534,6 +535,53 @@ def main() -> int:
         run_std_case("MODE-04", "MODE", "64x64 --mode=fast --MaxPartitionDepth=3 encodes & HM decodes exact recon", ["--mode=fast", "--MaxPartitionDepth=3"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-05", "MODE", "64x64 --mode=fast --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=fast", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False)
+
+        # 8. TILE / WPP / Multi-Slice (17)
+        yuv_256 = fixtures_dir / "pat_256x256_1f.yuv"
+        yuv_256.write_bytes(make_yuv_bytes(256, 256, 1, 29))
+        yuv_512x256 = fixtures_dir / "pat_512x256_1f.yuv"
+        yuv_512x256.write_bytes(make_yuv_bytes(512, 256, 1, 37))
+        yuv_576x192 = fixtures_dir / "pat_576x192_1f.yuv"
+        yuv_576x192.write_bytes(make_yuv_bytes(576, 192, 1, 41))
+
+        for idx, (desc, extra, w, h, yf) in enumerate([
+            ("512x256 2x1 uniform tiles LFCrossTile=1 exact", ["--mode=exact", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--LFCrossTileBoundaryFlag=1"], 512, 256, yuv_512x256),
+            ("512x256 2x1 uniform tiles LFCrossTile=0 fast",  ["--mode=fast",  "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--LFCrossTileBoundaryFlag=0"], 512, 256, yuv_512x256),
+            ("512x256 2x2 uniform tiles LFCrossTile=1 exact", ["--mode=exact", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--LFCrossTileBoundaryFlag=1"], 512, 256, yuv_512x256),
+            ("512x256 2x2 uniform tiles LFCrossTile=0 fast",  ["--mode=fast",  "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--LFCrossTileBoundaryFlag=0"], 512, 256, yuv_512x256),
+            ("576x192 non-uniform 2x2 tiles exact",           ["--mode=exact", "--TileUniformSpacing=0", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--TileColumnWidthArray=4", "--TileRowHeightArray=1"], 576, 192, yuv_576x192),
+            ("576x192 non-uniform 2x2 tiles fast",            ["--mode=fast",  "--TileUniformSpacing=0", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--TileColumnWidthArray=4", "--TileRowHeightArray=1"], 576, 192, yuv_576x192),
+            ("256x256 WPP enabled exact",                     ["--mode=exact", "--WaveFrontSynchro=1"], 256, 256, yuv_256),
+            ("256x256 WPP enabled fast",                      ["--mode=fast",  "--WaveFrontSynchro=1"], 256, 256, yuv_256),
+            ("256x256 Multi-Slice Mode=1 Arg=5 LFCross=1 exact", ["--mode=exact", "--SliceMode=1", "--SliceArgument=5", "--LFCrossSliceBoundaryFlag=1"], 256, 256, yuv_256),
+            ("256x256 Multi-Slice Mode=1 Arg=5 LFCross=0 fast",  ["--mode=fast",  "--SliceMode=1", "--SliceArgument=5", "--LFCrossSliceBoundaryFlag=0"], 256, 256, yuv_256),
+            ("512x256 2x2 tiles + SliceMode=3 Arg=1 LFCross=0 exact", ["--mode=exact", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--SliceMode=3", "--SliceArgument=1", "--LFCrossTileBoundaryFlag=0", "--LFCrossSliceBoundaryFlag=0"], 512, 256, yuv_512x256),
+            ("512x256 2x2 tiles + SliceMode=3 Arg=1 LFCross=0 fast",  ["--mode=fast",  "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--SliceMode=3", "--SliceArgument=1", "--LFCrossTileBoundaryFlag=0", "--LFCrossSliceBoundaryFlag=0"], 512, 256, yuv_512x256),
+            ("512x256 2x2 tiles + SliceMode=1 Arg=3 + SAO fast",      ["--mode=fast",  "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--SliceMode=1", "--SliceArgument=3", "--SAO=1"], 512, 256, yuv_512x256),
+        ], start=1):
+            run_std_case(f"TILE-{idx:02d}", "TILE", desc, extra, expect_rc_zero=True, w=w, h=h, in_file=yf, verify_hm=True)
+
+        for idx, (desc, extra, w, h, yf) in enumerate([
+            ("Tiles + WPP simultaneously rejected", ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--WaveFrontSynchro=1"], 512, 256, yuv_512x256),
+            ("64x64 2 tile cols (<256px min width) rejected", ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=1"], 64, 64, yuv_64_1f),
+            ("Unsupported SliceMode=2 rejected", ["--SliceMode=2", "--SliceArgument=500"], 256, 256, yuv_256),
+            ("SliceMode=1 with SliceArgument=0 rejected", ["--SliceMode=1", "--SliceArgument=0"], 256, 256, yuv_256),
+            ("Non-uniform TileColumnWidthArray uint32 wraparound rejected", ["--TileUniformSpacing=0", "--NumTileColumnsMinus1=3", "--TileColumnWidthArray=2147483647,2147483647,4"], 512, 256, yuv_512x256),
+            ("NumTileColumnsMinus1=INT_MAX rejected cleanly", ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=2147483647"], 512, 256, yuv_512x256),
+        ], start=14):
+            run_std_case(f"TILE-{idx:02d}", "TILE", desc, extra, expect_rc_zero=False, w=w, h=h, in_file=yf)
+
+        run_std_case(
+            "TILE-20",
+            "TILE",
+            "512x256 2x2 tiles + SliceMode=3 Arg=2147483647 fast",
+            ["--mode=fast", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--SliceMode=3", "--SliceArgument=2147483647"],
+            expect_rc_zero=True,
+            w=512,
+            h=256,
+            in_file=yuv_512x256,
+            verify_hm=True,
+        )
 
         passed_count = sum(1 for r in results if r["passed"])
         failed = [r for r in results if not r["passed"]]
