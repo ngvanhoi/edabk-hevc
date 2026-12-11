@@ -1,16 +1,27 @@
 dec.yuv
 rec.yuv
 str.bin
-/build/
+/build*/
 /bin/
 /lib/
 core
 *.pyc
+__pycache__/
 .vs/
 .vscode/
 
-# Test artifacts — bitstreams, YUV frames, logs
+# Test artifacts: bitstreams, YUV frames, logs
 *.bit
 *.yuv
 *.log
 *.bak
+
+# Verilator & Vivado simulation/synthesis artifacts
+obj_dir/
+*.vcd
+*.fst
+.Xil/
+xsim.dir/
+*.jou
+*.str
+*.dcp
