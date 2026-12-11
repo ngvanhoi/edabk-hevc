@@ -18,9 +18,9 @@
 
 | Hạng mục | Quy tắc áp dụng |
 |---|---|
-| Lộ trình theo giai đoạn | Chia thành 4 thế hệ kế thừa (`Gen 1` đến `Gen 4`). Phần cứng của mỗi thế hệ chỉ khởi tạo sau khi Golden Model C++ của thế hệ đó đã đóng băng. |
+| Lộ trình theo giai đoạn | Chia thành 4 thế hệ kế thừa (`Gen 1` đến `Gen 4`). Phần cứng của mỗi thế hệ chỉ khởi tạo sau khi Golden Model C++ của thế hệ đó đã hoàn tất. |
 | Đối chiếu hiệu quả nén | Luôn so trong cùng chế độ mã hóa: All-Intra với All-Intra ở `Gen 1` và `Gen 2`; Inter LDP/RA với Inter LDP/RA ở `Gen 3` và `Gen 4`. |
-| Đối chiếu phần cứng | Phân biệt rõ hai nhóm đối chứng: IP chạy trên logic FPGA (cùng phân khúc chip) và nhân mã hóa chuyên dụng (ASIC 4nm) trên GPU (`NVENC`, `QSV`, `VCN`). FPGA soft-logic 16nm có tốc độ đỉnh đơn chip thấp hơn ASIC 4nm, nên tiêu chí so với GPU tập trung vào hiệu quả nén (cùng chế độ), độ trễ đầu-cuối và `FPS/Watt`. |
+| Đối chiếu phần cứng | Phân biệt rõ hai nhóm đối chứng: IP chạy trên logic FPGA (cùng phân khúc chip) và nhân mã hóa chuyên dụng (ASIC 4nm) trên GPU (`NVENC`, `QSV`, `VCN`). FPGA soft-logic 16nm có tốc độ đỉnh đơn chip thấp hơn ASIC 4nm, nên tiêu chí so với GPU tập trung vào hiệu quả nén (cùng chế độ), độ trễ từ đầu vào tới đầu ra và `FPS/Watt`. |
 
 ## 2. Yêu cầu chức năng (`FR`)
 
@@ -59,7 +59,7 @@ Mở rộng độ sâu màu `Main10` (10-bit 4:2:0) là hạng mục độc lậ
 | Mã | Yêu cầu | Tiêu chuẩn đạt |
 |---|---|---|
 | `NFR-01.1` | Tương thích chuẩn bitstream (`--mode=fast`) | Bitstream giải mã được bằng bộ giải mã chuẩn HEVC và khớp 100% từng byte với ảnh tái tạo. |
-| `NFR-01.2` | Bảo toàn bit-exact (`--mode=exact`) | Khớp 100% từng byte với HM 20.0 trên cả bitstream và ảnh tái tạo. |
+| `NFR-01.2` | Giữ nguyên bit-exact (`--mode=exact`) | Khớp 100% từng byte với HM 20.0 trên cả bitstream và ảnh tái tạo. |
 | `NFR-01.3` | An toàn bộ nhớ và số học | Không có lỗi truy cập bộ nhớ, rò rỉ hoặc tràn số nguyên trên toàn dải `QP` từ `0` đến `51`. |
 
 ### `NFR-02`: Hiệu quả nén (BD-rate)
@@ -80,15 +80,15 @@ Hiệu quả nén được đo trên bộ dữ liệu chuẩn gồm 4 clip tự 
 | Tốc độ và RAM Golden Model CPU | `Gen 1`, C++ scalar 1T (không SIMD để giữ ánh xạ 1-1 sang phần cứng) | Tốc độ gấp khoảng `3x` đến `4x` so với `exact`; Peak RAM `<= Peak RAM (--mode=exact)` và `<= 60%` Peak RAM của `x265-slow` (1T) ở cùng độ phân giải | Ngưỡng tương đối độc lập với máy đo. |
 | Thông lượng FPGA All-Intra | ZCU104 (`230K` LUT, `1,728` DSP, `312` BRAM; khai thác `<= 70-75%`, trừ `10-15%` lệch tải giữa các Tile) | Hybrid (`250 MHz`, 2-4 Tiles): `4K @ 60-120 FPS`<br>Full RTL (`300 MHz`, 2-4 Tiles): `4K @ 100-200 FPS` (`120-200 FPS` với 4 Tiles)<br>UltraScale+ lớn: `4K @ 240-400 FPS` | Gấp `2x` đến `3.3x` (ZCU104, 4 Tiles Full RTL) và `4x` đến `6x` (UltraScale+ lớn) so với IP soft-FPGA 4K60 thương mại. |
 | Thông lượng FPGA Full Inter | `Gen 3` và `Gen 4` (có Search Window Cache) | ZCU104 (1-2 nhân Tile): `4K @ 60-120 FPS`<br>UltraScale+ lớn: `4K @ 120+ FPS` | Xử lý thời gian thực 4K đầy đủ Inter P/B. |
-| Độ trễ và công suất | ZCU104 (1-pass CTU streaming) | Độ trễ đầu-cuối `< 1 ms`; công suất khoảng `10-15 W` | Thấp hơn GPU rời (`15-30 ms`, `150-300 W`) từ `15x` đến `30x` về độ trễ và cao hơn về `FPS/Watt`. |
+| Độ trễ và công suất | ZCU104 (1-pass CTU streaming) | Độ trễ từ đầu vào tới đầu ra `< 1 ms`; công suất khoảng `10-15 W` | Thấp hơn GPU rời (`15-30 ms`, `150-300 W`) từ `15x` đến `30x` về độ trễ và cao hơn về `FPS/Watt`. |
 
 ### `NFR-04`: Khả năng bảo trì và tái lập
 
 | Mã | Yêu cầu | Tiêu chuẩn đạt |
 |---|---|---|
 | `NFR-04.1` | Độc lập và an toàn đa luồng | Không dùng thư viện ngoài ở lõi mã hóa; toàn bộ bảng tra ROM là `constexpr` (không cấp phát động, không dùng khóa đồng bộ). |
-| `NFR-04.2` | Tách biệt phép đo hiệu năng | Thời gian và RAM đo trên bản Release sạch (`EDABK_ENABLE_BENCH_COUNTERS=OFF`); chỉ số tải phần cứng đo trên bản build tách riêng (`ON`). |
-| `NFR-04.3` | Quy chuẩn tệp trong kho mã nguồn | Không chứa đường dẫn máy cục bộ hoặc tệp tạm trong mã nguồn và tài liệu. |
+| `NFR-04.2` | Tách biệt phép đo hiệu năng | Thời gian và RAM đo trên bản Release mặc định (`EDABK_ENABLE_BENCH_COUNTERS=OFF`); chỉ số tải phần cứng đo trên bản build tách riêng (`ON`). |
+| `NFR-04.3` | Quy chuẩn tệp trong kho mã nguồn | Không chứa đường dẫn tuyệt đối trên máy cá nhân hoặc tệp tạm trong mã nguồn và tài liệu. |
 
 ## 4. Ràng buộc kiến trúc và phần cứng (`HW`)
 
@@ -118,28 +118,28 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 | Thành phần / Nút thắt | Ràng buộc và hướng xử lý |
 |---|---|
 | 1-pass CTU Streaming | Xử lý lệch pha biên `DBF(-4, -4)` và `SAO(-5, -5)` qua Line Buffer (BRAM/URAM), bỏ đọc/ghi khung ảnh tái tạo qua DDR ở chế độ All-Intra. |
-| Ngân sách chu kỳ/CTU | Để đạt `<= 2,500 chu kỳ/CTU` ở pha phần cứng All-Intra, thiết kế cần giới hạn `max TU/CTU <= 600-1,000` (cắt `TransformSkip` hoặc siết `4x4 NxN`) hoặc bố trí `2-4` lane Transform-Quant song song. Mọi thay đổi rút gọn thuật toán (nếu áp dụng) phải được chốt ngay trong Golden Model C++ trước khi đóng băng sang RTL để giữ khớp bit-exact. |
+| Giới hạn chu kỳ/CTU | Để đạt `<= 2,500 chu kỳ/CTU` ở pha phần cứng All-Intra, thiết kế cần giới hạn `max TU/CTU <= 600-1,000` (cắt `TransformSkip` hoặc siết `4x4 NxN`) hoặc bố trí `2-4` lane Transform-Quant song song. Mọi thay đổi rút gọn thuật toán (nếu áp dụng) phải được chốt ngay trong Golden Model C++ trước khi chuyển sang RTL để giữ khớp bit-exact. |
 | Vòng phản hồi Intra (`4x4 SIZE_NxN`) | Hạn chế độ dài vòng lặp phụ thuộc điểm ảnh tái tạo trái/trên; nếu dùng điểm ảnh gốc cho tầng RMD để phá vòng lặp, cần đồng bộ trước ở Golden Model. |
 | Áp lực cổng BRAM (`ARRAY_PARTITION`) | Thu hẹp kiểu lưu trữ bộ đệm CTU theo `HW-02`; ưu tiên URAM cho Line Buffer và Search Window Cache. |
-| Đóng timing CABAC (`250-300 MHz`, `II = 1`) | Viết RTL tay (SystemVerilog) cho khối CABAC để tránh giới hạn vòng renormalization của HLS. |
+| Đạt timing CABAC (`250-300 MHz`, `II = 1`) | Viết RTL tay (SystemVerilog) cho khối CABAC để tránh giới hạn vòng renormalization của HLS. |
 | Băng thông DDR4 ở Inter (`Gen 3` và `Gen 4`) | Dùng Search Window Cache trên URAM/BRAM để tái sử dụng vùng tìm kiếm giữa các CTU liền kề. |
 
 ## 5. Yêu cầu kiểm chứng và nghiệm thu (`VER`)
 
-### `VER-01`: Cổng kiểm chứng phần mềm
+### `VER-01`: Tiêu chí kiểm chứng phần mềm
 
-| Mã cổng | Phạm vi | Công cụ và điều kiện đạt |
+| Mã tiêu chí | Phạm vi | Công cụ và điều kiện đạt |
 |---|---|---|
 | `VER-01.1` | Hồi quy Build và CLI | Release `ctest` (`ModelTests` và `CliIoRegression`) PASS 100%. |
 | `VER-01.2` | An toàn bộ nhớ và số học | Debug ASan/UBSan (`halt_on_error=1:detect_leaks=1`) PASS 100%, gồm ca biên `QP = 0` và `QP = 51`. |
-| `VER-01.3` | Bảo toàn `--mode=exact` | Đối chiếu HM 20.0 đạt `6/6` ở `verify_standalone_all_intra.py` và `218/218` ở `verify_hm_matrix.py`. |
+| `VER-01.3` | Giữ nguyên `--mode=exact` | Đối chiếu HM 20.0 đạt `6/6` ở `verify_standalone_all_intra.py` và `218/218` ở `verify_hm_matrix.py`. |
 | `VER-01.4` | Tuân thủ chuẩn `--mode=fast` | 100% ca chuẩn (`quick_9f` và `screen_content_9f` trên 4 QP) giải mã bằng HM 20.0 `TAppDecoderStatic` khớp từng byte `rec.yuv`. Khi đóng mỗi thế hệ (`Gen 1` đến `Gen 4`), phải chạy xác nhận thêm trên tập `full_90f` (90 frame/clip). |
 | `VER-01.5` | Báo cáo đo đạc | Ghi đủ `FPS`, `RAM`, `BD-Y`, `BD-YUV`, `avg/max TU/CTU`, `RDOQ/CTU`, `CABAC_est/CTU`, `estBit/CTU` (kèm đối chứng `x265` hoặc GPU cùng cấu hình khi có thiết bị) vào `docs/reports/`. |
 
-### `VER-02`: Cổng chuyển đổi sang phần cứng
+### `VER-02`: Điều kiện chuyển sang phần cứng
 
-| Mã cổng | Điều kiện khóa trước khi triển khai RTL/Hybrid | Yêu cầu nghiệm thu |
+| Mã điều kiện | Điều kiện khóa trước khi triển khai RTL/Hybrid | Yêu cầu nghiệm thu |
 |---|---|---|
-| `VER-02.1` | Đóng băng Golden Model C++ | Cố định thuật toán, độ rộng bit và vượt qua trọn bộ `VER-01` trên tập `full_90f`. |
-| `VER-02.2` | Khóa đặc tả giao diện `ARM-PL/DDR` | Hoàn thiện bản đồ thanh ghi điều khiển, định dạng descriptor Y/Cb/Cr, quy tắc stride/alignment, vòng đời phiên và xử lý lỗi/thử lại frame. |
+| `VER-02.1` | Chốt Golden Model C++ | Cố định thuật toán, độ rộng bit và vượt qua trọn bộ `VER-01` trên tập `full_90f`. |
+| `VER-02.2` | Khóa đặc tả giao diện `ARM-PL/DDR` | Hoàn thiện bản đồ thanh ghi điều khiển, định dạng descriptor Y/Cb/Cr, quy tắc stride/alignment, trạng thái phiên làm việc và xử lý lỗi/thử lại frame. |
 | `VER-02.3` | Mô phỏng đối chiếu từng khối (cosim) | Xuất bộ golden test vector từ Golden Model C++ theo từng tầng (`PreAnalysis -> RMD -> Intra/Inter -> TQ -> DBF -> SAO -> CABAC`) và xác minh khớp từng bit/byte trên Verilator/Vivado kết hợp `TAppDecoderStatic`. |

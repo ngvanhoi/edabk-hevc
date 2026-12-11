@@ -4,13 +4,13 @@
 
 - `EDABK HEVC` là bộ mã hóa HEVC/H.265 (ISO/IEC 23008-2) độc lập viết bằng C++17 scalar, tái cấu trúc từ HM 20.0 (`ecca89f`) theo bố cục thư viện VTM, làm Golden Model cho triển khai FPGA (RTL hoặc Hybrid).
 - Đặc tả yêu cầu (`FR`, `NFR`, `HW`, `VER`) và 4 thế hệ sản phẩm (`Gen 1` đến `Gen 4`) đặt tại [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
-- Quy tắc nhánh Git, phân vùng sửa mã, bàn giao nhóm 2 người và cổng PR đặt tại [CONTRIBUTING.md](CONTRIBUTING.md).
+- Quy tắc nhánh Git, phân vùng sửa mã, bàn giao nhóm 2 người và quy định PR đặt tại [CONTRIBUTING.md](CONTRIBUTING.md).
 - `--mode=exact` (mặc định): khớp từng byte với HM 20.0 (`ecca89f`) trên `str.bin` và `rec.yuv` (mốc BD-rate `0.00%`). Không thay đổi nào của `fast` được làm lệch 1 byte của `exact`.
-- `--mode=fast`: Golden Model cho FPGA với không cấp phát động trong vòng xử lý CTU, không đệ quy, không `float`/`double`, không gọi CABAC trong vòng RDO/SAO (`HW-01`, `HW-02`); giải mã bằng HM 20.0 `TAppDecoderStatic` khớp 100% từng byte `rec.yuv`.
+- `--mode=fast`: Golden Model cho FPGA, không cấp phát động trong vòng xử lý CTU, không đệ quy, không `float`/`double`, không gọi CABAC trong vòng RDO/SAO (`HW-01`, `HW-02`); giải mã bằng HM 20.0 `TAppDecoderStatic` khớp 100% từng byte `rec.yuv`.
 
 ## 2. Cấu trúc mã nguồn và quy tắc kỹ thuật
 
-Thực hiện mọi chỉnh sửa trong `edabk-hevc/`. Giữ `../HM/` sạch tại tag `HM-20.0` (`ecca89f`). Chỉ tham khảo `../VVCSoftware_VTM/` ở mức bố cục dữ liệu 2D và tổ chức thư viện, giữ nguyên CU/PU/TU của HEVC.
+Thực hiện mọi chỉnh sửa trong `edabk-hevc/`. Giữ nguyên thư mục `../HM/` ở tag `HM-20.0` (`ecca89f`). Chỉ tham khảo `../VVCSoftware_VTM/` ở mức bố cục dữ liệu 2D và tổ chức thư viện, giữ nguyên CU/PU/TU của HEVC.
 
 Mã lõi viết bằng C++17 scalar thuần, không dùng SIMD hay intrinsic để giữ ánh xạ 1-1 sang HLS/RTL. Include cùng thư mục bằng `"File.h"`, khác thư viện bằng `"CommonLib/File.h"`. Mỗi cấu trúc dữ liệu chỉ do một module quản lý và tham chiếu qua ID, offset hoặc buffer view; thuật toán dùng chung đặt ở `CommonLib/`, tìm kiếm RDO và điều phối đặt ở `EncoderLib/`.
 
@@ -51,4 +51,4 @@ Binary xuất tại `build/bin/`. Khi đo tải phần cứng (`-DEDABK_ENABLE_B
 | `test/verify_hm_matrix.py` | Ma trận đầy đủ (`QP 0..51`, CU/TU, cờ công cụ, biên/stress) cho `--mode=exact` vs `HM-20.0`. |
 | `test/benchmark_edabk.py` | Benchmark chuẩn CPU/RAM/BD-rate (`exact`, `fast`, `libx265`), tải phần cứng và xác minh giải mã `TAppDecoderStatic` khớp 100% `rec.yuv`. |
 
-Tuân thủ đủ cổng `VER-01` trong [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md). Mọi báo cáo lưu tại `docs/reports/` không chứa đường dẫn máy cục bộ, ghi rõ tập clip, QP, cấu hình build và phần chưa kiểm chứng.
+Tuân thủ đủ tiêu chí `VER-01` trong [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md). Mọi báo cáo lưu tại `docs/reports/` không chứa đường dẫn tuyệt đối trên máy cá nhân, ghi rõ tập clip, QP, cấu hình build và phần chưa kiểm chứng.

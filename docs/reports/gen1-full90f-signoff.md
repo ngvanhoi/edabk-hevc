@@ -4,11 +4,11 @@
 
 | Hạng mục | Giá trị |
 |---|---|
-| Mốc đóng băng / Tag | `gen1-golden-model` |
+| Mốc chốt / Tag | `gen1-golden-model` |
 | Commit đo đạc | `ad05007` (`main`, sau Issue #13 và refactor `a5f276f`) |
 | GitHub Actions Run | [`48786494144`](https://github.com/ngvanhoi/edabk-hevc/actions/runs/48786494144) (workflow `benchmark-full90f.yml`, 4 job song song và `aggregate`) |
 | Môi trường runner | `ubuntu-latest` (`AMD EPYC 9V74`, 4 vCPU, `g++ 15.2.0`, `ffmpeg 8.0.1`) |
-| Cấu hình build | `Release` sạch (`EDABK_ENABLE_BENCH_COUNTERS=OFF`), All-Intra Main 8-bit 4:2:0, 1 luồng (`1T`) |
+| Cấu hình build | `Release` chuẩn (`EDABK_ENABLE_BENCH_COUNTERS=OFF`), All-Intra Main 8-bit 4:2:0, 1 luồng (`1T`) |
 | Bộ dữ liệu | `full_90f`: 4 clip x 90 frame x 4 QP (`22, 27, 32, 37`), kiểm SHA-256 từng byte từ pre-release `datasets-full90f` |
 | Giải mã đối chứng | HM 20.0 `TAppDecoderStatic` (`ecca89f`), khớp từng byte `rec.yuv` cho cả `edabk-exact` (1.440 frame) và `edabk-fast` (1.440 frame) |
 | Anchor JSON tái sử dụng | [`docs/reports/data/gen1-full90f-results.json`](./data/gen1-full90f-results.json) |
@@ -51,9 +51,9 @@
 | `x265-medium (1T)` | `+13.22%` | `+13.04%` | `121.2-121.7 / 199.6-202.4 MiB` | 4 |
 | `x265-ultrafast (1T)` | `+35.25%` | `+31.52%` | `119.9-121.6 / 199.1-202.6 MiB` | 4 |
 
-- So sánh độ đại diện giữa `quick_9f` và `full_90f`: `quick_9f` đạt `+4.28%` Y và `+3.32%` YUV, còn `full_90f` đạt `+4.27%` Y và `+3.33%` YUV (sai lệch `0.01%`).
-- Kết quả bổ sung Screen Content (đo riêng trên tập 9 frame `screen_content_9f` tại máy cục bộ, không nằm trong lượt chạy `full_90f` trên GitHub Actions): `BasketballDrillText_832x480_50` đạt `+4.67%` BD-Y, `+4.82%` BD-YUV và tăng tốc `2.99x` (chi tiết tại [issue-13-turbo-rateest-sao.md](./issue-13-turbo-rateest-sao.md)).
-- Kết quả theo các cổng kiểm chứng `VER-01`, `HW-01`, `HW-02` và `NFR-02`:
+- Đối chiếu mức độ tương đồng giữa `quick_9f` và `full_90f`: `quick_9f` đạt `+4.28%` Y và `+3.32%` YUV, còn `full_90f` đạt `+4.27%` Y và `+3.33%` YUV (sai lệch `0.01%`).
+- Kết quả bổ sung Screen Content (đo riêng trên tập 9 frame `screen_content_9f` trên máy cá nhân, không nằm trong lượt chạy `full_90f` trên GitHub Actions): `BasketballDrillText_832x480_50` đạt `+4.67%` BD-Y, `+4.82%` BD-YUV và tăng tốc `2.99x` (chi tiết tại [issue-13-turbo-rateest-sao.md](./issue-13-turbo-rateest-sao.md)).
+- Kết quả theo các tiêu chí `VER-01`, `HW-01`, `HW-02` và `NFR-02`:
   - `VER-01.1` và `VER-01.2`: Release `ctest` (`ModelTests` và 138/138 `CliIoRegression`) PASS; Debug ASan/UBSan không có lỗi và qua kiểm tra giới hạn độ rộng bit trên `QP` từ `0` đến `51`.
   - `VER-01.3`: `--mode=exact` khớp HM 20.0 (6/6 standalone và 218/218 matrix).
   - `VER-01.4`: 1.440/1.440 frame `--mode=fast` trên `full_90f` giải mã qua HM 20.0 `TAppDecoderStatic` khớp 100% từng byte `rec.yuv`.
@@ -62,7 +62,7 @@
 
 ## 4. Bàn giao Sync 1 (`gen1-golden-model`)
 
-Tag `gen1-golden-model` đóng băng Gen 1 và đóng Milestone `M1`.
+Tag `gen1-golden-model` chốt mốc Gen 1 và đóng Milestone `M1`.
 
 - Luồng C++ (Gen 2 / `M2`): dùng [`docs/reports/data/gen1-full90f-results.json`](./data/gen1-full90f-results.json) làm anchor cố định (qua cờ `--anchor-json` ở `#5`) để không phải chạy lại `edabk-exact` và `libx265` khi kiểm chứng `#6` (Tiles/WPP/Multi-Slice) và `#14` (1-pass CTU Streaming).
-- Luồng FPGA (Gen 2 / `M3`): bám tag `gen1-golden-model` để triển khai song song `#16` (CABAC RTL) và `#17` (2D Transform và Quant/Dequant RTL) trước Sync 2.
+- Luồng FPGA (Gen 2 / `M3`): đối chiếu theo tag `gen1-golden-model` để triển khai song song `#16` (CABAC RTL) và `#17` (2D Transform và Quant/Dequant RTL) trước Sync 2.
