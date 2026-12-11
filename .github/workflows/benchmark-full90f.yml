@@ -1,0 +1,275 @@
+name: Full 90f Benchmark (Cloud Sign-Off)
+
+on:
+  workflow_dispatch:
+    inputs:
+      modes:
+        description: Comma-separated edabk modes (e.g. exact,fast or fast)
+        required: true
+        default: 'exact,fast'
+        type: string
+      qps:
+        description: Comma-separated QP values
+        required: true
+        default: '22,27,32,37'
+        type: string
+      no_x265:
+        description: Skip libx265 reference runs
+        required: true
+        default: false
+        type: boolean
+      release_tag:
+        description: GitHub Release tag holding lossless FFV1 dataset assets
+        required: true
+        default: 'datasets-full90f'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: "bench / ${{ matrix.clip.name }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        clip:
+          - name: FourPeople_720p60
+            width: 1280
+            height: 720
+            fps: 60
+            frames: 90
+            sha256: 7bae2c190e86dca23a4c952bf4bcdc709c8175d7704f0eb8703c18f6c87782c5
+          - name: KristenAndSara_720p60
+            width: 1280
+            height: 720
+            fps: 60
+            frames: 90
+            sha256: 51e6a3de617b6a98e0dda3e7657df702f5f0cda34eaa1e5df8d9619ad5ea9074
+          - name: PedestrianArea_1080p25
+            width: 1920
+            height: 1080
+            fps: 25
+            frames: 90
+            sha256: 9cddc7ea76dabf4e18e3b82dbd908e4c2958e95fd40fd7be114e00e74551b295
+          - name: Tractor_1080p25
+            width: 1920
+            height: 1080
+            fps: 25
+            frames: 90
+            sha256: 1c57b64adf2cd49923a7113e9b01f2c612af2e46ace3905c37aaa61da295443a
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & media dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ ffmpeg time python3
+          ffmpeg -encoders 2>/dev/null | grep -q libx265
+          test -x /usr/bin/time
+
+      - name: Build edabk-hevc Release (clean, bench counters OFF)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDABK_ENABLE_BENCH_COUNTERS=OFF
+          cmake --build build -j
+          test -x build/bin/EncApp
+
+      - name: Build HM 20.0 TAppDecoderStatic
+        run: |
+          git clone --depth 1 --branch HM-20.0 https://vcgit.hhi.fraunhofer.de/jvet/HM.git "$RUNNER_TEMP/HM"
+          cmake -S "$RUNNER_TEMP/HM" -B "$RUNNER_TEMP/HM/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/HM/build" --target TAppDecoder -j
+          test -x "$RUNNER_TEMP/HM/bin/TAppDecoderStatic"
+
+      - name: Download & verify lossless full_90f clip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/datasets"
+          gh release download "${{ inputs.release_tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ matrix.clip.name }}.ffv1.mkv" \
+            --dir "$RUNNER_TEMP/datasets"
+          ffmpeg -y -hide_banner -loglevel error \
+            -i "$RUNNER_TEMP/datasets/${{ matrix.clip.name }}.ffv1.mkv" \
+            -f rawvideo -pix_fmt yuv420p \
+            "$RUNNER_TEMP/datasets/${{ matrix.clip.name }}.yuv"
+          rm -f "$RUNNER_TEMP/datasets/${{ matrix.clip.name }}.ffv1.mkv"
+          got_sha=$(sha256sum "$RUNNER_TEMP/datasets/${{ matrix.clip.name }}.yuv" | awk '{print $1}')
+          echo "SHA256=${got_sha}"
+          test "$got_sha" = "${{ matrix.clip.sha256 }}"
+
+      - name: Generate runner dataset manifest
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          rt = Path(os.environ["RUNNER_TEMP"])
+          manifest = {
+              "full_90f": [{
+                  "name": "${{ matrix.clip.name }}",
+                  "file": str(rt / "datasets" / "${{ matrix.clip.name }}.yuv"),
+                  "width": int("${{ matrix.clip.width }}"),
+                  "height": int("${{ matrix.clip.height }}"),
+                  "fps": int("${{ matrix.clip.fps }}"),
+                  "pix_fmt": "yuv420p",
+                  "bit_depth": 8,
+                  "frames": int("${{ matrix.clip.frames }}"),
+                  "sha256": "${{ matrix.clip.sha256 }}",
+              }]
+          }
+          (rt / "datasets" / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+          PY
+
+      - name: Record runner environment
+        run: |
+          {
+            echo "commit_sha=$(git rev-parse HEAD)"
+            echo "runner_os=$(uname -a)"
+            lscpu | grep -E "Model name|Architecture|CPU\(s\)|Thread|Core|Socket" || true
+            g++ --version | head -n 1
+            ffmpeg -version | head -n 2
+          } > "env_${{ matrix.clip.name }}.txt"
+          cat "env_${{ matrix.clip.name }}.txt"
+
+      - name: Run benchmark_edabk.py (full_90f, TAppDecoderStatic, no stats-encoder)
+        run: |
+          extra_args=""
+          if [ "${{ inputs.no_x265 }}" = "true" ]; then
+            extra_args="--no-x265"
+          fi
+          python3 test/benchmark_edabk.py \
+            --manifest "$RUNNER_TEMP/datasets/manifest.json" \
+            --set full_90f \
+            --clips "${{ matrix.clip.name }}" \
+            --encoder build/bin/EncApp \
+            --hm-decoder "$RUNNER_TEMP/HM/bin/TAppDecoderStatic" \
+            --modes "${{ inputs.modes }}" \
+            --qps "${{ inputs.qps }}" \
+            $extra_args \
+            --json-out "out_${{ matrix.clip.name }}.json" \
+            --md-out "out_${{ matrix.clip.name }}.md"
+
+      - name: Upload per-clip benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: "bench-clip-${{ matrix.clip.name }}"
+          path: |
+            out_${{ matrix.clip.name }}.json
+            out_${{ matrix.clip.name }}.md
+            env_${{ matrix.clip.name }}.txt
+          retention-days: 90
+
+  aggregate:
+    name: aggregate
+    needs: bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Download per-clip artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bench-clip-*
+          merge-multiple: true
+          path: collected
+
+      - name: Merge JSON & build full_90f summary
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          clip_order = [
+              "FourPeople_720p60",
+              "KristenAndSara_720p60",
+              "PedestrianArea_1080p25",
+              "Tractor_1080p25",
+          ]
+          collected = Path("collected")
+          merged = {
+              "dataset_set": "full_90f",
+              "commit_sha": "${{ github.sha }}",
+              "modes": [],
+              "qps": [],
+              "clips": {},
+              "summary": {"avg_bdrate_vs_edabk": {}},
+              "runner_env": {},
+          }
+          bd_accum = {}
+          md_rows = []
+
+          for cname in clip_order:
+              jpath = collected / f"out_{cname}.json"
+              if not jpath.is_file():
+                  raise FileNotFoundError(f"Missing {jpath}")
+              data = json.loads(jpath.read_text(encoding="utf-8"))
+              if not merged["modes"]:
+                  merged["modes"] = data["modes"]
+                  merged["qps"] = data["qps"]
+              clip_res = data["clips"][cname]
+              merged["clips"][cname] = clip_res
+
+              env_path = collected / f"env_{cname}.txt"
+              if env_path.is_file():
+                  merged["runner_env"][cname] = env_path.read_text(encoding="utf-8").splitlines()
+
+              for label, bd in clip_res.get("bdrate_vs_edabk", {}).items():
+                  if bd.get("bd_rate_y_pct") is not None and bd.get("bd_rate_yuv_pct") is not None:
+                      bd_accum.setdefault(label, []).append((bd["bd_rate_y_pct"], bd["bd_rate_yuv_pct"]))
+
+              for label, runs in clip_res["configs"].items():
+                  r32 = next((r for r in runs if r["qp"] == 32), runs[0])
+                  bd = clip_res.get("bdrate_vs_edabk", {}).get(label)
+                  anchor_label = f"edabk-{merged['modes'][0]} (1T)" if "exact" not in merged["modes"] else "edabk-exact (1T)"
+                  if label == anchor_label:
+                      bdy_s, bdyuv_s = "+0.00%", "+0.00%"
+                  elif bd and bd.get("bd_rate_y_pct") is not None:
+                      bdy_s = f"{bd['bd_rate_y_pct']:+.2f}%"
+                      bdyuv_s = f"{bd['bd_rate_yuv_pct']:+.2f}%"
+                  else:
+                      bdy_s, bdyuv_s = "—", "—"
+                  md_rows.append(
+                      f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bdy_s} | {bdyuv_s} |"
+                  )
+
+          avg_lines = [
+              "",
+              "## Average BD-rate vs Anchor",
+              "",
+              "| Config | Avg BD-rate Y | Avg BD-rate YUV | Clips |",
+              "|---|---:|---:|---:|",
+          ]
+          for label, vals in bd_accum.items():
+              my = sum(v[0] for v in vals) / len(vals)
+              myuv = sum(v[1] for v in vals) / len(vals)
+              merged["summary"]["avg_bdrate_vs_edabk"][label] = {
+                  "avg_bd_rate_y_pct": round(my, 2),
+                  "avg_bd_rate_yuv_pct": round(myuv, 2),
+              }
+              avg_lines.append(f"| `{label}` | {my:+.2f}% | {myuv:+.2f}% | {len(vals)} |")
+
+          md_lines = [
+              f"# Full 90f Benchmark Report (`{merged['commit_sha'][:7]}`)",
+              "",
+              "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y | BD-rate YUV |",
+              "|---|---|---:|---:|---:|---:|---:|---:|",
+          ] + md_rows + avg_lines
+
+          (collected / "full90f_results.json").write_text(json.dumps(merged, indent=2), encoding="utf-8")
+          (collected / "full90f_summary.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+          print("\n".join(md_lines))
+          PY
+          cat collected/full90f_summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unified full_90f report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: full90f-benchmark-report
+          path: collected/
+          retention-days: 90
