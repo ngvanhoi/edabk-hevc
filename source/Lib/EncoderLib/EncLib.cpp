@@ -265,6 +265,8 @@ struct EncLib::Impl
   TrQuant                 trQuant;
   RdCost                  rdCost;
   CabacRdState            cabacRd;
+  TurboRateTable          turboRateTable;
+  Int                     turboRateTableQp = -1;
   std::unique_ptr<EncCu>      encCu;
   std::unique_ptr<TurboEncCu> turboEncCu;
   EncSampleAdaptiveOffset sao;
@@ -437,13 +439,14 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
   m_impl->trQuant.setUseScalingList(false);
   m_impl->trQuant.setFlatScalingList(m_impl->sps.maxLog2TrDynamicRange, m_impl->sps.bitDepths);
 
-  m_impl->cabacRd.resize(m_impl->sps.maxTotalCUDepth);
   if (cfg.mode == EncMode::Turbo)
   {
-    m_impl->turboEncCu = std::make_unique<TurboEncCu>(m_impl->trQuant, true);
+    m_impl->turboEncCu = std::make_unique<TurboEncCu>(m_impl->trQuant, m_impl->turboRateTable, true);
+    m_impl->turboRateTableQp = -1;
   }
   else
   {
+    m_impl->cabacRd.resize(m_impl->sps.maxTotalCUDepth);
     m_impl->encCu = std::make_unique<EncCu>(m_impl->trQuant,
                                             m_impl->rdCost,
                                             m_impl->sps.ctuWidth,
@@ -519,28 +522,33 @@ void EncLib::encodePicture(Int                                           poc,
   slice.sliceSegmentCurStartCtuTsAddr  = 0u;
   slice.sliceSegmentCurEndCtuTsAddr    = pic.numCtus;
 
-  const Double dLambda  = 0.57 * std::pow(2.0, (static_cast<Double>(cfg.qp) - 12.0) / 3.0);
-  const Int    qpcCb    = (cfg.qp < 0) ? cfg.qp : getScaledChromaQP(cfg.qp, CHROMA_420);
-  const Int    qpcCr    = qpcCb;
-  const Double weightCb = std::pow(2.0, static_cast<Double>(cfg.qp - qpcCb) / 3.0);
-  const Double weightCr = std::pow(2.0, static_cast<Double>(cfg.qp - qpcCr) / 3.0);
-
   if (cfg.mode == EncMode::Exact)
   {
+    const Double dLambda  = 0.57 * std::pow(2.0, (static_cast<Double>(cfg.qp) - 12.0) / 3.0);
+    const Int    qpcCb    = (cfg.qp < 0) ? cfg.qp : getScaledChromaQP(cfg.qp, CHROMA_420);
+    const Int    qpcCr    = qpcCb;
+    const Double weightCb = std::pow(2.0, static_cast<Double>(cfg.qp - qpcCb) / 3.0);
+    const Double weightCr = std::pow(2.0, static_cast<Double>(cfg.qp - qpcCr) / 3.0);
+
     m_impl->rdCost.setCostMode(COST_STANDARD_LOSSY);
     m_impl->rdCost.setLambda(dLambda, m_impl->sps.bitDepths);
     m_impl->rdCost.setFrameLambda(dLambda);
     m_impl->rdCost.setDistortionWeight(COMPONENT_Y, 1.0);
     m_impl->rdCost.setDistortionWeight(COMPONENT_Cb, weightCb);
     m_impl->rdCost.setDistortionWeight(COMPONENT_Cr, weightCr);
-  }
 
-  slice.lambdas[COMPONENT_Y]  = dLambda;
-  slice.lambdas[COMPONENT_Cb] = dLambda / weightCb;
-  slice.lambdas[COMPONENT_Cr] = dLambda / weightCr;
-  if (cfg.mode == EncMode::Exact)
-  {
+    slice.lambdas[COMPONENT_Y]  = dLambda;
+    slice.lambdas[COMPONENT_Cb] = dLambda / weightCb;
+    slice.lambdas[COMPONENT_Cr] = dLambda / weightCr;
     m_impl->trQuant.setLambdas(slice.lambdas);
+  }
+  else
+  {
+    if (m_impl->turboRateTableQp != cfg.qp)
+    {
+      m_impl->turboRateTable.initForIntraQp(cfg.qp);
+      m_impl->turboRateTableQp = cfg.qp;
+    }
   }
 
   CtuCompressor* compressor = (cfg.mode == EncMode::Turbo)
@@ -554,14 +562,27 @@ void EncLib::encodePicture(Int                                           poc,
   }
 
   Bool sliceSaoEnabled[MAX_NUM_COMPONENT] = { false, false, false };
-  m_impl->encGop.runInLoopFilters(pic,
-                                  m_impl->sao,
-                                  cfg.useSAO,
-                                  cfg.saoLcuBoundary,
-                                  cfg.testSAODisableAtPictureLevel,
-                                  cfg.saoEncodingRate,
-                                  cfg.saoEncodingRateChroma,
-                                  sliceSaoEnabled);
+  if (cfg.mode == EncMode::Turbo)
+  {
+    m_impl->encGop.runInLoopFiltersTurbo(pic,
+                                         m_impl->sao,
+                                         cfg.useSAO,
+                                         cfg.saoLcuBoundary,
+                                         cfg.testSAODisableAtPictureLevel,
+                                         m_impl->turboRateTable,
+                                         sliceSaoEnabled);
+  }
+  else
+  {
+    m_impl->encGop.runInLoopFilters(pic,
+                                    m_impl->sao,
+                                    cfg.useSAO,
+                                    cfg.saoLcuBoundary,
+                                    cfg.testSAODisableAtPictureLevel,
+                                    cfg.saoEncodingRate,
+                                    cfg.saoEncodingRateChroma,
+                                    sliceSaoEnabled);
+  }
 
   const bool writePS = (poc == 0) || (cfg.reWriteParamSetsFlag && slice.isIRAP());
   if (writePS)

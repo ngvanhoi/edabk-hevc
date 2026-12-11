@@ -11,6 +11,7 @@ set( SRC_FILES
   IntraSearch.cpp
   NALWriter.cpp
   TurboEncCu.cpp
+  TurboRateEst.cpp
   VLCWriter.cpp
 )
 
@@ -25,6 +26,7 @@ set( INC_FILES
   IntraSearch.h
   NALWriter.h
   TurboEncCu.h
+  TurboRateEst.h
   VLCWriter.h
 )
 

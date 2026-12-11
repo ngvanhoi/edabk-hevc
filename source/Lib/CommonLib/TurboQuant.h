@@ -27,6 +27,14 @@ struct TurboRateTable
   std::array<std::array<std::array<int32_t, LAST_SIGNIFICANT_GROUPS>, MAX_NUM_CHANNEL_TYPE>, kNumTuSizeLevels> lastYBits{};
   std::array<std::array<int32_t, 2>, NUM_ONE_FLAG_CTX>                                                     greaterOneBits{};
   std::array<std::array<int32_t, 2>, NUM_ABS_FLAG_CTX>                                                     levelAbsBits{};
+  std::array<std::array<int32_t, 2>, NUM_SPLIT_FLAG_CTX>                                                   splitFlagBits{};
+  std::array<int32_t, 2>                                                                                   partSizeBits{};
+  std::array<int32_t, 2>                                                                                   intraLumaPredModeBits{};
+  std::array<int32_t, 2>                                                                                   intraChromaPredModeBits{};
+  std::array<std::array<int32_t, 2>, NUM_TRANS_SUBDIV_FLAG_CTX>                                            transSubdivFlagBits{};
+  std::array<std::array<int32_t, 2>, MAX_NUM_CHANNEL_TYPE>                                                 transformSkipBits{};
+  std::array<int32_t, 2>                                                                                   saoMergeBits{};
+  std::array<int32_t, 2>                                                                                   saoTypeIdxBits{};
 
   void initForIntraQp(Int qp);
 };

@@ -282,6 +282,51 @@ void TurboRateTable::initForIntraQp(Int qp)
     levelAbsBits[ctxIdx][0]   = model.getEntropyBits(0);
     levelAbsBits[ctxIdx][1]   = model.getEntropyBits(1);
   }
+
+  for (UInt ctxIdx = 0; ctxIdx < NUM_SPLIT_FLAG_CTX; ++ctxIdx)
+  {
+    const BinProbModel& model = ctx[ContextSetCfg::SplitFlag(static_cast<uint16_t>(ctxIdx))];
+    splitFlagBits[ctxIdx][0]  = model.getEntropyBits(0);
+    splitFlagBits[ctxIdx][1]  = model.getEntropyBits(1);
+  }
+
+  {
+    const BinProbModel& partModel = ctx[ContextSetCfg::PartSize(0)];
+    partSizeBits[0]               = partModel.getEntropyBits(0);
+    partSizeBits[1]               = partModel.getEntropyBits(1);
+
+    const BinProbModel& lumaModel = ctx[ContextSetCfg::IntraLumaPredMode(0)];
+    intraLumaPredModeBits[0]      = lumaModel.getEntropyBits(0);
+    intraLumaPredModeBits[1]      = lumaModel.getEntropyBits(1);
+
+    const BinProbModel& chromaModel = ctx[ContextSetCfg::IntraChromaPredMode(0)];
+    intraChromaPredModeBits[0]      = chromaModel.getEntropyBits(0);
+    intraChromaPredModeBits[1]      = chromaModel.getEntropyBits(1);
+  }
+
+  for (UInt ctxIdx = 0; ctxIdx < NUM_TRANS_SUBDIV_FLAG_CTX; ++ctxIdx)
+  {
+    const BinProbModel& model      = ctx[ContextSetCfg::TransSubdivFlag(static_cast<uint16_t>(ctxIdx))];
+    transSubdivFlagBits[ctxIdx][0] = model.getEntropyBits(0);
+    transSubdivFlagBits[ctxIdx][1] = model.getEntropyBits(1);
+  }
+
+  for (UInt ch = 0; ch < MAX_NUM_CHANNEL_TYPE; ++ch)
+  {
+    const BinProbModel& model = ctx[ContextSetCfg::TransformSkip(static_cast<uint16_t>(ch))];
+    transformSkipBits[ch][0]  = model.getEntropyBits(0);
+    transformSkipBits[ch][1]  = model.getEntropyBits(1);
+  }
+
+  {
+    const BinProbModel& saoMergeModel = ctx[ContextSetCfg::SaoMerge(0)];
+    saoMergeBits[0]                   = saoMergeModel.getEntropyBits(0);
+    saoMergeBits[1]                   = saoMergeModel.getEntropyBits(1);
+
+    const BinProbModel& saoTypeModel = ctx[ContextSetCfg::SaoTypeIdx(0)];
+    saoTypeIdxBits[0]                = saoTypeModel.getEntropyBits(0);
+    saoTypeIdxBits[1]                = saoTypeModel.getEntropyBits(1);
+  }
 }
 
 void quantFastIntRdoq(const TuQuantParams&  params,

@@ -14,6 +14,7 @@ class EncSampleAdaptiveOffset;
 class EncSlice;
 class OutputBitstream;
 class Picture;
+struct TurboRateTable;
 
 class EncGOP
 {
@@ -36,6 +37,14 @@ public:
                         Double                   saoEncodingRate,
                         Double                   saoEncodingRateChroma,
                         Bool                     sliceEnabled[MAX_NUM_COMPONENT]) const;
+
+  void runInLoopFiltersTurbo(Picture&                 pic,
+                             EncSampleAdaptiveOffset& sao,
+                             bool                     useSAO,
+                             bool                     saoCtuBoundary,
+                             bool                     testSAODisableAtPictureLevel,
+                             const TurboRateTable&    rateTable,
+                             Bool                     sliceEnabled[MAX_NUM_COMPONENT]) const;
 
   void encodeSliceBitstream(Picture&         pic,
                             size_t           sliceIdx,

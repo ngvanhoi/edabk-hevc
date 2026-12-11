@@ -65,6 +65,31 @@ void EncGOP::runInLoopFilters(Picture&                 pic,
   }
 }
 
+void EncGOP::runInLoopFiltersTurbo(Picture&                 pic,
+                                   EncSampleAdaptiveOffset& sao,
+                                   bool                     useSAO,
+                                   bool                     saoCtuBoundary,
+                                   bool                     testSAODisableAtPictureLevel,
+                                   const TurboRateTable&    rateTable,
+                                   Bool                     sliceEnabled[MAX_NUM_COMPONENT]) const
+{
+  deblockIntraPicture(pic);
+  if (useSAO)
+  {
+    sao.processPictureTurbo(pic,
+                            sliceEnabled,
+                            rateTable,
+                            testSAODisableAtPictureLevel,
+                            saoCtuBoundary);
+    assert(sliceEnabled[COMPONENT_Cb] == sliceEnabled[COMPONENT_Cr]);
+    for (Slice& s : pic.slices)
+    {
+      s.setSaoEnabledFlag(CHANNEL_TYPE_LUMA, sliceEnabled[COMPONENT_Y] != 0);
+      s.setSaoEnabledFlag(CHANNEL_TYPE_CHROMA, sliceEnabled[COMPONENT_Cb] != 0);
+    }
+  }
+}
+
 void EncGOP::encodeSliceBitstream(Picture&         pic,
                                   size_t           sliceIdx,
                                   EncSlice&        encSlice,

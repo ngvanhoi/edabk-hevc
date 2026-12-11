@@ -443,7 +443,8 @@ struct SAOBlkParam
   ~SAOBlkParam();
   Void reset();
   const SAOBlkParam& operator=(const SAOBlkParam& src);
-  SAOOffset& operator[](Int compIdx) { return offsetParam[compIdx]; }
+  SAOOffset&       operator[](Int compIdx) { return offsetParam[compIdx]; }
+  const SAOOffset& operator[](Int compIdx) const { return offsetParam[compIdx]; }
 
 private:
   SAOOffset offsetParam[MAX_NUM_COMPONENT];

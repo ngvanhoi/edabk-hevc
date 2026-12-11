@@ -13,6 +13,7 @@
 #include "CommonLib/PictureCodingStructure.h"
 #include "CommonLib/RdCost.h"
 #include "CommonLib/Rom.h"
+#include "CommonLib/SampleAdaptiveOffset.h"
 #include "CommonLib/Slice.h"
 #include "CommonLib/TrQuant.h"
 #include "CommonLib/TurboQuant.h"
@@ -21,6 +22,7 @@
 #include "EncoderLib/CABACWriter.h"
 #include "EncoderLib/EncLib.h"
 #include "EncoderLib/NALWriter.h"
+#include "EncoderLib/TurboRateEst.h"
 #include "EncoderLib/VLCWriter.h"
 
 #include "../EncApp/EncAppCfg.h"
@@ -1059,6 +1061,241 @@ void testTurboQuantFastIntRdoqAndQp0Ubsan()
   }
 }
 
+void testTurboRateEstAndFixedPointSao()
+{
+  // 1. Compare TurboRateEst against CABACWriter initialized at I_SLICE across QPs
+  for (Int qp : { 0, 22, 32, 37, 51 })
+  {
+    TurboRateTable rt;
+    rt.initForIntraQp(qp);
+
+    Slice slice;
+    slice.sliceType                        = I_SLICE;
+    slice.sliceQp                          = qp;
+    slice.encCABACTableIdx                 = I_SLICE;
+    slice.sps.extendedPrecision            = false;
+    slice.sps.cabacBypassAlignment         = false;
+    slice.sps.persistentRiceAdaptation     = false;
+    slice.sps.bitDepths.recon[0]           = 8;
+    slice.sps.bitDepths.recon[1]           = 8;
+    slice.sps.maxLog2TrDynamicRange[0]     = 15;
+    slice.sps.maxLog2TrDynamicRange[1]     = 15;
+    slice.pps.useTransformSkip             = true;
+    slice.pps.log2MaxTransformSkipBlockSize = 2;
+    slice.pps.signDataHidingEnabled        = true;
+
+    auto makeFreshEst = [&](BitEstimator& est)
+    {
+      est.init(nullptr);
+      est.getCtx().init(I_SLICE, qp);
+      est.start();
+      est.setBinCountingEnableFlag(true);
+      est.resetBits();
+    };
+
+    // Split flag: exact Q15 match
+    for (UInt ctx = 0; ctx < 3u; ++ctx)
+    {
+      for (bool split : { false, true })
+      {
+        BitEstimator est;
+        makeFreshEst(est);
+        CABACWriter(est).codeSplitFlag(split, ctx);
+        const uint64_t refFrac = est.getEstFracBits();
+        const uint32_t gotFrac = TurboRateEst::estimateSplitFlagFracBits(rt, split, ctx);
+        TEST_CHECK(gotFrac == refFrac);
+      }
+    }
+
+    // Luma modes 0..34: exact Q15 match
+    const Int mpm[NUM_MOST_PROBABLE_MODES] = { 0, 1, 26 };
+    for (UInt mode = 0; mode < 35u; ++mode)
+    {
+      BitEstimator est;
+      makeFreshEst(est);
+      const UInt bits = CABACWriter(est).estimateLumaModeBits(est, mode, mpm);
+      const uint32_t gotFrac = TurboRateEst::estimateLumaModeFracBits(rt, mode, mpm);
+      TEST_CHECK(gotFrac == est.getEstFracBits());
+      TEST_CHECK((gotFrac >> 15) == bits);
+    }
+
+    // Chroma modes + zero-CBF subtree: exact Q15 match
+    for (UInt chromaMode : { 0u, 1u, 10u, 26u, static_cast<UInt>(DM_CHROMA_IDX) })
+    {
+      BitEstimator est;
+      makeFreshEst(est);
+      CodingUnit cu;
+      cu.lumaArea             = Area(0, 0, 8, 8);
+      cu.numPUs               = 1u;
+      cu.pus[0].lumaIntraMode = 5u;
+      cu.chromaIntraMode      = static_cast<uint8_t>(chromaMode);
+      RQTNode root;
+      root.lumaArea            = cu.lumaArea;
+      root.tb[COMPONENT_Y].present = true;
+      root.tb[COMPONENT_Cb].present = true;
+      root.tb[COMPONENT_Cr].present = true;
+      cu.rqt.nodes.push_back(root);
+      IntraCoeffSource cabacCoeffs;
+      std::array<const TCoeff*, MAX_NUM_COMPONENT> compCoeffs{};
+      CABACWriter(est).estimateIntraSubtreeBits(cu, slice, false, true, true, -1, mpm, cabacCoeffs);
+      const Int      refBits = static_cast<Int>(est.getNumWrittenBits());
+      const uint32_t gotFrac =
+        TurboRateEst::estimateIntraSubtreeFracBits(rt, cu, slice, false, true, true, -1, mpm, compCoeffs);
+      const Int      gotBits = static_cast<Int>((gotFrac + 16384u) >> 15);
+      TEST_CHECK(std::abs(gotBits - refBits) <= 2);
+      TEST_CHECK(TurboRateEst::estimateChromaModeFracBits(rt, chromaMode) < gotFrac);
+    }
+
+    // Transform blocks (normal & TS)
+    {
+      CodingUnit cu;
+      cu.lumaArea             = Area(0, 0, 8, 8);
+      cu.numPUs               = 1u;
+      cu.pus[0].lumaArea      = Area(0, 0, 8, 8);
+      cu.pus[0].lumaIntraMode = 1u;
+
+      std::array<TCoeff, 16> blk = { 7, -3, 2, 0, -1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+      const CCoeffBuf        cBuf(blk.data(), 4, 4, 4);
+
+      for (bool ts : { false, true })
+      {
+        BitEstimator est;
+        makeFreshEst(est);
+        CABACWriter(est).estimateIntraChromaBlockBits(cu, COMPONENT_Y, true, ts, cBuf, slice, 0u);
+        const Int      refBits = static_cast<Int>(est.getNumWrittenBits());
+        const uint32_t gotFrac = TurboRateEst::estimateIntraChromaBlockFracBits(rt, cu, COMPONENT_Y, true, ts, cBuf, slice);
+        const Int      gotBits = static_cast<Int>((gotFrac + 16384u) >> 15);
+        TEST_CHECK(gotFrac > 0u);
+        TEST_CHECK(std::abs(gotBits - refBits) <= 4);
+      }
+    }
+
+    // SAO block params
+    {
+      const Bool sliceEnabled[MAX_NUM_COMPONENT] = { 1, 1, 1 };
+      SAOBlkParam blkOff;
+      blkOff.reset();
+      blkOff[COMPONENT_Y].modeIdc  = SAO_MODE_OFF;
+      blkOff[COMPONENT_Cb].modeIdc = SAO_MODE_OFF;
+      blkOff[COMPONENT_Cr].modeIdc = SAO_MODE_OFF;
+
+      SAOBlkParam blkEo = blkOff;
+      blkEo[COMPONENT_Y].modeIdc   = SAO_MODE_NEW;
+      blkEo[COMPONENT_Y].typeIdc   = SAO_TYPE_EO_0;
+      blkEo[COMPONENT_Y].offset[0] = 2;
+      blkEo[COMPONENT_Y].offset[1] = 1;
+      blkEo[COMPONENT_Y].offset[3] = -1;
+      blkEo[COMPONENT_Y].offset[4] = -2;
+
+      SAOBlkParam blkBo = blkOff;
+      blkBo[COMPONENT_Y].modeIdc     = SAO_MODE_NEW;
+      blkBo[COMPONENT_Y].typeIdc     = SAO_TYPE_BO;
+      blkBo[COMPONENT_Y].typeAuxInfo = 12;
+      blkBo[COMPONENT_Y].offset[12]  = 3;
+      blkBo[COMPONENT_Y].offset[13]  = -2;
+
+      SAOBlkParam blkMergeLeft = blkOff;
+      blkMergeLeft[COMPONENT_Y].modeIdc = SAO_MODE_MERGE;
+      blkMergeLeft[COMPONENT_Y].typeIdc = SAO_MERGE_LEFT;
+
+      SAOBlkParam blkMergeAbove = blkOff;
+      blkMergeAbove[COMPONENT_Y].modeIdc = SAO_MODE_MERGE;
+      blkMergeAbove[COMPONENT_Y].typeIdc = SAO_MERGE_ABOVE;
+
+      for (const auto& param : { blkOff, blkEo, blkBo, blkMergeLeft, blkMergeAbove })
+      {
+        for (bool onlyMerge : { true, false })
+        {
+          BitEstimator est;
+          makeFreshEst(est);
+          SAOBlkParam copyParam = param;
+          CABACWriter(est).codeSAOBlkParam(copyParam, slice.sps.bitDepths, sliceEnabled, true, true, onlyMerge);
+          const Int      refBits = static_cast<Int>(est.getNumWrittenBits());
+          const uint32_t gotFrac =
+            TurboRateEst::estimateSaoBlkParamFracBits(rt, param, slice.sps.bitDepths, sliceEnabled, true, true, onlyMerge);
+          const Int gotBits = static_cast<Int>((gotFrac + 16384u) >> 15);
+          if (onlyMerge)
+          {
+            if (param[COMPONENT_Y].modeIdc == SAO_MODE_MERGE && param[COMPONENT_Y].typeIdc == SAO_MERGE_LEFT)
+            {
+              TEST_CHECK(gotFrac == est.getEstFracBits());
+            }
+            else
+            {
+              TEST_CHECK(std::abs(gotBits - refBits) <= 2);
+            }
+          }
+          else
+          {
+            TEST_CHECK(gotFrac > 0u);
+            TEST_CHECK(std::abs(gotBits - refBits) <= 2);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. End-to-end Turbo mode with SAO enabled (both saoLcuBoundary = true and false) at QP=0,22,32,51
+  for (bool saoBoundary : { true, false })
+  {
+    for (Int qp : { 0, 22, 32, 51 })
+    {
+      EncCfg cfg;
+      cfg.mode                    = EncMode::Turbo;
+      cfg.sourceWidth             = 128;
+      cfg.sourceHeight            = 128;
+      cfg.framesToBeEncoded       = 1;
+      cfg.qp                      = qp;
+      cfg.useSAO                  = true;
+      cfg.saoLcuBoundary          = saoBoundary;
+      cfg.maxPartitionDepth       = 4;
+      cfg.quadtreeTULog2MaxSize   = 5;
+      cfg.quadtreeTUMaxDepthIntra = 1;
+
+      std::vector<Pel> yBuf(128u * 128u);
+      std::vector<Pel> uBuf(64u * 64u, 112);
+      std::vector<Pel> vBuf(64u * 64u, 144);
+      for (UInt y = 0; y < 128u; ++y)
+      {
+        for (UInt x = 0; x < 128u; ++x)
+        {
+          const Int base     = (((x / 16u) + (y / 16u)) & 1u) ? 210 : 40;
+          yBuf[y * 128u + x] = static_cast<Pel>((base + ((x * 7u + y * 13u) & 31u)) & 0xFF);
+        }
+      }
+      const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+        CPelBuf(yBuf.data(), 128, 128u, 128u),
+        CPelBuf(uBuf.data(), 64, 64u, 64u),
+        CPelBuf(vBuf.data(), 64, 64u, 64u),
+      };
+
+      auto encodeOnce = [&]()
+      {
+        EncLib      enc;
+        std::string errMsg;
+        TEST_CHECK(enc.init(cfg, &errMsg));
+        std::vector<NalUnitPacket> au;
+        Picture                    rec;
+        EncFrameStats              stats;
+        enc.encodePicture(0, org, au, rec, &stats);
+        TEST_CHECK(!au.empty());
+        TEST_CHECK(stats.bits > 0u);
+        std::vector<uint8_t> flat;
+        for (const auto& nalu : au)
+        {
+          flat.insert(flat.end(), nalu.nalUnitData.begin(), nalu.nalUnitData.end());
+        }
+        enc.destroy();
+        return flat;
+      };
+
+      const auto bsA = encodeOnce();
+      const auto bsB = encodeOnce();
+      TEST_CHECK(bsA == bsB);
+    }
+  }
+}
+
 } // namespace
 
 int main()
@@ -1076,6 +1313,7 @@ int main()
   testTurboModeDeterminismAndBitWidthInvariants();
   testTurboFixedPointRdCostTables();
   testTurboQuantFastIntRdoqAndQp0Ubsan();
+  testTurboRateEstAndFixedPointSao();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }

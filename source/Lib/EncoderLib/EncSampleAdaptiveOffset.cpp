@@ -8,12 +8,16 @@
 
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/Picture.h"
+#include "CommonLib/RdCost.h"
 #include "CommonLib/Slice.h"
+#include "TurboRateEst.h"
 
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 namespace
 {
@@ -33,6 +37,26 @@ inline Double xRoundIbdi(Int bitDepth, Double x)
 {
   return (bitDepth > 8) ? xRoundIbdi2(bitDepth, x) : ((x >= 0) ? static_cast<Int>(x + 0.5) : static_cast<Int>(x - 0.5));
 }
+
+inline Int roundDivInt64(Int64 num, Int64 den)
+{
+  assert(den > 0);
+  if (num >= 0)
+  {
+    return static_cast<Int>((num * 2 + den) / (den * 2));
+  }
+  return -static_cast<Int>(((-num) * 2 + den) / (den * 2));
+}
+
+inline int64_t saoFracBitsCostQ16(uint32_t fracBitsQ15, int64_t lambdaQ16)
+{
+  assert(lambdaQ16 >= 0);
+  const uint64_t cost =
+    (static_cast<uint64_t>(fracBitsQ15) * static_cast<uint64_t>(lambdaQ16) + 16384ull) >> 15;
+  return static_cast<int64_t>(cost);
+}
+
+constexpr int64_t kMaxSaoTurboCost = std::numeric_limits<int64_t>::max() / 4;
 
 } // namespace
 
@@ -61,6 +85,7 @@ void EncSampleAdaptiveOffset::createEncData(bool isPreDBFSamplesUsed)
   }
 
   m_statData.assign(static_cast<size_t>(m_numCTUsPic), CtuSaoStats{});
+  m_reconParams.assign(static_cast<size_t>(m_numCTUsPic), SAOBlkParam{});
   if (isPreDBFSamplesUsed)
   {
     m_preDBFstatData.assign(static_cast<size_t>(m_numCTUsPic), CtuSaoStats{});
@@ -121,6 +146,7 @@ void EncSampleAdaptiveOffset::destroyEncData()
 {
   m_statData.clear();
   m_preDBFstatData.clear();
+  m_reconParams.clear();
 }
 
 void EncSampleAdaptiveOffset::initRDOCabacCoder(const Slice& slice)
@@ -1137,4 +1163,492 @@ void EncSampleAdaptiveOffset::getBlkStats(ComponentID             compIdx,
       break;
     }
   }
+}
+
+Int EncSampleAdaptiveOffset::estIterOffsetTurbo(Int      typeIdx,
+                                                int64_t  lambdaQ16,
+                                                Int      offsetInput,
+                                                Int64    count,
+                                                Int64    diffSum,
+                                                Int      shift,
+                                                Int      bitIncrease,
+                                                Int64&   bestDist,
+                                                int64_t& bestCostQ16,
+                                                Int      offsetTh)
+{
+  Int     iterOffset   = offsetInput;
+  Int     offsetOutput = 0;
+  int64_t tempMinCost  = lambdaQ16;
+
+  while (iterOffset != 0)
+  {
+    Int64 tempRate = (typeIdx == SAO_TYPE_BO) ? (std::abs(iterOffset) + 2) : (std::abs(iterOffset) + 1);
+    if (std::abs(iterOffset) == offsetTh)
+    {
+      --tempRate;
+    }
+
+    const Int     tempOffset = iterOffset * (1 << bitIncrease);
+    const Int64   tempDist   = estSaoDist(count, tempOffset, diffSum, shift);
+    const int64_t tempCost   = static_cast<int64_t>(tempDist) * 65536 + lambdaQ16 * static_cast<int64_t>(tempRate);
+    if (tempCost < tempMinCost)
+    {
+      tempMinCost  = tempCost;
+      offsetOutput = iterOffset;
+      bestDist     = tempDist;
+      bestCostQ16  = tempCost;
+    }
+    iterOffset = (iterOffset > 0) ? (iterOffset - 1) : (iterOffset + 1);
+  }
+  return offsetOutput;
+}
+
+void EncSampleAdaptiveOffset::deriveOffsetsTurbo(ComponentID        compIdx,
+                                                  Int                channelBitDepth,
+                                                  Int                typeIdc,
+                                                  int64_t            lambdaQ16,
+                                                  const SaoStatData& statData,
+                                                  Int*               quantOffsets,
+                                                  Int&               typeAuxInfo) const
+{
+  const Int shift    = 0;
+  const Int offsetTh = getMaxOffsetQVal(channelBitDepth);
+
+  std::memset(quantOffsets, 0, sizeof(Int) * MAX_NUM_SAO_CLASSES);
+
+  const Int numClasses = (typeIdc == SAO_TYPE_BO) ? static_cast<Int>(NUM_SAO_BO_CLASSES)
+                                                  : static_cast<Int>(NUM_SAO_EO_CLASSES);
+  for (Int classIdx = 0; classIdx < numClasses; ++classIdx)
+  {
+    if ((typeIdc != SAO_TYPE_BO) && (classIdx == SAO_CLASS_EO_PLAIN))
+    {
+      continue;
+    }
+    if (statData.count[classIdx] == 0)
+    {
+      continue;
+    }
+
+    const Int64 num = statData.diff[classIdx] * (Int64(1) << (channelBitDepth - 8));
+    const Int64 den = statData.count[classIdx] << m_offsetStepLog2[compIdx];
+    quantOffsets[classIdx] = Clip3(-offsetTh, offsetTh, roundDivInt64(num, den));
+  }
+
+  switch (typeIdc)
+  {
+  case SAO_TYPE_EO_0:
+  case SAO_TYPE_EO_90:
+  case SAO_TYPE_EO_135:
+  case SAO_TYPE_EO_45:
+  {
+    Int64   classDist = 0;
+    int64_t classCost = 0;
+    for (Int classIdx = 0; classIdx < NUM_SAO_EO_CLASSES; ++classIdx)
+    {
+      if ((classIdx == SAO_CLASS_EO_FULL_VALLEY && quantOffsets[classIdx] < 0) ||
+          (classIdx == SAO_CLASS_EO_HALF_VALLEY && quantOffsets[classIdx] < 0) ||
+          (classIdx == SAO_CLASS_EO_HALF_PEAK && quantOffsets[classIdx] > 0) ||
+          (classIdx == SAO_CLASS_EO_FULL_PEAK && quantOffsets[classIdx] > 0))
+      {
+        quantOffsets[classIdx] = 0;
+      }
+
+      if (quantOffsets[classIdx] != 0)
+      {
+        quantOffsets[classIdx] = estIterOffsetTurbo(typeIdc,
+                                                    lambdaQ16,
+                                                    quantOffsets[classIdx],
+                                                    statData.count[classIdx],
+                                                    statData.diff[classIdx],
+                                                    shift,
+                                                    static_cast<Int>(m_offsetStepLog2[compIdx]),
+                                                    classDist,
+                                                    classCost,
+                                                    offsetTh);
+      }
+    }
+    typeAuxInfo = 0;
+    break;
+  }
+  case SAO_TYPE_BO:
+  {
+    Int64   distBOClasses[NUM_SAO_BO_CLASSES]{};
+    int64_t costBOClasses[NUM_SAO_BO_CLASSES]{};
+    for (Int classIdx = 0; classIdx < NUM_SAO_BO_CLASSES; ++classIdx)
+    {
+      costBOClasses[classIdx] = lambdaQ16;
+      if (quantOffsets[classIdx] != 0)
+      {
+        quantOffsets[classIdx] = estIterOffsetTurbo(typeIdc,
+                                                    lambdaQ16,
+                                                    quantOffsets[classIdx],
+                                                    statData.count[classIdx],
+                                                    statData.diff[classIdx],
+                                                    shift,
+                                                    static_cast<Int>(m_offsetStepLog2[compIdx]),
+                                                    distBOClasses[classIdx],
+                                                    costBOClasses[classIdx],
+                                                    offsetTh);
+      }
+    }
+
+    int64_t minCost = kMaxSaoTurboCost;
+    for (Int band = 0; band < NUM_SAO_BO_CLASSES - 4 + 1; ++band)
+    {
+      const int64_t cost =
+        costBOClasses[band] + costBOClasses[band + 1] + costBOClasses[band + 2] + costBOClasses[band + 3];
+      if (cost < minCost)
+      {
+        minCost     = cost;
+        typeAuxInfo = band;
+      }
+    }
+
+    Int clearQuantOffset[NUM_SAO_BO_CLASSES]{};
+    for (Int i = 0; i < 4; ++i)
+    {
+      const Int band         = (typeAuxInfo + i) % NUM_SAO_BO_CLASSES;
+      clearQuantOffset[band] = quantOffsets[band];
+    }
+    std::memcpy(quantOffsets, clearQuantOffset, sizeof(Int) * NUM_SAO_BO_CLASSES);
+    break;
+  }
+  default:
+    assert(false && "Unsupported SAO type");
+    break;
+  }
+}
+
+void EncSampleAdaptiveOffset::deriveModeNewTurbo(const BitDepths&                bitDepths,
+                                                 Int                             ctuRsAddr,
+                                                 SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
+                                                 const Bool*                     sliceEnabled,
+                                                 const std::vector<CtuSaoStats>& blkStats,
+                                                 const TurboRateTable&           rateTable,
+                                                 int64_t                         lambdaYQ16,
+                                                 int64_t                         lambdaCQ16,
+                                                 uint32_t                        chromaWeightQ12,
+                                                 SAOBlkParam&                    modeParam,
+                                                 int64_t&                        modeNormCostQ16) const
+{
+  const UInt numberOfComponents = getNumberValidComponents(m_chromaFormatIDC);
+  const bool leftAvail          = (mergeList[SAO_MERGE_LEFT] != nullptr);
+  const bool aboveAvail         = (mergeList[SAO_MERGE_ABOVE] != nullptr);
+
+  Int64     dist[MAX_NUM_COMPONENT]{};
+  Int64     modeDist[MAX_NUM_COMPONENT]{};
+  SAOOffset testOffset[MAX_NUM_COMPONENT];
+  Int       invQuantOffset[MAX_NUM_SAO_CLASSES]{};
+
+  modeParam[COMPONENT_Y].modeIdc = SAO_MODE_OFF;
+
+  //------ luma --------//
+  {
+    const ComponentID compIdx  = COMPONENT_Y;
+    const Int         bitDepth = bitDepths.recon[CHANNEL_TYPE_LUMA];
+    modeParam[compIdx].modeIdc = SAO_MODE_OFF;
+    modeDist[compIdx]          = 0;
+    const uint32_t offFracBits =
+      TurboRateEst::estimateSaoOffsetFracBits(rateTable, compIdx, modeParam[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
+    int64_t minCostQ16 = saoFracBitsCostQ16(offFracBits, lambdaYQ16);
+
+    if (sliceEnabled[compIdx] != 0)
+    {
+      for (Int typeIdc = 0; typeIdc < NUM_SAO_NEW_TYPES; ++typeIdc)
+      {
+        testOffset[compIdx].modeIdc = SAO_MODE_NEW;
+        testOffset[compIdx].typeIdc = typeIdc;
+
+        deriveOffsetsTurbo(compIdx,
+                           bitDepth,
+                           typeIdc,
+                           lambdaYQ16,
+                           blkStats[static_cast<size_t>(ctuRsAddr)][compIdx][typeIdc],
+                           testOffset[compIdx].offset,
+                           testOffset[compIdx].typeAuxInfo);
+        invertQuantOffsets(compIdx,
+                           typeIdc,
+                           testOffset[compIdx].typeAuxInfo,
+                           invQuantOffset,
+                           testOffset[compIdx].offset);
+        dist[compIdx] = getDistortion(bitDepth,
+                                      testOffset[compIdx].typeIdc,
+                                      testOffset[compIdx].typeAuxInfo,
+                                      invQuantOffset,
+                                      blkStats[static_cast<size_t>(ctuRsAddr)][compIdx][typeIdc]);
+
+        const uint32_t rateQ15 =
+          TurboRateEst::estimateSaoOffsetFracBits(rateTable, compIdx, testOffset[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
+        const int64_t costQ16 = static_cast<int64_t>(dist[compIdx]) * 65536 + saoFracBitsCostQ16(rateQ15, lambdaYQ16);
+        if (costQ16 < minCostQ16)
+        {
+          minCostQ16         = costQ16;
+          modeDist[compIdx]  = dist[compIdx];
+          modeParam[compIdx] = testOffset[compIdx];
+        }
+      }
+    }
+  }
+
+  //------ chroma --------//
+  {
+    const Int chromaBitDepth = bitDepths.recon[CHANNEL_TYPE_CHROMA];
+    int64_t   costQ16        = 0;
+    for (UInt componentIndex = COMPONENT_Cb; componentIndex < numberOfComponents; ++componentIndex)
+    {
+      const ComponentID component  = ComponentID(componentIndex);
+      modeParam[component].modeIdc = SAO_MODE_OFF;
+      modeDist[component]          = 0;
+      const uint32_t fracBits =
+        TurboRateEst::estimateSaoOffsetFracBits(rateTable, component, modeParam[component],
+                                                sliceEnabled[component] != 0, chromaBitDepth);
+      costQ16 += saoFracBitsCostQ16(fracBits, lambdaCQ16);
+    }
+
+    int64_t minCostQ16 = costQ16;
+    for (Int typeIdc = 0; typeIdc < NUM_SAO_NEW_TYPES; ++typeIdc)
+    {
+      costQ16 = 0;
+      for (UInt componentIndex = COMPONENT_Cb; componentIndex < numberOfComponents; ++componentIndex)
+      {
+        const ComponentID component = ComponentID(componentIndex);
+        if (sliceEnabled[component] == 0)
+        {
+          testOffset[component].modeIdc = SAO_MODE_OFF;
+          dist[component]               = 0;
+          continue;
+        }
+        testOffset[component].modeIdc = SAO_MODE_NEW;
+        testOffset[component].typeIdc = typeIdc;
+
+        deriveOffsetsTurbo(component,
+                           chromaBitDepth,
+                           typeIdc,
+                           lambdaCQ16,
+                           blkStats[static_cast<size_t>(ctuRsAddr)][component][typeIdc],
+                           testOffset[component].offset,
+                           testOffset[component].typeAuxInfo);
+        invertQuantOffsets(component,
+                           typeIdc,
+                           testOffset[component].typeAuxInfo,
+                           invQuantOffset,
+                           testOffset[component].offset);
+        dist[component] = getDistortion(chromaBitDepth,
+                                        typeIdc,
+                                        testOffset[component].typeAuxInfo,
+                                        invQuantOffset,
+                                        blkStats[static_cast<size_t>(ctuRsAddr)][component][typeIdc]);
+
+        const uint32_t fracBits =
+          TurboRateEst::estimateSaoOffsetFracBits(rateTable, component, testOffset[component],
+                                                  sliceEnabled[component] != 0, chromaBitDepth);
+        costQ16 += static_cast<int64_t>(dist[component]) * 65536 + saoFracBitsCostQ16(fracBits, lambdaCQ16);
+      }
+
+      if (costQ16 < minCostQ16)
+      {
+        minCostQ16 = costQ16;
+        for (UInt componentIndex = COMPONENT_Cb; componentIndex < numberOfComponents; ++componentIndex)
+        {
+          modeDist[componentIndex]  = dist[componentIndex];
+          modeParam[componentIndex] = testOffset[componentIndex];
+        }
+      }
+    }
+  }
+
+  const int64_t  chromaDistSum = static_cast<int64_t>(modeDist[COMPONENT_Cb] + modeDist[COMPONENT_Cr]);
+  const int64_t  normDistQ16   = static_cast<int64_t>(modeDist[COMPONENT_Y]) * 65536 +
+                                 chromaDistSum * static_cast<int64_t>(chromaWeightQ12) * 16;
+  const uint32_t blkFracBits   =
+    TurboRateEst::estimateSaoBlkParamFracBits(rateTable, modeParam, bitDepths, sliceEnabled, leftAvail, aboveAvail, false);
+  modeNormCostQ16 = normDistQ16 + saoFracBitsCostQ16(blkFracBits, lambdaYQ16);
+}
+
+void EncSampleAdaptiveOffset::deriveModeMergeTurbo(const BitDepths&                bitDepths,
+                                                   Int                             ctuRsAddr,
+                                                   SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
+                                                   const Bool*                     sliceEnabled,
+                                                   const std::vector<CtuSaoStats>& blkStats,
+                                                   const TurboRateTable&           rateTable,
+                                                   int64_t                         lambdaYQ16,
+                                                   uint32_t                        chromaWeightQ12,
+                                                   SAOBlkParam&                    modeParam,
+                                                   int64_t&                        modeNormCostQ16) const
+{
+  modeNormCostQ16             = kMaxSaoTurboCost;
+  const Int numberOfComponents = static_cast<Int>(getNumberValidComponents(m_chromaFormatIDC));
+  const bool leftAvail         = (mergeList[SAO_MERGE_LEFT] != nullptr);
+  const bool aboveAvail        = (mergeList[SAO_MERGE_ABOVE] != nullptr);
+  SAOBlkParam testBlkParam;
+
+  for (Int mergeType = 0; mergeType < NUM_SAO_MERGE_TYPES; ++mergeType)
+  {
+    if (mergeList[mergeType] == nullptr)
+    {
+      continue;
+    }
+
+    testBlkParam      = *mergeList[mergeType];
+    int64_t normDistQ16 = 0;
+    for (Int compIdx = 0; compIdx < numberOfComponents; ++compIdx)
+    {
+      testBlkParam[compIdx].modeIdc = SAO_MODE_MERGE;
+      testBlkParam[compIdx].typeIdc = mergeType;
+
+      const SAOOffset& mergedOffsetParam = (*mergeList[mergeType])[compIdx];
+      if (mergedOffsetParam.modeIdc != SAO_MODE_OFF)
+      {
+        const Int64 d = getDistortion(bitDepths.recon[toChannelType(ComponentID(compIdx))],
+                                      mergedOffsetParam.typeIdc,
+                                      mergedOffsetParam.typeAuxInfo,
+                                      mergedOffsetParam.offset,
+                                      blkStats[static_cast<size_t>(ctuRsAddr)][compIdx][mergedOffsetParam.typeIdc]);
+        if (compIdx == COMPONENT_Y)
+        {
+          normDistQ16 += static_cast<int64_t>(d) * 65536;
+        }
+        else
+        {
+          normDistQ16 += static_cast<int64_t>(d) * static_cast<int64_t>(chromaWeightQ12) * 16;
+        }
+      }
+    }
+
+    const uint32_t fracBits = TurboRateEst::estimateSaoBlkParamFracBits(
+      rateTable, testBlkParam, bitDepths, sliceEnabled, leftAvail, aboveAvail, false);
+    const int64_t costQ16 = normDistQ16 + saoFracBitsCostQ16(fracBits, lambdaYQ16);
+
+    if (costQ16 < modeNormCostQ16)
+    {
+      modeNormCostQ16 = costQ16;
+      modeParam       = testBlkParam;
+    }
+  }
+}
+
+void EncSampleAdaptiveOffset::decideBlkParamsTurbo(Picture&                        pic,
+                                                   Bool*                           sliceEnabled,
+                                                   const std::vector<CtuSaoStats>& blkStats,
+                                                   const TurboRateTable&           rateTable,
+                                                   int64_t                         lambdaYQ16,
+                                                   int64_t                         lambdaCQ16,
+                                                   uint32_t                        chromaWeightQ12,
+                                                   SAOBlkParam*                    reconParams,
+                                                   SAOBlkParam*                    codedParams,
+                                                   bool                            testSAODisableAtPictureLevel)
+{
+  Bool      allBlksDisabled    = true;
+  const Int numberOfComponents = static_cast<Int>(getNumberValidComponents(m_chromaFormatIDC));
+  for (Int compId = COMPONENT_Y; compId < numberOfComponents; ++compId)
+  {
+    if (sliceEnabled[compId] != 0)
+    {
+      allBlksDisabled = false;
+    }
+  }
+
+  SAOBlkParam      modeParam;
+  int64_t          totalCostQ16 = 0;
+  const BitDepths& depths       = pic.slice(0).sps.bitDepths;
+
+  for (Int ctuRsAddr = 0; ctuRsAddr < m_numCTUsPic; ++ctuRsAddr)
+  {
+    if (allBlksDisabled)
+    {
+      codedParams[ctuRsAddr].reset();
+      continue;
+    }
+
+    SAOBlkParam* mergeList[NUM_SAO_MERGE_TYPES] = { nullptr };
+    getMergeList(pic, ctuRsAddr, reconParams, mergeList);
+
+    int64_t minCostQ16 = kMaxSaoTurboCost;
+    for (Int mode = 0; mode < NUM_SAO_MODES; ++mode)
+    {
+      int64_t modeCostQ16 = 0;
+      switch (mode)
+      {
+      case SAO_MODE_OFF:
+        continue;
+      case SAO_MODE_NEW:
+        deriveModeNewTurbo(depths, ctuRsAddr, mergeList, sliceEnabled, blkStats, rateTable, lambdaYQ16, lambdaCQ16,
+                           chromaWeightQ12, modeParam, modeCostQ16);
+        break;
+      case SAO_MODE_MERGE:
+        deriveModeMergeTurbo(depths, ctuRsAddr, mergeList, sliceEnabled, blkStats, rateTable, lambdaYQ16,
+                             chromaWeightQ12, modeParam, modeCostQ16);
+        break;
+      default:
+        assert(false && "Unsupported SAO mode");
+        break;
+      }
+
+      if (modeCostQ16 < minCostQ16)
+      {
+        minCostQ16             = modeCostQ16;
+        codedParams[ctuRsAddr] = modeParam;
+      }
+    }
+
+    totalCostQ16 += minCostQ16;
+
+    reconParams[ctuRsAddr] = codedParams[ctuRsAddr];
+    reconstructBlkSAOParam(reconParams[ctuRsAddr], mergeList);
+    offsetCTU(ctuRsAddr, m_tempPlanes, pic, reconParams[ctuRsAddr]);
+  }
+
+  if (!allBlksDisabled && (totalCostQ16 >= 0) && testSAODisableAtPictureLevel)
+  {
+    for (Int ctuRsAddr = 0; ctuRsAddr < m_numCTUsPic; ++ctuRsAddr)
+    {
+      codedParams[ctuRsAddr].reset();
+    }
+    for (UInt componentIndex = 0; componentIndex < MAX_NUM_COMPONENT; ++componentIndex)
+    {
+      sliceEnabled[componentIndex] = false;
+    }
+  }
+}
+
+void EncSampleAdaptiveOffset::processPictureTurbo(Picture&              pic,
+                                                  Bool                  sliceEnabled[MAX_NUM_COMPONENT],
+                                                  const TurboRateTable& rateTable,
+                                                  bool                  testSAODisableAtPictureLevel,
+                                                  bool                  isPreDBFSamplesUsed)
+{
+  const UInt numComps = getNumberValidComponents(m_chromaFormatIDC);
+  for (UInt compIdx = 0; compIdx < numComps; ++compIdx)
+  {
+    m_tempPlanes[compIdx].copyAndExtendBorder(pic.recBuf(ComponentID(compIdx)));
+  }
+
+  getStatistics(m_statData, pic, true, false);
+  if (isPreDBFSamplesUsed)
+  {
+    addPreDBFStatistics(m_statData);
+  }
+
+  for (Int compIdx = 0; compIdx < MAX_NUM_COMPONENT; ++compIdx)
+  {
+    sliceEnabled[compIdx] = (compIdx < static_cast<Int>(numComps));
+  }
+
+  const Int      sliceQp         = pic.slice(0).sliceQp;
+  const Int      chromaQp        = getScaledChromaQP(sliceQp, m_chromaFormatIDC);
+  const int64_t  lambdaYQ16      = static_cast<int64_t>(FixedPointRdCost::lambdaQ16(sliceQp));
+  const int64_t  lambdaCQ16      = static_cast<int64_t>(FixedPointRdCost::lambdaQ16(chromaQp));
+  const uint32_t chromaWeightQ12 = FixedPointRdCost::chromaWeightQ12(sliceQp);
+
+  std::fill(m_reconParams.begin(), m_reconParams.end(), SAOBlkParam{});
+  decideBlkParamsTurbo(pic,
+                       sliceEnabled,
+                       m_statData,
+                       rateTable,
+                       lambdaYQ16,
+                       lambdaCQ16,
+                       chromaWeightQ12,
+                       m_reconParams.data(),
+                       pic.saoBlkParams.data(),
+                       testSAODisableAtPictureLevel);
 }
