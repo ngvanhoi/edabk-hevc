@@ -51,13 +51,13 @@
 | `x265-medium (1T)` | `+13.22%` | `+13.04%` | `121.2-121.7 / 199.6-202.4 MiB` | 4 |
 | `x265-ultrafast (1T)` | `+35.25%` | `+31.52%` | `119.9-121.6 / 199.1-202.6 MiB` | 4 |
 
-- Độ đại diện giữa `quick_9f` và `full_90f`: `quick_9f` đạt `+4.28%` Y và `+3.32%` YUV, còn `full_90f` đạt `+4.27%` Y và `+3.33%` YUV (sai lệch `0.01%`).
-- Screen Content (`screen_content_9f`, `BasketballDrillText_832x480_50`): `+4.67%` BD-Y, `+4.82%` BD-YUV và tăng tốc `2.99x` (ghi nhận tại [issue-13-turbo-rateest-sao.md](./issue-13-turbo-rateest-sao.md)).
-- Kết quả theo cổng kiểm chứng `VER-01`, `HW-01`, `HW-02` và `NFR-02`:
-  - `VER-01.1` và `VER-01.2`: Release `ctest` (`ModelTests` và 138/138 `CliIoRegression`) PASS; Debug ASan/UBSan không có lỗi và qua kiểm tra dải bit trên `QP` từ `0` đến `51`.
+- So sánh độ đại diện giữa `quick_9f` và `full_90f`: `quick_9f` đạt `+4.28%` Y và `+3.32%` YUV, còn `full_90f` đạt `+4.27%` Y và `+3.33%` YUV (sai lệch `0.01%`).
+- Kết quả bổ sung Screen Content (đo riêng trên tập 9 frame `screen_content_9f` tại máy cục bộ, không nằm trong lượt chạy `full_90f` trên GitHub Actions): `BasketballDrillText_832x480_50` đạt `+4.67%` BD-Y, `+4.82%` BD-YUV và tăng tốc `2.99x` (chi tiết tại [issue-13-turbo-rateest-sao.md](./issue-13-turbo-rateest-sao.md)).
+- Kết quả theo các cổng kiểm chứng `VER-01`, `HW-01`, `HW-02` và `NFR-02`:
+  - `VER-01.1` và `VER-01.2`: Release `ctest` (`ModelTests` và 138/138 `CliIoRegression`) PASS; Debug ASan/UBSan không có lỗi và qua kiểm tra giới hạn độ rộng bit trên `QP` từ `0` đến `51`.
   - `VER-01.3`: `--mode=exact` khớp HM 20.0 (6/6 standalone và 218/218 matrix).
   - `VER-01.4`: 1.440/1.440 frame `--mode=fast` trên `full_90f` giải mã qua HM 20.0 `TAppDecoderStatic` khớp 100% từng byte `rec.yuv`.
-  - `HW-01`: 0 heap hot-path, 0 đệ quy, 0 `float`/`double`, `CABAC_est/CTU = 0.0`, `CABAC_estBit/CTU = 0.0`.
+  - `HW-01`: không cấp phát động trong vòng xử lý CTU, không đệ quy, không dùng `float`/`double`, `CABAC_est/CTU = 0.0`, `CABAC_estBit/CTU = 0.0`.
   - `NFR-02`: `+4.27%` BD-Y thấp hơn ngưỡng `+6.5%` đến `+7.0%`, tốt hơn `x265-slow` trên cả 4/4 clip, RAM đỉnh bằng khoảng `40-51%` của `x265-slow`.
 
 ## 4. Bàn giao Sync 1 (`gen1-golden-model`)
