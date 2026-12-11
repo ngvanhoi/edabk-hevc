@@ -19,6 +19,7 @@ class CtuCompressor
 {
 public:
   virtual ~CtuCompressor() = default;
+  virtual bool usesCabacRdState() const { return true; }
   virtual void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) = 0;
 };
 

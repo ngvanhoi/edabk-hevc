@@ -96,9 +96,9 @@ void TrQuant::forwardBlock(const TuQuantParams& params, CPelBuf residual, CoeffB
   }
 }
 
-void TrQuant::forwardBlockTurbo(const TuQuantParams& params, const TurboRateTable& rateTable,
-                                CPelBuf residual, CoeffBuf coefficients, TCoeff& uiAbsSum,
-                                const QpParam& cQP)
+void TrQuant::forwardBlockFixedPoint(const TuQuantParams& params, const StaticRateTable& rateTable,
+                                     CPelBuf residual, CoeffBuf coefficients, TCoeff& uiAbsSum,
+                                     const QpParam& cQP)
 {
   EDABK_BENCH_INC_TU();
   assert(residual == coefficients);
@@ -127,7 +127,7 @@ void TrQuant::forwardBlockTurbo(const TuQuantParams& params, const TurboRateTabl
     forwardTransform2D(channelBitDepth, params.useDst, residual, transformed, maxLog2TrDynamicRange);
   }
 
-  quantFastIntRdoq(params, rateTable, transformed, coefficients, uiAbsSum, cQP);
+  quantIntRdoq(params, rateTable, transformed, coefficients, uiAbsSum, cQP);
 }
 
 void TrQuant::inverseBlock(const TuQuantParams& params, PelBuf residual, CCoeffBuf coefficients,

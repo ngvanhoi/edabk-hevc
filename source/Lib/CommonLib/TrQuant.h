@@ -2,7 +2,7 @@
 
 #include "QuantRDOQ.h"
 #include "Transform.h"
-#include "TurboQuant.h"
+#include "FixedPointQuant.h"
 
 class TrQuant : public QuantRDOQ
 {
@@ -19,9 +19,9 @@ public:
   void forwardBlock(const TuQuantParams& params, CPelBuf residual, CoeffBuf coefficients,
                     TCoeff& uiAbsSum, const QpParam& cQP);
 
-  void forwardBlockTurbo(const TuQuantParams& params, const TurboRateTable& rateTable,
-                         CPelBuf residual, CoeffBuf coefficients, TCoeff& uiAbsSum,
-                         const QpParam& cQP);
+  void forwardBlockFixedPoint(const TuQuantParams& params, const StaticRateTable& rateTable,
+                              CPelBuf residual, CoeffBuf coefficients, TCoeff& uiAbsSum,
+                              const QpParam& cQP);
 
   void inverseBlock(const TuQuantParams& params, PelBuf residual, CCoeffBuf coefficients,
                     const QpParam& cQP);

@@ -4,7 +4,7 @@
  * granted under this license.
  */
 
-#include "TurboQuant.h"
+#include "FixedPointQuant.h"
 
 #include "BenchCounters.h"
 #include "ChromaFormat.h"
@@ -45,7 +45,7 @@ inline int64_t errToDistCost(int64_t err, Int qBits8)
   return absErrQ8 * absErrQ8;
 }
 
-inline int32_t getICRateInt(const TurboRateTable& rateTable,
+inline int32_t getICRateInt(const StaticRateTable& rateTable,
                             UInt                  uiAbsLevel,
                             UShort                ui16CtxNumOne,
                             UShort                ui16CtxNumAbs,
@@ -120,7 +120,7 @@ inline int32_t getICRateInt(const TurboRateTable& rateTable,
   return iRate;
 }
 
-inline UInt getCodedLevelInt(const TurboRateTable& rateTable,
+inline UInt getCodedLevelInt(const StaticRateTable& rateTable,
                              uint64_t              lamPerBit,
                              int64_t&              codedCost,
                              int64_t               codedCost0,
@@ -179,7 +179,7 @@ inline UInt getCodedLevelInt(const TurboRateTable& rateTable,
   return bestAbsLevel;
 }
 
-inline int64_t getRateLastCost(const TurboRateTable& rateTable,
+inline int64_t getRateLastCost(const StaticRateTable& rateTable,
                                uint64_t              lamPerBit,
                                UInt                  sizeIdx,
                                UInt                  posX,
@@ -202,7 +202,7 @@ inline int64_t getRateLastCost(const TurboRateTable& rateTable,
 
 } // namespace
 
-void TurboRateTable::initForIntraQp(Int qp)
+void StaticRateTable::initForIntraQp(Int qp)
 {
   assert(qp >= 0 && qp <= 51);
   Ctx ctx;
@@ -282,10 +282,55 @@ void TurboRateTable::initForIntraQp(Int qp)
     levelAbsBits[ctxIdx][0]   = model.getEntropyBits(0);
     levelAbsBits[ctxIdx][1]   = model.getEntropyBits(1);
   }
+
+  for (UInt ctxIdx = 0; ctxIdx < NUM_SPLIT_FLAG_CTX; ++ctxIdx)
+  {
+    const BinProbModel& model = ctx[ContextSetCfg::SplitFlag(static_cast<uint16_t>(ctxIdx))];
+    splitFlagBits[ctxIdx][0]  = model.getEntropyBits(0);
+    splitFlagBits[ctxIdx][1]  = model.getEntropyBits(1);
+  }
+
+  {
+    const BinProbModel& partModel = ctx[ContextSetCfg::PartSize(0)];
+    partSizeBits[0]               = partModel.getEntropyBits(0);
+    partSizeBits[1]               = partModel.getEntropyBits(1);
+
+    const BinProbModel& lumaModel = ctx[ContextSetCfg::IntraLumaPredMode(0)];
+    intraLumaPredModeBits[0]      = lumaModel.getEntropyBits(0);
+    intraLumaPredModeBits[1]      = lumaModel.getEntropyBits(1);
+
+    const BinProbModel& chromaModel = ctx[ContextSetCfg::IntraChromaPredMode(0)];
+    intraChromaPredModeBits[0]      = chromaModel.getEntropyBits(0);
+    intraChromaPredModeBits[1]      = chromaModel.getEntropyBits(1);
+  }
+
+  for (UInt ctxIdx = 0; ctxIdx < NUM_TRANS_SUBDIV_FLAG_CTX; ++ctxIdx)
+  {
+    const BinProbModel& model      = ctx[ContextSetCfg::TransSubdivFlag(static_cast<uint16_t>(ctxIdx))];
+    transSubdivFlagBits[ctxIdx][0] = model.getEntropyBits(0);
+    transSubdivFlagBits[ctxIdx][1] = model.getEntropyBits(1);
+  }
+
+  for (UInt ch = 0; ch < MAX_NUM_CHANNEL_TYPE; ++ch)
+  {
+    const BinProbModel& model = ctx[ContextSetCfg::TransformSkip(static_cast<uint16_t>(ch))];
+    transformSkipBits[ch][0]  = model.getEntropyBits(0);
+    transformSkipBits[ch][1]  = model.getEntropyBits(1);
+  }
+
+  {
+    const BinProbModel& saoMergeModel = ctx[ContextSetCfg::SaoMerge(0)];
+    saoMergeBits[0]                   = saoMergeModel.getEntropyBits(0);
+    saoMergeBits[1]                   = saoMergeModel.getEntropyBits(1);
+
+    const BinProbModel& saoTypeModel = ctx[ContextSetCfg::SaoTypeIdx(0)];
+    saoTypeIdxBits[0]                = saoTypeModel.getEntropyBits(0);
+    saoTypeIdxBits[1]                = saoTypeModel.getEntropyBits(1);
+  }
 }
 
-void quantFastIntRdoq(const TuQuantParams&  params,
-                      const TurboRateTable& rateTable,
+void quantIntRdoq(const TuQuantParams&  params,
+                      const StaticRateTable& rateTable,
                       CCoeffBuf             source,
                       CoeffBuf              destination,
                       TCoeff&               uiAbsSum,
@@ -301,7 +346,7 @@ void quantFastIntRdoq(const TuQuantParams&  params,
   const UInt        sizeIdx      = uiLog2TrSize - 2u;
 
   assert(compID < MAX_NUM_COMPONENT);
-  assert(uiWidth == uiHeight && sizeIdx < TurboRateTable::kNumTuSizeLevels);
+  assert(uiWidth == uiHeight && sizeIdx < StaticRateTable::kNumTuSizeLevels);
 
   const Bool extendedPrecision     = params.extendedPrecision;
   const Int  maxLog2TrDynamicRange = params.maxLog2TrDynamicRange;
@@ -347,7 +392,7 @@ void quantFastIntRdoq(const TuQuantParams&  params,
 
   std::memset(piDstCoeff, 0, sizeof(TCoeff) * uiMaxNumCoeff);
 
-  const uint64_t lamPerBit = TurboQuantConst::kRdoqLambdaPerBit[static_cast<size_t>(cQP.rem)];
+  const uint64_t lamPerBit = FixedPointQuantConst::kRdoqLambdaPerBit[static_cast<size_t>(cQP.rem)];
   const TCoeff   entropyCodingMinimum = -(1 << maxLog2TrDynamicRange);
   const TCoeff   entropyCodingMaximum = (1 << maxLog2TrDynamicRange) - 1;
 
@@ -620,7 +665,7 @@ void quantFastIntRdoq(const TuQuantParams&  params,
   // Step D: Integer RDOQ Sign Data Hiding.
   if (params.signDataHiding && uiAbsSum >= 2)
   {
-    const int64_t rdFactor = TurboQuantConst::kSdhRdFactor[static_cast<size_t>(cQP.rem)];
+    const int64_t rdFactor = FixedPointQuantConst::kSdhRdFactor[static_cast<size_t>(cQP.rem)];
     Int           lastCG   = -1;
 
     for (Int subSet = static_cast<Int>(uiMaxNumCoeff - 1u) >> MLS_CG_SIZE; subSet >= 0; --subSet)

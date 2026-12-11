@@ -4,10 +4,8 @@
  * granted under this license.
  */
 
-#include "TurboEncCu.h"
+#include "FlatEncCu.h"
 
-#include "BinEncoder.h"
-#include "CABACWriter.h"
 #include "CommonLib/BenchCounters.h"
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/ContextModelling.h"
@@ -20,6 +18,7 @@
 #include "CommonLib/Slice.h"
 #include "CommonLib/TrQuant.h"
 #include "CommonLib/UnitTools.h"
+#include "StaticRateEstimator.h"
 
 #include <algorithm>
 #include <array>
@@ -200,26 +199,13 @@ void getAllowedChromaDirs(UInt lumaMode, UInt uiModeList[NUM_CHROMA_MODE])
   }
 }
 
-void loadCabac(CabacRdState& cabacRd, uint32_t depth, Int slot)
-{
-  cabacRd.goOn.load(cabacRd.levels[depth][slot]);
-}
-
-void storeCabac(CabacRdState& cabacRd, uint32_t depth, Int slot)
-{
-  cabacRd.goOn.store(cabacRd.levels[depth][slot]);
-}
-
-void copyCabac(CabacRdState& cabacRd, uint32_t dstDepth, Int dstSlot, uint32_t srcDepth, Int srcSlot)
-{
-  cabacRd.levels[dstDepth][dstSlot].load(cabacRd.levels[srcDepth][srcSlot]);
-}
-
 } // namespace
 
-TurboEncCu::TurboEncCu(TrQuant& trQuant,
-                       bool     enableAllZeroEarlyStop)
+FlatEncCu::FlatEncCu(TrQuant&               trQuant,
+                     const StaticRateTable& rateTable,
+                     bool                   enableAllZeroEarlyStop)
   : m_trQuant(trQuant)
+  , m_rateTable(rateTable)
   , m_enableAllZeroEarlyStop(enableAllZeroEarlyStop)
 {
   for (uint32_t d = 0; d < kMaxCuDepth; ++d)
@@ -238,7 +224,7 @@ TurboEncCu::TurboEncCu(TrQuant& trQuant,
   m_publishCu.rqt.nodes.reserve(kMaxRqtNodesPerCtu);
 }
 
-void TurboEncCu::precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea)
+void FlatEncCu::precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea)
 {
   const Area clipped = ctuArea.clipTo(static_cast<uint32_t>(pic.picWidth), static_cast<uint32_t>(pic.picHeight));
   m_ctuClipW         = clipped.width;
@@ -279,7 +265,7 @@ void TurboEncCu::precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea)
   }
 }
 
-void TurboEncCu::computeBlockEdgeMetrics(uint32_t lx,
+void FlatEncCu::computeBlockEdgeMetrics(uint32_t lx,
                                          uint32_t ly,
                                          uint32_t blockSize,
                                          uint32_t log2BlockSize,
@@ -393,7 +379,7 @@ void TurboEncCu::computeBlockEdgeMetrics(uint32_t lx,
 }
 
 // Returns true when global/local source-luma edge homogeneity justifies skipping split (Min & Cheung, IEEE TCSVT 2015).
-bool TurboEncCu::shouldSkipCuSplitByEdge(const Area&     cuArea,
+bool FlatEncCu::shouldSkipCuSplitByEdge(const Area&     cuArea,
                                          const Position& ctuOrig,
                                          uint32_t        depth,
                                          Int             qp) const
@@ -452,17 +438,14 @@ bool TurboEncCu::shouldSkipCuSplitByEdge(const Area&     cuArea,
   return false;
 }
 
-void TurboEncCu::addSplitFlagCost(const Picture& pic,
-                                  const Slice&   slice,
-                                  CabacRdState&  cabacRd,
-                                  const Area&    cuArea,
-                                  uint32_t       depth,
-                                  bool           splitFlag,
-                                  UInt&          totalBits,
-                                  UInt&          totalBins)
+void FlatEncCu::addSplitFlagFracBits(const Picture& pic,
+                                      const Slice&   slice,
+                                      const Area&    cuArea,
+                                      uint32_t       depth,
+                                      bool           splitFlag,
+                                      uint64_t&      totalFracBits)
 {
   const UInt maxDiff = slice.sps.log2DiffMaxMinCodingBlockSize;
-  cabacRd.goOn.resetBits();
   if (depth < maxDiff)
   {
     const UInt ctuRsAddr = (static_cast<UInt>(cuArea.y) / pic.ctuHeight) * pic.widthInCtus +
@@ -472,13 +455,11 @@ void TurboEncCu::addSplitFlagCost(const Picture& pic,
                                            static_cast<uint8_t>(depth),
                                            slice.sliceCurStartCtuTsAddr,
                                            pic.tileIdxMap[ctuRsAddr]);
-    CABACWriter(cabacRd.goOn).codeSplitFlag(splitFlag, ctx);
+    totalFracBits += StaticRateEstimator::estimateSplitFlagFracBits(m_rateTable, splitFlag, ctx);
   }
-  totalBits += cabacRd.goOn.getNumWrittenBits();
-  totalBins += cabacRd.goOn.getBinsCoded();
 }
 
-void TurboEncCu::initIntraPattern(const Picture&    pic,
+void FlatEncCu::initIntraPattern(const Picture&    pic,
                                   const Slice&      slice,
                                   ComponentID       compID,
                                   const Area&       tbLumaArea,
@@ -519,11 +500,10 @@ void TurboEncCu::initIntraPattern(const Picture&    pic,
   }
 }
 
-Int TurboEncCu::selectLumaRoughModesTopK(const Picture& pic,
+Int FlatEncCu::selectLumaRoughModesTopK(const Picture& pic,
                                          const Slice&   slice,
                                          const Area&    puArea,
                                          CPelBuf        origPu,
-                                         CabacRdState&  cabacRd,
                                          UInt           outModes[FAST_UDI_MAX_RDMODE_NUM],
                                          Int            outMpm[NUM_MOST_PROBABLE_MODES])
 {
@@ -561,10 +541,9 @@ Int TurboEncCu::selectLumaRoughModesTopK(const Picture& pic,
                                                         pic.chromaFormat, slice.sps.intraSmoothingDisabled);
     predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf, uiMode, CHANNEL_TYPE_LUMA, bitDepth, true);
 
-    const Distortion uiSad    = RdCost::calcHad(bitDepth, origPu, predBuf);
-    const UInt       modeBits = CABACWriter(cabacRd.goOn).estimateLumaModeBits(
-      cabacRd.levels[m_trialCu.cuDepth][CI_CURR_BEST], uiMode, outMpm);
-    const uint64_t cost = FixedPointRdCost::calcRmdCostQ12(uiSad, modeBits, slice.sliceQp);
+    const Distortion uiSad        = RdCost::calcHad(bitDepth, origPu, predBuf);
+    const uint32_t   modeFracBits = StaticRateEstimator::estimateLumaModeFracBits(m_rateTable, uiMode, outMpm);
+    const uint64_t   cost         = FixedPointRdCost::calcRmdCostFracBitsQ12(uiSad, modeFracBits, slice.sliceQp);
 
     updateCandList(uiMode, cost, UInt(k), outModes, candCostList);
   }
@@ -572,19 +551,18 @@ Int TurboEncCu::selectLumaRoughModesTopK(const Picture& pic,
   return k;
 }
 
-void TurboEncCu::intraCodingTuBlock(Picture&      pic,
-                                         const Slice&  slice,
-                                         ComponentID   compID,
-                                         const Area&   tuLumaArea,
-                                         UInt          trDepthForCbfCtx,
-                                         bool          useTransformSkip,
-                                         CPelBuf       origBlk,
-                                         PelBuf        recoBlk,
-                                         CabacRdState& cabacRd,
-                                         TCoeff*       coeffOut,
-                                         bool&         cbfOut,
-                                         Distortion&   distOut,
-                                         Int           default0Save1Load2)
+void FlatEncCu::intraCodingTuBlock(Picture&     pic,
+                                    const Slice& slice,
+                                    ComponentID  compID,
+                                    const Area&  tuLumaArea,
+                                    UInt         trDepthForCbfCtx,
+                                    bool         useTransformSkip,
+                                    CPelBuf      origBlk,
+                                    PelBuf       recoBlk,
+                                    TCoeff*      coeffOut,
+                                    bool&        cbfOut,
+                                    Distortion&  distOut,
+                                    Int          default0Save1Load2)
 {
   const Bool        bIsLuma    = isLuma(compID);
   const ChannelType chType     = toChannelType(compID);
@@ -657,7 +635,7 @@ void TurboEncCu::intraCodingTuBlock(Picture&      pic,
   TCoeff         uiAbsSum = 0;
   const CoeffBuf coefficients(coeffOut, tuSize.width, tuSize);
   assert(!m_trQuant.useRDOQ() && !m_trQuant.useRDOQTS());
-  m_trQuant.forwardBlockTurbo(quantParams, m_rateTable, resiBuf, coefficients, uiAbsSum, cQP);
+  m_trQuant.forwardBlockFixedPoint(quantParams, m_rateTable, resiBuf, coefficients, uiAbsSum, cQP);
   assertQuantizedLevelRange(coeffOut, tuSize.area());
   cbfOut = (uiAbsSum > 0);
 
@@ -676,7 +654,7 @@ void TurboEncCu::intraCodingTuBlock(Picture&      pic,
   distOut += FixedPointRdCost::calcWeightedSse(bitDepth, recoBlk, origBlk, compID, m_trialCu.qp);
 }
 
-void TurboEncCu::buildDeterministicRqtDepth1(const Area& cuArea, PartSize partSize, UInt tuLog2Max)
+void FlatEncCu::buildDeterministicRqtDepth1(const Area& cuArea, PartSize partSize, UInt tuLog2Max)
 {
   auto& nodes = m_trialCu.rqt.nodes;
   nodes.clear();
@@ -750,20 +728,17 @@ void TurboEncCu::buildDeterministicRqtDepth1(const Area& cuArea, PartSize partSi
   }
 }
 
-void TurboEncCu::estIntraPredLuma(Picture&      pic,
-                                       const Slice&  slice,
-                                       uint32_t      cuDepth,
-                                       CabacRdState& cabacRd,
-                                       Distortion&   outDistY)
+void FlatEncCu::estIntraPredLuma(Picture&     pic,
+                                  const Slice& slice,
+                                  uint32_t     cuDepth,
+                                  Distortion&  outDistY)
 {
   const UInt numPUs     = m_trialCu.numPUs;
   Distortion totalDistY = 0;
 
-  IntraCoeffSource coeffSrc;
-  coeffSrc.useRealCoeff            = true;
-  coeffSrc.realCoeff[COMPONENT_Y]  = m_trialCoeffs.y.data();
-  coeffSrc.realCoeff[COMPONENT_Cb] = m_trialCoeffs.cb.data();
-  coeffSrc.realCoeff[COMPONENT_Cr] = m_trialCoeffs.cr.data();
+  const std::array<const TCoeff*, MAX_NUM_COMPONENT> compCoeffs = {
+    m_trialCoeffs.y.data(), m_trialCoeffs.cb.data(), m_trialCoeffs.cr.data()
+  };
 
   std::array<PuLeafFlags, kMaxRqtNodesPerCtu> bestLeafFlags{};
 
@@ -780,7 +755,7 @@ void TurboEncCu::estIntraPredLuma(Picture&      pic,
 
     Int  lumaPred[NUM_MOST_PROBABLE_MODES] = { -1, -1, -1 };
     UInt rdModeList[FAST_UDI_MAX_RDMODE_NUM]{};
-    const Int numModes = selectLumaRoughModesTopK(pic, slice, puArea, origPu, cabacRd, rdModeList, lumaPred);
+    const Int numModes = selectLumaRoughModesTopK(pic, slice, puArea, origPu, rdModeList, lumaPred);
 
     std::array<uint16_t, kMaxRqtNodesPerCtu> puLeaves{};
     uint16_t                                 numPuLeaves = 0;
@@ -809,7 +784,6 @@ void TurboEncCu::estIntraPredLuma(Picture&      pic,
     {
       const UInt candMode = rdModeList[modeIdx];
       m_trialCu.pus[puIdx].lumaIntraMode = static_cast<uint8_t>(candMode);
-      loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
 
       Distortion modeDistY = 0;
       for (uint16_t li = 0; li < numPuLeaves; ++li)
@@ -817,7 +791,6 @@ void TurboEncCu::estIntraPredLuma(Picture&      pic,
         RQTNode&     node       = m_trialCu.rqt.nodes[puLeaves[li]];
         const Area&  nodeArea   = node.lumaArea;
         const Size   tuSize     = nodeArea.size();
-        const UInt   fullDepth  = cuDepth + node.trDepth;
         const Area   relTuArea(nodeArea.x - m_trialCu.lumaArea.x,
                                nodeArea.y - m_trialCu.lumaArea.y,
                                nodeArea.width,
@@ -835,9 +808,6 @@ void TurboEncCu::estIntraPredLuma(Picture&      pic,
 
         if (checkTs && numPuLeaves == 1u)
         {
-          assert(fullDepth < cabacRd.levels.size());
-          storeCabac(cabacRd, fullDepth, CI_QT_TRAFO_ROOT);
-
           uint64_t   bestTsCost   = FixedPointRdCost::kMaxCost;
           Distortion bestTsDist   = 0;
           bool       bestTsCbf    = false;
@@ -849,28 +819,28 @@ void TurboEncCu::estIntraPredLuma(Picture&      pic,
             Distortion distTmp = 0;
             bool       cbfTmp  = false;
             intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, (tsMode != 0),
-                                    origBlk, tempReco, cabacRd, coeffPtr, cbfTmp, distTmp, (tsMode == 0) ? 1 : 2);
+                               origBlk, tempReco, coeffPtr, cbfTmp, distTmp, (tsMode == 0) ? 1 : 2);
             node.tb[COMPONENT_Y].cbf           = cbfTmp;
             node.tb[COMPONENT_Y].transformSkip = (tsMode != 0);
 
             uint64_t costTmp = FixedPointRdCost::kMaxCost;
             if (!(tsMode == 1 && !cbfTmp))
             {
-              UInt bitsTmp = 0;
+              uint32_t fracBitsTmp = 0u;
               if (m_trialCu.partSize == SIZE_NxN)
               {
                 m_puEstCu              = m_trialCu;
                 m_puEstCu.rqt.nodes.resize(1);
                 m_puEstCu.rqt.nodes[0] = node;
-                bitsTmp = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
-                  m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, coeffSrc);
+                fracBitsTmp = StaticRateEstimator::estimateIntraSubtreeFracBits(
+                  m_rateTable, m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, compCoeffs);
               }
               else
               {
-                bitsTmp = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
-                  m_trialCu, slice, true, false, true, 0, lumaPred, coeffSrc);
+                fracBitsTmp = StaticRateEstimator::estimateIntraSubtreeFracBits(
+                  m_rateTable, m_trialCu, slice, true, false, true, 0, lumaPred, compCoeffs);
               }
-              costTmp = FixedPointRdCost::calcRdCostQ16(bitsTmp, distTmp, m_trialCu.qp);
+              costTmp = FixedPointRdCost::calcRdCostFracBitsQ16(fracBitsTmp, distTmp, m_trialCu.qp);
             }
 
             if (costTmp < bestTsCost)
@@ -885,13 +855,7 @@ void TurboEncCu::estIntraPredLuma(Picture&      pic,
                 const size_t tuPels = tuSize.area();
                 std::memcpy(m_bestTuCoeff.data(), coeffPtr, tuPels * sizeof(TCoeff));
                 PelBuf(m_bestTuReco.data(), static_cast<ptrdiff_t>(tuSize.width), tuSize).copyFrom(tempReco);
-                storeCabac(cabacRd, fullDepth, CI_TEMP_BEST);
               }
-            }
-
-            if (tsMode == 0)
-            {
-              loadCabac(cabacRd, fullDepth, CI_QT_TRAFO_ROOT);
             }
           }
 
@@ -903,7 +867,6 @@ void TurboEncCu::estIntraPredLuma(Picture&      pic,
             std::memcpy(coeffPtr, m_bestTuCoeff.data(), tuPels * sizeof(TCoeff));
             const CPelBuf savedView(m_bestTuReco.data(), static_cast<ptrdiff_t>(tuSize.width), tuSize);
             pic.recBuf(COMPONENT_Y).subBuf(nodeArea).copyFrom(savedView);
-            loadCabac(cabacRd, fullDepth, CI_TEMP_BEST);
           }
           modeDistY += bestTsDist;
         }
@@ -912,31 +875,30 @@ void TurboEncCu::estIntraPredLuma(Picture&      pic,
           Distortion distTmp = 0;
           bool       cbfTmp  = false;
           intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, false,
-                                  origBlk, tempReco, cabacRd, coeffPtr, cbfTmp, distTmp, 0);
+                             origBlk, tempReco, coeffPtr, cbfTmp, distTmp, 0);
           node.tb[COMPONENT_Y].cbf           = cbfTmp;
           node.tb[COMPONENT_Y].transformSkip = false;
           modeDistY += distTmp;
         }
       }
 
-      loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
-      UInt modeBits = 0;
+      uint32_t modeFracBits = 0u;
       if (m_trialCu.partSize == SIZE_NxN)
       {
         const RQTNode& leafNode = m_trialCu.rqt.nodes[puLeaves[0]];
         m_puEstCu               = m_trialCu;
         m_puEstCu.rqt.nodes.resize(1);
         m_puEstCu.rqt.nodes[0] = leafNode;
-        modeBits = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
-          m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, coeffSrc);
+        modeFracBits = StaticRateEstimator::estimateIntraSubtreeFracBits(
+          m_rateTable, m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, compCoeffs);
       }
       else
       {
-        modeBits = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
-          m_trialCu, slice, true, false, true, 0, lumaPred, coeffSrc);
+        modeFracBits = StaticRateEstimator::estimateIntraSubtreeFracBits(
+          m_rateTable, m_trialCu, slice, true, false, true, 0, lumaPred, compCoeffs);
       }
 
-      const uint64_t modeCost = FixedPointRdCost::calcRdCostQ16(modeBits, modeDistY, m_trialCu.qp);
+      const uint64_t modeCost = FixedPointRdCost::calcRdCostFracBitsQ16(modeFracBits, modeDistY, m_trialCu.qp);
       if (modeCost < bestPuCost)
       {
         bestPuCost  = modeCost;
@@ -969,19 +931,17 @@ void TurboEncCu::estIntraPredLuma(Picture&      pic,
     pic.recBuf(COMPONENT_Y).subBuf(puArea).copyFrom(savedPuReco);
   }
 
-  loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
   outDistY = totalDistY;
 }
 
-void TurboEncCu::estIntraPredChroma(Picture&      pic,
-                                         const Slice&  slice,
-                                         uint32_t      cuDepth,
-                                         CabacRdState& cabacRd,
-                                         Distortion&   outDistC)
+void FlatEncCu::estIntraPredChroma(Picture&     pic,
+                                    const Slice& slice,
+                                    uint32_t     cuDepth,
+                                    Distortion&  outDistC)
 {
-  const UInt numComps     = getNumberValidComponents(pic.chromaFormat);
-  const Size chromaCuSize = lumaToChroma420(m_trialCu.lumaArea.size());
-  const Area relCuArea(0, 0, m_trialCu.lumaArea.width, m_trialCu.lumaArea.height);
+  const UInt   numComps     = getNumberValidComponents(pic.chromaFormat);
+  const Size   chromaCuSize = lumaToChroma420(m_trialCu.lumaArea.size());
+  const Area   relCuArea(0, 0, m_trialCu.lumaArea.width, m_trialCu.lumaArea.height);
   const size_t chromaCuPels = chromaCuSize.area();
 
   UInt uiModeList[NUM_CHROMA_MODE]{};
@@ -998,11 +958,9 @@ void TurboEncCu::estIntraPredChroma(Picture&      pic,
     getAllowedChromaDirs(m_trialCu.pus[0].lumaIntraMode, uiModeList);
   }
 
-  IntraCoeffSource coeffSrc;
-  coeffSrc.useRealCoeff            = true;
-  coeffSrc.realCoeff[COMPONENT_Y]  = m_trialCoeffs.y.data();
-  coeffSrc.realCoeff[COMPONENT_Cb] = m_trialCoeffs.cb.data();
-  coeffSrc.realCoeff[COMPONENT_Cr] = m_trialCoeffs.cr.data();
+  const std::array<const TCoeff*, MAX_NUM_COMPONENT> compCoeffs = {
+    m_trialCoeffs.y.data(), m_trialCoeffs.cb.data(), m_trialCoeffs.cr.data()
+  };
 
   std::array<ChromaNodeFlags, kMaxRqtNodesPerCtu> bestChromaFlags{};
   const size_t                                    numNodes = m_trialCu.rqt.nodes.size();
@@ -1013,8 +971,6 @@ void TurboEncCu::estIntraPredChroma(Picture&      pic,
 
   for (Int uiMode = 0; uiMode < numChromaModes; ++uiMode)
   {
-    loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
-
     Distortion uiDist         = 0;
     m_trialCu.chromaIntraMode = static_cast<uint8_t>(uiModeList[uiMode]);
 
@@ -1026,13 +982,12 @@ void TurboEncCu::estIntraPredChroma(Picture&      pic,
         continue;
       }
 
-      const UInt fullDepth     = cuDepth + node.trDepth + (node.isSplit ? 1u : 0u);
       const UInt trDepthCbfCtx = node.trDepth + (node.isSplit ? 1u : 0u);
       const Area relLumaArea(node.lumaArea.x - m_trialCu.lumaArea.x,
                              node.lumaArea.y - m_trialCu.lumaArea.y,
                              node.lumaArea.width,
                              node.lumaArea.height);
-      const Size chromaSize = node.tb[COMPONENT_Cb].tbSize;
+      const Size   chromaSize = node.tb[COMPONENT_Cb].tbSize;
       const size_t chromaPels = chromaSize.area();
 
       Bool checkTransformSkip = slice.pps.useTransformSkip &&
@@ -1068,9 +1023,6 @@ void TurboEncCu::estIntraPredChroma(Picture&      pic,
         const CPelBuf       origBlk   = m_orig[cuDepth].subPlaneBuf(compID, relLumaArea);
         PelBuf              recoBlk   = m_tempRec[cuDepth]->subPlaneBuf(compID, relLumaArea);
 
-        assert(fullDepth < cabacRd.levels.size());
-        storeCabac(cabacRd, fullDepth, CI_QT_TRAFO_ROOT);
-
         uint64_t   singleCostBest        = FixedPointRdCost::kMaxCost;
         Int        bestModeId            = 0;
         Distortion singleDistC           = 0;
@@ -1087,7 +1039,7 @@ void TurboEncCu::estIntraPredChroma(Picture&      pic,
           Distortion singleDistCTmp = 0;
           bool       leafCbfTmp     = false;
           intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, (tsMode != 0),
-                                  origBlk, recoBlk, cabacRd, candCoeff, leafCbfTmp, singleDistCTmp, default0Save1Load2);
+                             origBlk, recoBlk, candCoeff, leafCbfTmp, singleDistCTmp, default0Save1Load2);
 
           slot.cbf           = leafCbfTmp;
           slot.transformSkip = (tsMode != 0);
@@ -1099,10 +1051,10 @@ void TurboEncCu::estIntraPredChroma(Picture&      pic,
           }
           else if (!isOneMode)
           {
-            const UInt bitsTmp = CABACWriter(cabacRd.goOn).estimateIntraChromaBlockBits(
-              m_trialCu, compID, slot.cbf, slot.transformSkip,
-              CCoeffBuf(candCoeff, static_cast<ptrdiff_t>(chromaSize.width), chromaSize), slice, 0u);
-            singleCostTmp = FixedPointRdCost::calcRdCostQ16(bitsTmp, singleDistCTmp, m_trialCu.qp);
+            const uint32_t fracBitsTmp = StaticRateEstimator::estimateIntraChromaBlockFracBits(
+              m_rateTable, m_trialCu, compID, slot.cbf, slot.transformSkip,
+              CCoeffBuf(candCoeff, static_cast<ptrdiff_t>(chromaSize.width), chromaSize), slice);
+            singleCostTmp = FixedPointRdCost::calcRdCostFracBitsQ16(fracBitsTmp, singleDistCTmp, m_trialCu.qp);
           }
 
           if (singleCostTmp < singleCostBest)
@@ -1117,13 +1069,7 @@ void TurboEncCu::estIntraPredChroma(Picture&      pic,
             {
               std::memcpy(m_bestTuCoeff.data(), candCoeff, chromaPels * sizeof(TCoeff));
               PelBuf(m_bestTuReco.data(), static_cast<ptrdiff_t>(chromaSize.width), chromaSize).copyFrom(recoBlk);
-              storeCabac(cabacRd, fullDepth, CI_TEMP_BEST);
             }
-          }
-
-          if (!isOneMode && !isLastMode)
-          {
-            loadCabac(cabacRd, fullDepth, CI_QT_TRAFO_ROOT);
           }
         }
 
@@ -1136,22 +1082,16 @@ void TurboEncCu::estIntraPredChroma(Picture&      pic,
 
           slot.cbf           = singleCbfC;
           slot.transformSkip = bestTransformSkipMode;
-          loadCabac(cabacRd, fullDepth, CI_TEMP_BEST);
         }
 
         uiDist += singleDistC;
       }
     }
 
-    if (slice.pps.useTransformSkip)
-    {
-      loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
-    }
-
-    const Int  dummyPred[NUM_MOST_PROBABLE_MODES] = {};
-    const UInt uiBits = CABACWriter(cabacRd.goOn).estimateIntraSubtreeBits(
-      m_trialCu, slice, false, true, true, -1, dummyPred, coeffSrc);
-    const uint64_t dCost = FixedPointRdCost::calcRdCostQ16(uiBits, uiDist, m_trialCu.qp);
+    const Int      dummyPred[NUM_MOST_PROBABLE_MODES] = {};
+    const uint32_t fracBits = StaticRateEstimator::estimateIntraSubtreeFracBits(
+      m_rateTable, m_trialCu, slice, false, true, true, -1, dummyPred, compCoeffs);
+    const uint64_t dCost = FixedPointRdCost::calcRdCostFracBitsQ16(fracBits, uiDist, m_trialCu.qp);
 
     if (dCost < bestCost)
     {
@@ -1203,18 +1143,16 @@ void TurboEncCu::estIntraPredChroma(Picture&      pic,
     pic.recBuf(compID).subBuf(lumaToComponent420(m_trialCu.lumaArea, compID)).copyFrom(savedView);
   }
 
-  loadCabac(cabacRd, cuDepth, CI_CURR_BEST);
   outDistC = bestDist;
 }
 
-void TurboEncCu::checkIntraMode(Picture&      pic,
-                                     const Slice&  slice,
-                                     UInt          ctuRsAddr,
-                                     uint32_t      depth,
-                                     PartSize      partSize,
-                                     CabacRdState& cabacRd,
-                                     CuStackFrame& frame,
-                                     bool&         outAllZero)
+void FlatEncCu::checkIntraMode(Picture&      pic,
+                                const Slice&  slice,
+                                UInt          ctuRsAddr,
+                                uint32_t      depth,
+                                PartSize      partSize,
+                                CuStackFrame& frame,
+                                bool&         outAllZero)
 {
   const Area& cuArea = frame.cuArea;
 
@@ -1258,7 +1196,7 @@ void TurboEncCu::checkIntraMode(Picture&      pic,
   buildDeterministicRqtDepth1(cuArea, partSize, slice.sps.quadtreeTULog2MaxSize);
 
   Distortion distY = 0;
-  estIntraPredLuma(pic, slice, depth, cabacRd, distY);
+  estIntraPredLuma(pic, slice, depth, distY);
 
   {
     const Area localArea(0, 0, cuArea.width, cuArea.height);
@@ -1268,7 +1206,7 @@ void TurboEncCu::checkIntraMode(Picture&      pic,
   Distortion distC = 0;
   if (pic.chromaFormat != CHROMA_400)
   {
-    estIntraPredChroma(pic, slice, depth, cabacRd, distC);
+    estIntraPredChroma(pic, slice, depth, distC);
   }
   const Distortion totalDist = distY + distC;
 
@@ -1284,26 +1222,19 @@ void TurboEncCu::checkIntraMode(Picture&      pic,
     }
   }
 
-  IntraCoeffSource coeffs;
-  coeffs.useRealCoeff            = true;
-  coeffs.realCoeff[COMPONENT_Y]  = m_trialCoeffs.y.data();
-  coeffs.realCoeff[COMPONENT_Cb] = m_trialCoeffs.cb.data();
-  coeffs.realCoeff[COMPONENT_Cr] = m_trialCoeffs.cr.data();
+  const std::array<const TCoeff*, MAX_NUM_COMPONENT> compCoeffs = {
+    m_trialCoeffs.y.data(), m_trialCoeffs.cb.data(), m_trialCoeffs.cr.data()
+  };
 
-  CABACWriter(cabacRd.goOn).estimateIntraCuBits(m_trialCu, slice, lumaPreds, coeffs);
-  storeCabac(cabacRd, depth, CI_TEMP_BEST);
-  const UInt     totalBits = cabacRd.goOn.getNumWrittenBits();
-  const UInt     totalBins = cabacRd.goOn.getBinsCoded();
-  const uint64_t totalCost = FixedPointRdCost::calcRdCostQ16(totalBits, totalDist, m_trialCu.qp);
+  const uint32_t totalFracBits = StaticRateEstimator::estimateIntraCuFracBits(m_rateTable, m_trialCu, slice, lumaPreds, compCoeffs);
+  const uint64_t totalCost     = FixedPointRdCost::calcRdCostFracBitsQ16(totalFracBits, totalDist, m_trialCu.qp);
 
   if (totalCost < frame.bestCost)
   {
-    frame.bestCost = totalCost;
-    frame.bestBits = totalBits;
-    frame.bestBins = totalBins;
-    frame.bestDist = totalDist;
+    frame.bestCost     = totalCost;
+    frame.bestFracBits = totalFracBits;
+    frame.bestDist     = totalDist;
     std::swap(m_bestRec[depth], m_tempRec[depth]);
-    copyCabac(cabacRd, depth, CI_NEXT_BEST, depth, CI_TEMP_BEST);
 
     std::memcpy(m_bestCoeff[depth]->y.data(), m_trialCoeffs.y.data(), lumaSamples * sizeof(TCoeff));
     std::memcpy(m_bestCoeff[depth]->cb.data(), m_trialCoeffs.cb.data(), chromaSamples * sizeof(TCoeff));
@@ -1349,7 +1280,7 @@ void TurboEncCu::checkIntraMode(Picture&      pic,
   }
 }
 
-void TurboEncCu::publishLeavesMetadataToPcs(Picture&            pic,
+void FlatEncCu::publishLeavesMetadataToPcs(Picture&            pic,
                                             uint32_t            ctuRsAddr,
                                             const Area&         regionArea,
                                             const CuStackFrame& frame)
@@ -1376,7 +1307,7 @@ void TurboEncCu::publishLeavesMetadataToPcs(Picture&            pic,
   }
 }
 
-void TurboEncCu::publishFinalCtuToPcs(Picture&            pic,
+void FlatEncCu::publishFinalCtuToPcs(Picture&            pic,
                                       uint32_t            ctuRsAddr,
                                       const Area&         ctuArea,
                                       const CuStackFrame& rootFrame,
@@ -1438,14 +1369,10 @@ void TurboEncCu::publishFinalCtuToPcs(Picture&            pic,
   }
 }
 
-void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd)
+void FlatEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd)
 {
+  (void)cabacRd;
   EDABK_BENCH_INC_CTU();
-  if (m_rateTableQp != slice.sliceQp)
-  {
-    m_rateTable.initForIntraQp(slice.sliceQp);
-    m_rateTableQp = slice.sliceQp;
-  }
   const Position ctuOrig   = pic.pcs.ctuOrigin(ctuRsAddr);
   const uint32_t picWidth  = static_cast<uint32_t>(pic.picWidth);
   const uint32_t picHeight = static_cast<uint32_t>(pic.picHeight);
@@ -1475,13 +1402,11 @@ void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, C
       f.parentAllZero  = false;
       f.nextChildIdx   = 0;
       f.bestCost       = FixedPointRdCost::kMaxCost;
-      f.bestBits       = 0;
-      f.bestBins       = 0;
+      f.bestFracBits   = 0;
       f.bestDist       = 0;
       f.bestLeafCount  = 0;
       f.bestRqtCount   = 0;
-      f.splitBits      = 0;
-      f.splitBins      = 0;
+      f.splitFracBits  = 0;
       f.splitDist      = 0;
       f.splitLeafCount = 0;
       f.splitRqtCount  = 0;
@@ -1503,20 +1428,18 @@ void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, C
       {
         skipCuSplitByEdge = shouldSkipCuSplitByEdge(f.cuArea, ctuOrig, d, slice.sliceQp);
         bool bestAllZero  = false;
-        checkIntraMode(pic, slice, ctuRsAddr, d, SIZE_2Nx2N, cabacRd, f, bestAllZero);
+        checkIntraMode(pic, slice, ctuRsAddr, d, SIZE_2Nx2N, f, bestAllZero);
 
         if (d == maxDiff && f.cuArea.width > (1u << slice.sps.quadtreeTULog2MinSize) &&
             !skipCuSplitByEdge && !(m_enableAllZeroEarlyStop && bestAllZero))
         {
-          checkIntraMode(pic, slice, ctuRsAddr, d, SIZE_NxN, cabacRd, f, bestAllZero);
+          checkIntraMode(pic, slice, ctuRsAddr, d, SIZE_NxN, f, bestAllZero);
         }
 
         if (f.bestCost != FixedPointRdCost::kMaxCost)
         {
-          loadCabac(cabacRd, d, CI_NEXT_BEST);
-          addSplitFlagCost(pic, slice, cabacRd, f.cuArea, d, false, f.bestBits, f.bestBins);
-          f.bestCost = FixedPointRdCost::calcRdCostQ16(f.bestBits, f.bestDist, slice.sliceQp);
-          storeCabac(cabacRd, d, CI_NEXT_BEST);
+          addSplitFlagFracBits(pic, slice, f.cuArea, d, false, f.bestFracBits);
+          f.bestCost      = FixedPointRdCost::calcRdCostFracBitsQ16(f.bestFracBits, f.bestDist, slice.sliceQp);
           f.parentAllZero = bestAllZero;
         }
       }
@@ -1537,8 +1460,6 @@ void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, C
       if (static_cast<uint32_t>(subArea.x) < picWidth && static_cast<uint32_t>(subArea.y) < picHeight)
       {
         const uint32_t nextDepth = d + 1u;
-        copyCabac(cabacRd, nextDepth, CI_CURR_BEST, (partIdx == 0u) ? d : nextDepth,
-                  (partIdx == 0u) ? CI_CURR_BEST : CI_NEXT_BEST);
 
         CuStackFrame& child   = m_stack[nextDepth];
         child.cuArea          = subArea;
@@ -1553,25 +1474,20 @@ void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, C
     bool splitWon = false;
     if (f.canSplit && !f.splitAborted)
     {
-      const uint32_t nextDepth = d + 1u;
-      loadCabac(cabacRd, nextDepth, CI_NEXT_BEST);
       if (!f.isBoundary)
       {
-        addSplitFlagCost(pic, slice, cabacRd, f.cuArea, d, true, f.splitBits, f.splitBins);
+        addSplitFlagFracBits(pic, slice, f.cuArea, d, true, f.splitFracBits);
       }
-      const uint64_t splitCost = FixedPointRdCost::calcRdCostQ16(f.splitBits, f.splitDist, slice.sliceQp);
-      storeCabac(cabacRd, d, CI_TEMP_BEST);
+      const uint64_t splitCost = FixedPointRdCost::calcRdCostFracBitsQ16(f.splitFracBits, f.splitDist, slice.sliceQp);
 
       if (splitCost < f.bestCost)
       {
-        splitWon   = true;
-        f.bestCost = splitCost;
-        f.bestBits = f.splitBits;
-        f.bestBins = f.splitBins;
-        f.bestDist = f.splitDist;
+        splitWon       = true;
+        f.bestCost     = splitCost;
+        f.bestFracBits = f.splitFracBits;
+        f.bestDist     = f.splitDist;
         std::swap(m_bestRec[d], m_tempRec[d]);
         std::swap(m_bestCoeff[d], m_splitCoeff[d]);
-        copyCabac(cabacRd, d, CI_NEXT_BEST, d, CI_TEMP_BEST);
 
         f.bestLeafCount = f.splitLeafCount;
         for (uint16_t i = 0; i < f.splitLeafCount; ++i)
@@ -1648,12 +1564,11 @@ void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, C
         m_tempRec[d - 1u]->subPlaneBuf(comp, dstLumaArea).copyFrom(m_bestRec[d]->planeBuf(comp));
       }
 
-      p.splitBits += f.bestBits;
-      p.splitBins += f.bestBins;
-      p.splitDist += f.bestDist;
+      p.splitFracBits += f.bestFracBits;
+      p.splitDist     += f.bestDist;
 
       if (!p.isBoundary && p.bestCost != FixedPointRdCost::kMaxCost &&
-          FixedPointRdCost::calcRdCostQ16(p.splitBits, p.splitDist, slice.sliceQp) >= p.bestCost)
+          FixedPointRdCost::calcRdCostFracBitsQ16(p.splitFracBits, p.splitDist, slice.sliceQp) >= p.bestCost)
       {
         p.splitAborted = true;
       }

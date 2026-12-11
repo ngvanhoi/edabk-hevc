@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Exhaustive CLI & I/O Regression Suite for edabk-hevc (132 cases).
+Exhaustive CLI & I/O Regression Suite for edabk-hevc (138 cases).
 
 Covers:
   - BASE (11): path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
@@ -9,7 +9,7 @@ Covers:
   - VAL  (39): domain bounds, interdependent CU/TU geometry, FrameRate, DBF offsets, SAO rates
   - IO   (15): missing/empty/truncated YUV, FrameSkip, output preservation, /dev/full, aliases
   - DIM  (11): 4:2:0 even/padding/CTU/MinCU boundary dimensions
-  - MODE (6) : --mode=exact|turbo validation and TAppDecoder bit-exact recon check
+  - MODE (6) : --mode=exact|fast validation and TAppDecoder bit-exact recon check
 """
 
 import argparse
@@ -531,10 +531,10 @@ def main() -> int:
 
         # 7. MODE (6)
         run_std_case("MODE-01", "MODE", "64x64 --mode=exact encodes & HM decodes exact", ["--mode=exact"], expect_rc_zero=True, verify_hm=True)
-        run_std_case("MODE-02", "MODE", "64x64 --mode=turbo encodes & HM decodes exact recon", ["--mode=turbo"], expect_rc_zero=True, verify_hm=True)
-        run_std_case("MODE-03", "MODE", "66x66 --mode=turbo --ConformanceWindowMode=1 encodes & HM decodes exact recon", ["--mode=turbo", "--ConformanceWindowMode=1"], expect_rc_zero=True, w=66, h=66, in_file=yuv_66_1f, verify_hm=True)
-        run_std_case("MODE-04", "MODE", "64x64 --mode=turbo --MaxPartitionDepth=3 encodes & HM decodes exact recon", ["--mode=turbo", "--MaxPartitionDepth=3"], expect_rc_zero=True, verify_hm=True)
-        run_std_case("MODE-05", "MODE", "64x64 --mode=turbo --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=turbo", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
+        run_std_case("MODE-02", "MODE", "64x64 --mode=fast encodes & HM decodes exact recon", ["--mode=fast"], expect_rc_zero=True, verify_hm=True)
+        run_std_case("MODE-03", "MODE", "66x66 --mode=fast --ConformanceWindowMode=1 encodes & HM decodes exact recon", ["--mode=fast", "--ConformanceWindowMode=1"], expect_rc_zero=True, w=66, h=66, in_file=yuv_66_1f, verify_hm=True)
+        run_std_case("MODE-04", "MODE", "64x64 --mode=fast --MaxPartitionDepth=3 encodes & HM decodes exact recon", ["--mode=fast", "--MaxPartitionDepth=3"], expect_rc_zero=True, verify_hm=True)
+        run_std_case("MODE-05", "MODE", "64x64 --mode=fast --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=fast", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False)
 
         passed_count = sum(1 for r in results if r["passed"])

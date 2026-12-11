@@ -4,12 +4,12 @@
  * granted under this license.
  */
 
-#ifndef EDABK_HEVC_ENCODERLIB_TURBOENCCU_H
-#define EDABK_HEVC_ENCODERLIB_TURBOENCCU_H
+#ifndef EDABK_HEVC_ENCODERLIB_FLATENCCU_H
+#define EDABK_HEVC_ENCODERLIB_FLATENCCU_H
 
 #include "CommonLib/Buffer.h"
 #include "CommonLib/CommonDef.h"
-#include "CommonLib/TurboQuant.h"
+#include "CommonLib/FixedPointQuant.h"
 #include "CommonLib/Unit.h"
 #include "EncSlice.h"
 
@@ -21,8 +21,8 @@ class Slice;
 class TrQuant;
 struct CabacRdState;
 
-/// Flat, non-recursive, zero-heap CTU/CU Intra encoder for --mode=turbo (Issue #11/#12).
-class TurboEncCu : public CtuCompressor
+/// Flat, non-recursive, zero-heap, CABAC-free CTU/CU Intra encoder for --mode=fast (Issue #11/#12/#13).
+class FlatEncCu : public CtuCompressor
 {
 public:
   static constexpr uint32_t kMaxCuDepth        = 4u;
@@ -32,9 +32,11 @@ public:
   static constexpr uint32_t kCtuChromaPels     = kCtuLumaPels >> 2;
   static constexpr uint32_t kRefSpan           = 2u * MAX_CU_SIZE + 1u;
 
-  explicit TurboEncCu(TrQuant& trQuant,
-                      bool     enableAllZeroEarlyStop = true);
+  FlatEncCu(TrQuant&               trQuant,
+            const StaticRateTable& rateTable,
+            bool                   enableAllZeroEarlyStop = true);
 
+  bool usesCabacRdState() const override { return false; }
   void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) override;
 
 private:
@@ -123,14 +125,12 @@ private:
     uint8_t                                       nextChildIdx   = 0;
 
     uint64_t                                      bestCost       = UINT64_MAX;
-    UInt                                          bestBits       = 0;
-    UInt                                          bestBins       = 0;
+    uint64_t                                      bestFracBits   = 0;
     Distortion                                    bestDist       = 0;
     uint16_t                                      bestLeafCount  = 0;
     uint16_t                                      bestRqtCount   = 0;
 
-    UInt                                          splitBits      = 0;
-    UInt                                          splitBins      = 0;
+    uint64_t                                      splitFracBits  = 0;
     Distortion                                    splitDist      = 0;
     uint16_t                                      splitLeafCount = 0;
     uint16_t                                      splitRqtCount  = 0;
@@ -146,37 +146,33 @@ private:
                       UInt          ctuRsAddr,
                       uint32_t      depth,
                       PartSize      partSize,
-                      CabacRdState& cabacRd,
                       CuStackFrame& frame,
                       bool&         outAllZero);
 
   void buildDeterministicRqtDepth1(const Area& cuArea, PartSize partSize, UInt tuLog2Max);
 
-  void estIntraPredLuma(Picture&      pic,
-                        const Slice&  slice,
-                        uint32_t      cuDepth,
-                        CabacRdState& cabacRd,
-                        Distortion&   outDistY);
+  void estIntraPredLuma(Picture&     pic,
+                        const Slice& slice,
+                        uint32_t     cuDepth,
+                        Distortion&  outDistY);
 
-  void estIntraPredChroma(Picture&      pic,
-                          const Slice&  slice,
-                          uint32_t      cuDepth,
-                          CabacRdState& cabacRd,
-                          Distortion&   outDistC);
+  void estIntraPredChroma(Picture&     pic,
+                          const Slice& slice,
+                          uint32_t     cuDepth,
+                          Distortion&  outDistC);
 
-  void intraCodingTuBlock(Picture&      pic,
-                          const Slice&  slice,
-                          ComponentID   compID,
-                          const Area&   tuLumaArea,
-                          UInt          trDepthForCbfCtx,
-                          bool          useTransformSkip,
-                          CPelBuf       origBlk,
-                          PelBuf        recoBlk,
-                          CabacRdState& cabacRd,
-                          TCoeff*       coeffOut,
-                          bool&         cbfOut,
-                          Distortion&   distOut,
-                          Int           default0Save1Load2);
+  void intraCodingTuBlock(Picture&     pic,
+                          const Slice& slice,
+                          ComponentID  compID,
+                          const Area&  tuLumaArea,
+                          UInt         trDepthForCbfCtx,
+                          bool         useTransformSkip,
+                          CPelBuf      origBlk,
+                          PelBuf       recoBlk,
+                          TCoeff*      coeffOut,
+                          bool&        cbfOut,
+                          Distortion&  distOut,
+                          Int          default0Save1Load2);
 
   void initIntraPattern(const Picture&    pic,
                         const Slice&      slice,
@@ -190,7 +186,6 @@ private:
                                const Slice&   slice,
                                const Area&    puArea,
                                CPelBuf        origPu,
-                               CabacRdState&  cabacRd,
                                UInt           outModes[FAST_UDI_MAX_RDMODE_NUM],
                                Int            outMpm[NUM_MOST_PROBABLE_MODES]);
 
@@ -209,14 +204,12 @@ private:
   // Global/local multi-directional edge homogeneity check (Min & Cheung, IEEE TCSVT 2015).
   bool shouldSkipCuSplitByEdge(const Area& cuArea, const Position& ctuOrig, uint32_t depth, Int qp) const;
 
-  void addSplitFlagCost(const Picture& pic,
-                        const Slice&   slice,
-                        CabacRdState&  cabacRd,
-                        const Area&    cuArea,
-                        uint32_t       depth,
-                        bool           splitFlag,
-                        UInt&          totalBits,
-                        UInt&          totalBins);
+  void addSplitFlagFracBits(const Picture& pic,
+                              const Slice&   slice,
+                              const Area&    cuArea,
+                              uint32_t       depth,
+                              bool           splitFlag,
+                              uint64_t&      totalFracBits);
 
   void publishLeavesMetadataToPcs(Picture&            pic,
                                   uint32_t            ctuRsAddr,
@@ -230,10 +223,9 @@ private:
                             const CoeffBlock&   ctuCoeffs,
                             const YuvBlock&     ctuRec);
 
-  TrQuant&       m_trQuant;
-  TurboRateTable m_rateTable{};
-  Int            m_rateTableQp           = -1;
-  bool           m_enableAllZeroEarlyStop = true;
+  TrQuant&               m_trQuant;
+  const StaticRateTable& m_rateTable;
+  bool                   m_enableAllZeroEarlyStop = true;
 
   std::array<CuStackFrame, kMaxCuDepth>   m_stack{};
   std::array<YuvBlock, kMaxCuDepth>       m_orig{};
@@ -272,4 +264,4 @@ private:
   CodingUnit m_publishCu{};
 };
 
-#endif // EDABK_HEVC_ENCODERLIB_TURBOENCCU_H
+#endif // EDABK_HEVC_ENCODERLIB_FLATENCCU_H

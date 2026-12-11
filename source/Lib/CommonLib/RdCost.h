@@ -96,9 +96,23 @@ inline uint64_t calcRdCostQ16(uint32_t numBits, Distortion distortion, Int qp)
   return (static_cast<uint64_t>(distortion) << kLambdaShift) + static_cast<uint64_t>(numBits) * lambdaQ16(qp);
 }
 
+inline uint64_t calcRdCostFracBitsQ16(uint64_t fracBitsQ15, Distortion distortion, Int qp)
+{
+  const uint64_t bitsQ8   = fracBitsQ15 >> 7;
+  const uint64_t rateTerm = (bitsQ8 * lambdaQ16(qp) + 128ull) >> 8;
+  return (static_cast<uint64_t>(distortion) << kLambdaShift) + rateTerm;
+}
+
 inline uint64_t calcRmdCostQ12(Distortion had, uint32_t modeBits, Int qp)
 {
   return (static_cast<uint64_t>(had) << kSqrtLambdaShift) + static_cast<uint64_t>(modeBits) * static_cast<uint64_t>(sqrtLambdaQ12(qp));
+}
+
+inline uint64_t calcRmdCostFracBitsQ12(Distortion had, uint32_t modeFracBitsQ15, Int qp)
+{
+  const uint64_t rateTerm =
+    (static_cast<uint64_t>(modeFracBitsQ15) * static_cast<uint64_t>(sqrtLambdaQ12(qp)) + 16384ull) >> 15;
+  return (static_cast<uint64_t>(had) << kSqrtLambdaShift) + rateTerm;
 }
 
 inline Distortion calcWeightedSse(Int bitDepth, CPelBuf cur, CPelBuf org, ComponentID compID, Int qp)

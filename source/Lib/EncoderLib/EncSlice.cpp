@@ -24,6 +24,16 @@ void EncSlice::compressSlice(Picture& pic, size_t sliceIdx, CtuCompressor& ctuCo
   const bool depSliceSegmentsEnabled = slice.pps.dependentSliceSegmentsEnabled;
   const bool wavefrontsEnabled       = slice.pps.entropyCodingSyncEnabled;
 
+  if (!ctuCompressor.usesCabacRdState())
+  {
+    for (UInt ctuTsAddr = startCtuTsAddr; ctuTsAddr < boundingCtuTsAddr; ++ctuTsAddr)
+    {
+      const UInt ctuRsAddr = pic.ctuTsToRsAddrMap[ctuTsAddr];
+      ctuCompressor.compressCtu(pic, ctuRsAddr, slice, cabacRd);
+    }
+    return;
+  }
+
   CABACWriter(cabacRd.levels[0][CI_CURR_BEST]).initCtxModels(slice);
 
   if (depSliceSegmentsEnabled)
