@@ -10,6 +10,7 @@
 #include "CommonLib/ParameterSets.h"
 #include "CommonLib/Picture.h"
 #include "CommonLib/PictureCodingStructure.h"
+#include "CommonLib/RdCost.h"
 #include "CommonLib/Rom.h"
 #include "CommonLib/Slice.h"
 #include "CommonLib/UnitTools.h"
@@ -23,6 +24,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -843,6 +845,63 @@ void testTurboModeDeterminismAndBitWidthInvariants()
   runTurboCase(48, 48, 16, 16, 37, 2, 4, 1);
 }
 
+void testTurboFixedPointRdCostTables()
+{
+  for (Int qp = 0; qp <= 51; ++qp)
+  {
+    const double dLambda = 0.57 * std::pow(2.0, (static_cast<double>(qp) - 12.0) / 3.0);
+    const long long refLambdaQ16 = std::llround(dLambda * 65536.0);
+    const long long refSqrtQ12   = std::llround(std::sqrt(dLambda) * 4096.0);
+    const Int       qpc          = getScaledChromaQP(qp, CHROMA_420);
+    const double    weight       = std::pow(2.0, static_cast<double>(qp - qpc) / 3.0);
+    const long long refWeightQ12 = std::llround(weight * 4096.0);
+
+    const long long gotLambda = static_cast<long long>(FixedPointRdCost::lambdaQ16(qp));
+    const long long gotSqrt   = static_cast<long long>(FixedPointRdCost::sqrtLambdaQ12(qp));
+    const long long gotWeight = static_cast<long long>(FixedPointRdCost::chromaWeightQ12(qp));
+    TEST_CHECK(std::llabs(gotLambda - refLambdaQ16) <= 1);
+    TEST_CHECK(std::llabs(gotSqrt - refSqrtQ12) <= 1);
+    TEST_CHECK(std::llabs(gotWeight - refWeightQ12) <= 1);
+  }
+
+  // Worst-case 64-bit CTU RD cost bound check
+  const uint64_t worstCost = FixedPointRdCost::calcRdCostQ16(200000u, 800000000u, 51);
+  TEST_CHECK(worstCost < FixedPointRdCost::kMaxCost);
+  TEST_CHECK(worstCost > (static_cast<uint64_t>(800000000u) << FixedPointRdCost::kLambdaShift));
+
+  // Verify weighted SSE matches RdCost::calcDistPart within +/-1 across sample QPs
+  std::array<Pel, 64> origData{};
+  std::array<Pel, 64> curData{};
+  for (size_t i = 0; i < 64; ++i)
+  {
+    origData[i] = static_cast<Pel>((i * 19u + 13u) & 0xFFu);
+    curData[i]  = static_cast<Pel>((i * 17u + 31u) & 0xFFu);
+  }
+  const CPelBuf origBuf(origData.data(), 8, 8, 8);
+  const CPelBuf curBuf(curData.data(), 8, 8, 8);
+  const BitDepths bitDepths{};
+
+  for (Int qp : { 0, 22, 29, 30, 32, 37, 45, 51 })
+  {
+    const Int    qpc    = getScaledChromaQP(qp, CHROMA_420);
+    const double weight = std::pow(2.0, static_cast<double>(qp - qpc) / 3.0);
+    RdCost       refRd;
+    refRd.setLambda(0.57 * std::pow(2.0, (static_cast<double>(qp) - 12.0) / 3.0), bitDepths);
+    refRd.setDistortionWeight(COMPONENT_Y, 1.0);
+    refRd.setDistortionWeight(COMPONENT_Cb, weight);
+    refRd.setDistortionWeight(COMPONENT_Cr, weight);
+
+    for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb, COMPONENT_Cr })
+    {
+      const Distortion refDist = refRd.calcDistPart(8, curBuf, origBuf, comp);
+      const Distortion fixDist = FixedPointRdCost::calcWeightedSse(8, curBuf, origBuf, comp, qp);
+      const long long  diff    = static_cast<long long>(fixDist) - static_cast<long long>(refDist);
+      const long long  tol     = (comp == COMPONENT_Y) ? 0 : std::max<long long>(1, static_cast<long long>(refDist) / 2048);
+      TEST_CHECK(std::llabs(diff) <= tol);
+    }
+  }
+}
+
 } // namespace
 
 int main()
@@ -858,6 +917,7 @@ int main()
   testEncLibInitReleaseValidation();
   testConcurrentEncLibMultiThread();
   testTurboModeDeterminismAndBitWidthInvariants();
+  testTurboFixedPointRdCostTables();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }

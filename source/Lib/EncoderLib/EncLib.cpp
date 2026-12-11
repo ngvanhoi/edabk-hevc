@@ -427,9 +427,11 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
 
   populateSequenceAndPictureParams(cfg, m_impl->vps, m_impl->sps, m_impl->pps);
 
+  const bool useRdoq   = (cfg.mode == EncMode::Turbo) ? false : cfg.useRDOQ;
+  const bool useRdoqTs = (cfg.mode == EncMode::Turbo) ? false : cfg.useRDOQTS;
   m_impl->trQuant.init(1u << cfg.quadtreeTULog2MaxSize,
-                       cfg.useRDOQ,
-                       cfg.useRDOQTS,
+                       useRdoq,
+                       useRdoqTs,
                        false,
                        cfg.useTransformSkipFast);
   m_impl->trQuant.setUseScalingList(false);
@@ -438,7 +440,7 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
   m_impl->cabacRd.resize(m_impl->sps.maxTotalCUDepth);
   if (cfg.mode == EncMode::Turbo)
   {
-    m_impl->turboEncCu = std::make_unique<TurboEncCu>(m_impl->trQuant, m_impl->rdCost, true);
+    m_impl->turboEncCu = std::make_unique<TurboEncCu>(m_impl->trQuant, true);
   }
   else
   {
@@ -517,23 +519,29 @@ void EncLib::encodePicture(Int                                           poc,
   slice.sliceSegmentCurStartCtuTsAddr  = 0u;
   slice.sliceSegmentCurEndCtuTsAddr    = pic.numCtus;
 
-  const Double dLambda = 0.57 * std::pow(2.0, (static_cast<Double>(cfg.qp) - 12.0) / 3.0);
-  const Int    qpcCb   = (cfg.qp < 0) ? cfg.qp : getScaledChromaQP(cfg.qp, CHROMA_420);
-  const Int    qpcCr   = qpcCb;
+  const Double dLambda  = 0.57 * std::pow(2.0, (static_cast<Double>(cfg.qp) - 12.0) / 3.0);
+  const Int    qpcCb    = (cfg.qp < 0) ? cfg.qp : getScaledChromaQP(cfg.qp, CHROMA_420);
+  const Int    qpcCr    = qpcCb;
   const Double weightCb = std::pow(2.0, static_cast<Double>(cfg.qp - qpcCb) / 3.0);
   const Double weightCr = std::pow(2.0, static_cast<Double>(cfg.qp - qpcCr) / 3.0);
 
-  m_impl->rdCost.setCostMode(COST_STANDARD_LOSSY);
-  m_impl->rdCost.setLambda(dLambda, m_impl->sps.bitDepths);
-  m_impl->rdCost.setFrameLambda(dLambda);
-  m_impl->rdCost.setDistortionWeight(COMPONENT_Y, 1.0);
-  m_impl->rdCost.setDistortionWeight(COMPONENT_Cb, weightCb);
-  m_impl->rdCost.setDistortionWeight(COMPONENT_Cr, weightCr);
+  if (cfg.mode == EncMode::Exact)
+  {
+    m_impl->rdCost.setCostMode(COST_STANDARD_LOSSY);
+    m_impl->rdCost.setLambda(dLambda, m_impl->sps.bitDepths);
+    m_impl->rdCost.setFrameLambda(dLambda);
+    m_impl->rdCost.setDistortionWeight(COMPONENT_Y, 1.0);
+    m_impl->rdCost.setDistortionWeight(COMPONENT_Cb, weightCb);
+    m_impl->rdCost.setDistortionWeight(COMPONENT_Cr, weightCr);
+  }
 
   slice.lambdas[COMPONENT_Y]  = dLambda;
   slice.lambdas[COMPONENT_Cb] = dLambda / weightCb;
   slice.lambdas[COMPONENT_Cr] = dLambda / weightCr;
-  m_impl->trQuant.setLambdas(slice.lambdas);
+  if (cfg.mode == EncMode::Exact)
+  {
+    m_impl->trQuant.setLambdas(slice.lambdas);
+  }
 
   CtuCompressor* compressor = (cfg.mode == EncMode::Turbo)
                                 ? static_cast<CtuCompressor*>(m_impl->turboEncCu.get())
