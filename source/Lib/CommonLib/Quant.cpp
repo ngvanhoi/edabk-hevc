@@ -261,7 +261,7 @@ void Quant::quantScalar(const TuQuantParams& params, CCoeffBuf source, CoeffBuf 
     const Int64 tmpLevel = Int64(std::abs(iLevel)) * (enableScalingLists ? piQuantCoeff[uiBlockPos] : defaultQuantisationCoefficient);
 
     const TCoeff quantisedMagnitude = TCoeff((tmpLevel + iAdd) >> iQBits);
-    deltaU[uiBlockPos] = TCoeff((tmpLevel - (quantisedMagnitude << iQBits)) >> qBits8);
+    deltaU[uiBlockPos] = TCoeff((tmpLevel - (Int64(quantisedMagnitude) << iQBits)) >> qBits8);
 
     uiAbsSum += quantisedMagnitude;
     const TCoeff quantisedCoefficient = quantisedMagnitude * iSign;

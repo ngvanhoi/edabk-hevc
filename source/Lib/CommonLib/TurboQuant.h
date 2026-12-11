@@ -1,0 +1,55 @@
+/* The copyright in this software is being made available under the BSD
+ * License, included below. This software may be subject to other third party
+ * and contributor rights, including patent rights, and no such rights are
+ * granted under this license.
+ */
+
+#ifndef EDABK_HEVC_COMMONLIB_TURBOQUANT_H
+#define EDABK_HEVC_COMMONLIB_TURBOQUANT_H
+
+#include "CommonDef.h"
+#include "ContextTables.h"
+#include "Quant.h"
+
+#include <array>
+#include <cstdint>
+
+/// Precomputed static integer Q15 bit-cost tables for Intra QP (shared with Fast-Int-RDOQ and future #13 TurboRateEst).
+struct TurboRateTable
+{
+  static constexpr uint32_t kNumTuSizeLevels = 4u; // log2TrSize - 2 in [0..3] => 4x4, 8x8, 16x16, 32x32
+  static constexpr uint32_t kNumSigFlagCtx   = 44u;
+
+  std::array<std::array<int32_t, 2>, NUM_QT_CBF_CTX_SETS * NUM_QT_CBF_CTX_PER_SET>                         blockCbpBits{};
+  std::array<std::array<std::array<int32_t, 2>, NUM_SIG_CG_FLAG_CTX>, MAX_NUM_CHANNEL_TYPE>                sigCoeffGroupBits{};
+  std::array<std::array<int32_t, 2>, kNumSigFlagCtx>                                                       sigFlagBits{};
+  std::array<std::array<std::array<int32_t, LAST_SIGNIFICANT_GROUPS>, MAX_NUM_CHANNEL_TYPE>, kNumTuSizeLevels> lastXBits{};
+  std::array<std::array<std::array<int32_t, LAST_SIGNIFICANT_GROUPS>, MAX_NUM_CHANNEL_TYPE>, kNumTuSizeLevels> lastYBits{};
+  std::array<std::array<int32_t, 2>, NUM_ONE_FLAG_CTX>                                                     greaterOneBits{};
+  std::array<std::array<int32_t, 2>, NUM_ABS_FLAG_CTX>                                                     levelAbsBits{};
+
+  void initForIntraQp(Int qp);
+};
+
+namespace TurboQuantConst
+{
+// Exact normalized RDOQ lambda per Q0-bit (in (err >> qBits8)^2 units), invariant over cQP.per and channel.
+inline constexpr std::array<uint64_t, SCALING_LIST_REM_NUM> kRdoqLambdaPerBit = {
+  5977ull, 5950ull, 5836ull, 5887ull, 5883ull, 5857ull,
+};
+
+// Exact integer SDH rdFactor = round(invQuantScale^2 * 2^(2*per) / lambda / 16), invariant over cQP.per and channel.
+inline constexpr std::array<int64_t, SCALING_LIST_REM_NUM> kSdhRdFactor = {
+  2807, 2820, 2875, 2850, 2852, 2865,
+};
+} // namespace TurboQuantConst
+
+/// Pure-integer, scalar fixed-point, 0-CABAC-feedback Fast-Int-RDOQ for --mode=turbo (Issue #12 Stage 2).
+void quantFastIntRdoq(const TuQuantParams&  params,
+                      const TurboRateTable& rateTable,
+                      CCoeffBuf             source,
+                      CoeffBuf              destination,
+                      TCoeff&               uiAbsSum,
+                      const QpParam&        cQP);
+
+#endif // EDABK_HEVC_COMMONLIB_TURBOQUANT_H

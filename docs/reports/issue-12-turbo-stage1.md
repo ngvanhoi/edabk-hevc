@@ -36,10 +36,10 @@ Trước khi chốt giữ nguyên `Quant.cpp`, đã đo A/B 4 giá trị Intra d
 
 | Deadzone Offset | `quick_9f` BD-Y | `quick_9f` BD-YUV | `BasketballDrillText` BD-Y | `BasketballDrillText` BD-YUV | Nhận xét |
 |---:|---:|---:|---:|---:|---|
-| `85/512` (`1/6`) | +13.05% | +13.01% | +11.50% | +12.25% | Giữ quá nhiều nhiễu tần số cao, phình bitrate mạnh |
+| `85/512` (`1/6`) | +13.05% | +13.01% | +11.50% | +12.25% | Vùng deadzone rộng — cắt hệ số quá tay, mất chi tiết |
 | `128/512` (`1/4`) | +9.41% | +9.08% | +8.49% | +8.67% | Cải thiện so với `85` nhưng vẫn kém rõ `171` |
 | **`171/512` (`1/3`, mặc định HM)** | **+7.92%** | **+7.19%** | **+7.13%** | **+6.88%** | **Điểm cực tiểu lồi tốt nhất trên mọi clip** |
-| `213/512` (`5/12`) | +9.17% | +7.92% | +8.39% | +7.63% | Cắt hệ số quá tay, mất chi tiết vùng kết cấu |
+| `213/512` (`5/12`) | +9.17% | +7.92% | +8.39% | +7.63% | Vùng deadzone hẹp — giữ quá nhiều nhiễu tần số cao, phình bitrate |
 
 ---
 

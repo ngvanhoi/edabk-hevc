@@ -9,6 +9,7 @@
 
 #include "CommonLib/Buffer.h"
 #include "CommonLib/CommonDef.h"
+#include "CommonLib/TurboQuant.h"
 #include "CommonLib/Unit.h"
 #include "EncSlice.h"
 
@@ -229,8 +230,10 @@ private:
                             const CoeffBlock&   ctuCoeffs,
                             const YuvBlock&     ctuRec);
 
-  TrQuant&      m_trQuant;
-  bool          m_enableAllZeroEarlyStop = true;
+  TrQuant&       m_trQuant;
+  TurboRateTable m_rateTable{};
+  Int            m_rateTableQp           = -1;
+  bool           m_enableAllZeroEarlyStop = true;
 
   std::array<CuStackFrame, kMaxCuDepth>   m_stack{};
   std::array<YuvBlock, kMaxCuDepth>       m_orig{};

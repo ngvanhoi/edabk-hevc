@@ -657,7 +657,7 @@ void TurboEncCu::intraCodingTuBlock(Picture&      pic,
   TCoeff         uiAbsSum = 0;
   const CoeffBuf coefficients(coeffOut, tuSize.width, tuSize);
   assert(!m_trQuant.useRDOQ() && !m_trQuant.useRDOQTS());
-  m_trQuant.forwardBlock(quantParams, resiBuf, coefficients, uiAbsSum, cQP);
+  m_trQuant.forwardBlockTurbo(quantParams, m_rateTable, resiBuf, coefficients, uiAbsSum, cQP);
   assertQuantizedLevelRange(coeffOut, tuSize.area());
   cbfOut = (uiAbsSum > 0);
 
@@ -1441,6 +1441,11 @@ void TurboEncCu::publishFinalCtuToPcs(Picture&            pic,
 void TurboEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd)
 {
   EDABK_BENCH_INC_CTU();
+  if (m_rateTableQp != slice.sliceQp)
+  {
+    m_rateTable.initForIntraQp(slice.sliceQp);
+    m_rateTableQp = slice.sliceQp;
+  }
   const Position ctuOrig   = pic.pcs.ctuOrigin(ctuRsAddr);
   const uint32_t picWidth  = static_cast<uint32_t>(pic.picWidth);
   const uint32_t picHeight = static_cast<uint32_t>(pic.picHeight);
