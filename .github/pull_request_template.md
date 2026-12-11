@@ -14,7 +14,7 @@
 
 ## Kiểm chứng PR RTL / FPGA (`VER-02`, bỏ qua nếu chỉ sửa C++)
 - [ ] Tag Golden Model đối chiếu: `gen1-golden-model` / `gen2-all-intra-ip`
-- [ ] Cosim Verilator/Vivado khớp 100% từng byte hoặc hệ số với golden test vector (gồm backpressure `tready = 0/1`)
+- [ ] Mô phỏng đối chiếu trên QuestaSim / Vivado khớp 100% từng byte hoặc hệ số với golden test vector (gồm backpressure `tready = 0/1`)
 - [ ] Đính kèm báo cáo tổng hợp và P&R ZCU104 (`Fmax`, `LUT`, `DSP`, `BRAM`, `URAM`, `cycles/CTU`)
 - [ ] Bitstream giải mã bằng `TAppDecoderStatic` khớp 100% `rec.yuv` (áp dụng từ mức 1 nhân Tile trở lên)
 

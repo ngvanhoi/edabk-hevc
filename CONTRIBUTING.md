@@ -38,7 +38,7 @@ Quy trình bàn giao theo 3 mốc đồng bộ (áp dụng cho giai đoạn FPGA
 
 | Mốc đồng bộ | Thời điểm | Nội dung bàn giao giữa `@ngvanhoi` và `@nbaduc311` |
 |---|---|---|
-| Sync 1 | Khóa tag `gen1-golden-model` | `@ngvanhoi` đóng `Gen 1` sau xác nhận `full_90f`; `@nbaduc311` lấy tag này làm chuẩn cosim Verilator cho các khối RTL độc lập (CABAC, 2D Transform và Quant/Dequant). |
+| Sync 1 | Khóa tag `gen1-golden-model` | `@ngvanhoi` đóng `Gen 1` sau xác nhận `full_90f`; `@nbaduc311` lấy tag này làm chuẩn mô phỏng QuestaSim / Vivado cho các khối RTL độc lập (CABAC, 2D Transform và Quant/Dequant). |
 | Sync 2 | Khóa tag `gen2-all-intra-ip` và xong các khối RTL lõi | `@ngvanhoi` bàn giao tag `gen2-all-intra-ip` (hoàn tất `M2`); `@nbaduc311` dùng tag này để chốt đặc tả `ARM-PL/DDR`, trích xuất bộ golden test vector 6 khối, và ghép cùng CABAC RTL, Transform/Quant RTL thành 1 nhân Tile. |
 | Sync 3 | Hoàn thành 1 nhân Tile qua `TAppDecoderStatic` và P&R | Hai bên rà soát chung diện tích/tần số 1 nhân (2 hoặc 4 nhân Tile trên ZCU104) và bản đồ thanh ghi cuối; `@nbaduc311` tiếp tục tích hợp ARM PS Driver, DMA và nghiệm thu trên board thật. |
 
@@ -49,5 +49,5 @@ Viết commit message bằng tiếng Anh ngắn gọn, nêu rõ hành động v�
 | Loại PR | Tiêu chí kiểm chứng bắt buộc |
 |---|---|
 | PR C++ (`VER-01`) | 1. Release `ctest` (`ModelTests` và `CliIoRegression`) PASS 100%.<br>2. Debug ASan/UBSan (`halt_on_error=1:detect_leaks=1`) PASS 100%, gồm ca biên `QP = 0` và `QP = 51`.<br>3. `--mode=exact` qua `verify_standalone_all_intra.py` (6/6) và `verify_hm_matrix.py` (218/218).<br>4. `--mode=fast` giải mã bằng HM 20.0 `TAppDecoderStatic` khớp 100% từng byte `rec.yuv`; không đưa `float`/`double`, cấp phát động hay CABAC vào vòng RDO/SAO; đo benchmark tách biệt (`EDABK_ENABLE_BENCH_COUNTERS=OFF` cho FPS/RAM, `ON` tách riêng cho tải phần cứng). |
-| PR RTL / FPGA (`VER-02`) | 1. Nêu rõ tag Golden Model đang đối chiếu.<br>2. Cosim Verilator/Vivado khớp 100% từng byte hoặc hệ số với golden vector dump (kèm test backpressure `tready = 0/1` cho giao diện streaming).<br>3. Với PR từ mức 1 nhân Tile trở lên: bitstream giải mã qua `TAppDecoderStatic` khớp 100% `rec.yuv` và đính kèm báo cáo tổng hợp/P&R ZCU104 (`Fmax`, `LUT`, `DSP`, `BRAM`, `URAM`, `cycles/CTU`). |
+| PR RTL / FPGA (`VER-02`) | 1. Nêu rõ tag Golden Model đang đối chiếu.<br>2. Mô phỏng đối chiếu trên QuestaSim / Vivado khớp 100% từng byte hoặc hệ số với golden vector dump (kèm test backpressure `tready = 0/1` cho giao diện streaming).<br>3. Với PR từ mức 1 nhân Tile trở lên: bitstream giải mã qua `TAppDecoderStatic` khớp 100% `rec.yuv` và đính kèm báo cáo tổng hợp/P&R ZCU104 (`Fmax`, `LUT`, `DSP`, `BRAM`, `URAM`, `cycles/CTU`). |
 | Mọi PR | Không chứa đường dẫn tuyệt đối trên máy cá nhân (`/home/...`, `/tmp/...`) hay tệp tạm/binary; cập nhật báo cáo vào `docs/reports/` nếu là Issue thuật toán, benchmark hoặc phần cứng. |
