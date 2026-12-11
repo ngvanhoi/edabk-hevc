@@ -2,7 +2,7 @@
 
 EDABK HEVC is a standalone C++17 scalar HEVC / H.265 (ISO/IEC 23008-2) encoder refactored from HM 20.0 (`ecca89f`) with a VTM-inspired library layout, designed as a hardware-ready Golden Model for FPGA (RTL / Hybrid) implementation.
 
-See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) for the full system specification (`FR` / `NFR` / `HW` / `VER`).
+See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) for the full system specification (`FR` / `NFR` / `HW` / `VER`) and [CONTRIBUTING.md](CONTRIBUTING.md) for workflow, ownership boundaries, and PR verification rules.
 
 ## Operating Modes & Scope
 

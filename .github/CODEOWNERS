@@ -1,0 +1,23 @@
+# Ownership & automatic PR review routing for edabk-hevc.
+# See CONTRIBUTING.md for full editing boundaries and handoff rules.
+
+# Default owner
+* @ngvanhoi
+
+# C++ Golden Model, CLI App, Tests & Build
+/source/ @ngvanhoi
+/test/ @ngvanhoi
+/cfg/ @ngvanhoi
+/CMakeLists.txt @ngvanhoi
+
+# FPGA RTL / HLS / Cosimulation / Board Integration (M3+)
+/rtl/ @nbaduc311
+/hls/ @nbaduc311
+/sim/ @nbaduc311
+/fpga/ @nbaduc311
+
+# Shared Project Spec, Process Contracts & Repo Configuration (both sign off)
+/docs/PROJECT_SPEC.md @ngvanhoi @nbaduc311
+/CONTRIBUTING.md @ngvanhoi @nbaduc311
+/AGENTS.md @ngvanhoi @nbaduc311
+/.github/ @ngvanhoi @nbaduc311

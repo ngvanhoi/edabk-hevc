@@ -4,6 +4,7 @@
 
 - **EDABK HEVC** là bộ mã hóa **HEVC / H.265 (ISO/IEC 23008-2)** độc lập bằng C++17 scalar, tái cấu trúc từ HM 20.0 (`ecca89f`) theo bố cục thư viện VTM, làm **Golden Model** cho triển khai **FPGA (RTL / Hybrid)**.
 - Đặc tả chuẩn (`FR`, `NFR`, `HW`, `VER`) và lộ trình 4 thế hệ (`Gen 1 → Gen 4`) đặt tại [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
+- Quy tắc nhánh Git, vùng được sửa/bảo vệ, bàn giao nhóm 2 người và cổng PR đặt tại [CONTRIBUTING.md](CONTRIBUTING.md).
 - **`--mode=exact`** *(mặc định)*: bit-exact 100% với HM 20.0 (`ecca89f`) trên `str.bin` và `rec.yuv` (BD-rate `0.00%`). Không thay đổi nào của `fast` được làm lệch 1 byte của `exact`.
 - **`--mode=fast`**: Golden Model cho FPGA — `0` heap hot-path, `0` đệ quy, `0` `float`/`double`, `0` gọi CABAC trong vòng RDO/SAO (`HW-01`/`HW-02`), giải mã bằng HM 20.0 `TAppDecoderStatic` khớp 100% từng byte `rec.yuv`.
 
