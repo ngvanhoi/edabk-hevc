@@ -68,8 +68,16 @@ struct EncCfg
   bool        lfCrossSliceBoundaryFlag     = true;
   bool        lfCrossTileBoundaryFlag      = true;
   Int         internalBitDepth             = 8;
-  bool        cabacZeroWordPaddingEnabled  = true;
-  std::string profile                      = "main";
+  bool               cabacZeroWordPaddingEnabled  = true;
+  Int                sliceMode                    = 0;
+  Int                sliceArgument                = 0;
+  bool               tileUniformSpacing           = false;
+  Int                numTileColumnsMinus1         = 0;
+  Int                numTileRowsMinus1            = 0;
+  std::vector<UInt>  tileColumnWidthArray;
+  std::vector<UInt>  tileRowHeightArray;
+  bool               waveFrontSynchro             = false;
+  std::string        profile                      = "main";
   std::string level                        = "none";
   EncMode     mode                         = EncMode::Exact;
 };

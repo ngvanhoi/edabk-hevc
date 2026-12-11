@@ -487,10 +487,6 @@ void testEncAppCfgScopeValidation()
 
   // Rejected enabled out-of-scope options, invalid CU/TU geometry, out-of-range parameters, and unknown keys
   const std::vector<std::string> invalidOpts = {
-    "--NumTileColumnsMinus1=1",
-    "--TileUniformSpacing=1",
-    "--WaveFrontSynchro=1",
-    "--SliceMode=1",
     "--ScalingList=1",
     "--PCMEnabledFlag=1",
     "--TransquantBypassEnable=1",
@@ -592,6 +588,35 @@ void testEncAppCfgScopeValidation()
 
     TEST_CHECK(!parseArgs({ "-i", "clip.yuv", "-wdt", "64", "-hgt", "64", "-z", "1" }, opts, errMsg));
     TEST_CHECK(!errMsg.empty());
+  }
+
+  // Tiles, WPP & Multi-Slice validation rules
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    // Valid 2x2 uniform tiles on 512x256
+    TEST_CHECK(parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "512", "-hgt", "256", "-f", "1",
+                           "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1" },
+                         opts, errMsg));
+    // Rejected: Tiles + WPP combined
+    TEST_CHECK(!parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "512", "-hgt", "256", "-f", "1",
+                            "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--WaveFrontSynchro=1" },
+                          opts, errMsg));
+    // Rejected: tile column width < 256 px (64x64 w/ 2 columns -> 0 CTUs < 4)
+    TEST_CHECK(!parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "64", "-hgt", "64", "-f", "1",
+                            "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1" },
+                          opts, errMsg));
+    // Rejected: unsupported SliceMode=2 and SliceMode=1 w/ SliceArgument=0
+    TEST_CHECK(!parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "256", "-hgt", "256", "-f", "1",
+                            "--SliceMode=2", "--SliceArgument=500" },
+                          opts, errMsg));
+    TEST_CHECK(!parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "256", "-hgt", "256", "-f", "1",
+                            "--SliceMode=1", "--SliceArgument=0" },
+                          opts, errMsg));
+    // Rejected: non-uniform TileColumnWidthArray count mismatch
+    TEST_CHECK(!parseArgs({ "-c", cfgPath, "-i", "dummy.yuv", "-wdt", "512", "-hgt", "256", "-f", "1",
+                            "--TileUniformSpacing=0", "--NumTileColumnsMinus1=1", "--TileColumnWidthArray=2 3" },
+                          opts, errMsg));
   }
 }
 
@@ -1323,6 +1348,171 @@ void testStaticRateEstimatorAndFixedPointSao()
   }
 }
 
+void testTilesWppAndMultiSlice()
+{
+  // 1. Verify Picture::create uniform and non-uniform 2x2 tile TS/RS/tileIdx maps on 576x192 (9x3 CTUs)
+  {
+    SequenceParams sps;
+    sps.picWidth    = 576;
+    sps.picHeight   = 192;
+    sps.ctuWidth    = 64;
+    sps.ctuHeight   = 64;
+    sps.chromaFormat = CHROMA_420;
+
+    PictureParams pps;
+    pps.numTileColumnsMinus1 = 1;
+    pps.numTileRowsMinus1    = 1;
+    pps.tileUniformSpacing   = false;
+    pps.tileColumnWidths     = { 4u }; // col0=4 CTUs (256px), col1=5 CTUs (320px)
+    pps.tileRowHeights       = { 1u }; // row0=1 CTU, row1=2 CTUs
+
+    Picture pic;
+    pic.create(sps, pps);
+    TEST_CHECK(pic.widthInCtus == 9u && pic.heightInCtus == 3u && pic.numCtus == 27u);
+    TEST_CHECK(pic.tiles.size() == 4u);
+    TEST_CHECK(pic.tiles[0].firstCtuRsAddr == 0u && pic.tiles[0].widthInCtus == 4u && pic.tiles[0].heightInCtus == 1u);
+    TEST_CHECK(pic.tiles[1].firstCtuRsAddr == 4u && pic.tiles[1].widthInCtus == 5u && pic.tiles[1].heightInCtus == 1u);
+    TEST_CHECK(pic.tiles[2].firstCtuRsAddr == 9u && pic.tiles[2].widthInCtus == 4u && pic.tiles[2].heightInCtus == 2u);
+    TEST_CHECK(pic.tiles[3].firstCtuRsAddr == 13u && pic.tiles[3].widthInCtus == 5u && pic.tiles[3].heightInCtus == 2u);
+    // TS 0..3 -> Tile 0, TS 4..8 -> Tile 1
+    TEST_CHECK(pic.ctuTsToRsAddrMap[3] == 3u && pic.ctuTsToRsAddrMap[4] == 4u);
+    TEST_CHECK(pic.tileIdxMap[4] == 1u && pic.tileIdxMap[9] == 2u && pic.tileIdxMap[13] == 3u);
+    TEST_CHECK(pic.ctuRsToTsAddrMap[10] == 10u);
+    TEST_CHECK(pic.ctuTsToRsAddrMap[9] == 9u && pic.ctuTsToRsAddrMap[13] == 18u);
+    pic.destroy();
+  }
+
+  // 2. End-to-end determinism & boundary safety for Exact and Fast across Tiles, WPP, and Multi-Slice
+  auto runEncCase = [](EncMode mode, Int w, Int h, Int qp,
+                       bool uniformTiles, Int tileColsM1, Int tileRowsM1, bool lfCrossTile,
+                       bool wpp, Int sliceMode, Int sliceArg, bool lfCrossSlice)
+  {
+    EncCfg cfg;
+    cfg.mode                    = mode;
+    cfg.sourceWidth             = w;
+    cfg.sourceHeight            = h;
+    cfg.framesToBeEncoded       = 1;
+    cfg.qp                      = qp;
+    cfg.useSAO                  = true;
+    cfg.tileUniformSpacing      = uniformTiles;
+    cfg.numTileColumnsMinus1    = tileColsM1;
+    cfg.numTileRowsMinus1       = tileRowsM1;
+    cfg.lfCrossTileBoundaryFlag = lfCrossTile;
+    cfg.waveFrontSynchro        = wpp;
+    cfg.sliceMode               = sliceMode;
+    cfg.sliceArgument           = sliceArg;
+    cfg.lfCrossSliceBoundaryFlag = lfCrossSlice;
+    cfg.quadtreeTUMaxDepthIntra = (mode == EncMode::Fast) ? 1u : 3u;
+
+    const UInt       cw = static_cast<UInt>(w) / 2u;
+    const UInt       ch = static_cast<UInt>(h) / 2u;
+    std::vector<Pel> yBuf(static_cast<size_t>(w) * static_cast<size_t>(h));
+    std::vector<Pel> uBuf(cw * ch);
+    std::vector<Pel> vBuf(cw * ch);
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = 0; x < w; ++x)
+      {
+        const Int blk = (((x / 16) + (y / 16)) & 1) ? 224 : 28;
+        yBuf[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+          static_cast<Pel>((blk + ((x * 5 + y * 9) & 31)) & 0xFF);
+      }
+    }
+    for (UInt i = 0; i < cw * ch; ++i)
+    {
+      uBuf[i] = static_cast<Pel>((96 + (i % 64)) & 0xFF);
+      vBuf[i] = static_cast<Pel>((160 - (i % 64)) & 0xFF);
+    }
+
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+
+    auto runOnce = [&]() -> std::vector<uint8_t>
+    {
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      std::vector<NalUnitPacket> au;
+      Picture                    rec;
+      EncFrameStats              stats;
+      enc.encodePicture(0, org, au, rec, &stats);
+      TEST_CHECK(!au.empty());
+      TEST_CHECK(stats.bits > 0u);
+      std::vector<uint8_t> flat;
+      for (const auto& pkt : au)
+      {
+        flat.insert(flat.end(), pkt.nalUnitData.begin(), pkt.nalUnitData.end());
+      }
+      enc.destroy();
+      return flat;
+    };
+
+    const auto bsA = runOnce();
+    const auto bsB = runOnce();
+    TEST_CHECK(bsA == bsB);
+  };
+
+  for (EncMode m : { EncMode::Exact, EncMode::Fast })
+  {
+    runEncCase(m, 512, 256, 32, true, 1, 1, false, false, 0, 0, true);
+    runEncCase(m, 512, 256, 0,  true, 1, 1, true,  false, 3, 1, false);
+    runEncCase(m, 512, 256, 32, true, 1, 1, true,  false, 3, std::numeric_limits<Int>::max(), true);
+    runEncCase(m, 256, 256, 32, false, 0, 0, true, true,  0, 0, true);
+    runEncCase(m, 256, 256, 51, false, 0, 0, true, false, 1, 5, false);
+  }
+
+  // 3. Reject boundary overflow & out-of-range Tile/Slice configs
+  {
+    auto expectInitReject = [](const EncCfg& badCfg)
+    {
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(!enc.init(badCfg, &errMsg));
+      TEST_CHECK(!errMsg.empty());
+    };
+
+    EncCfg wrapCols;
+    wrapCols.sourceWidth           = 512;
+    wrapCols.sourceHeight          = 256;
+    wrapCols.framesToBeEncoded     = 1;
+    wrapCols.tileUniformSpacing    = false;
+    wrapCols.numTileColumnsMinus1  = 3;
+    wrapCols.tileColumnWidthArray  = { 2147483647u, 2147483647u, 4u };
+    expectInitReject(wrapCols);
+
+    EncCfg wrapRows;
+    wrapRows.sourceWidth          = 512;
+    wrapRows.sourceHeight         = 256;
+    wrapRows.framesToBeEncoded    = 1;
+    wrapRows.tileUniformSpacing   = false;
+    wrapRows.numTileRowsMinus1    = 3;
+    wrapRows.tileRowHeightArray   = { 2147483647u, 2147483647u, 4u };
+    expectInitReject(wrapRows);
+
+    for (bool uniform : { true, false })
+    {
+      EncCfg maxCols;
+      maxCols.sourceWidth          = 512;
+      maxCols.sourceHeight         = 256;
+      maxCols.framesToBeEncoded    = 1;
+      maxCols.tileUniformSpacing   = uniform;
+      maxCols.numTileColumnsMinus1 = std::numeric_limits<Int>::max();
+      expectInitReject(maxCols);
+
+      EncCfg maxRows;
+      maxRows.sourceWidth        = 512;
+      maxRows.sourceHeight       = 256;
+      maxRows.framesToBeEncoded  = 1;
+      maxRows.tileUniformSpacing = uniform;
+      maxRows.numTileRowsMinus1  = std::numeric_limits<Int>::max();
+      expectInitReject(maxRows);
+    }
+  }
+}
+
 } // namespace
 
 int main()
@@ -1341,6 +1531,7 @@ int main()
   testFixedPointRdCostTables();
   testFixedPointQuantIntRdoqAndQp0Ubsan();
   testStaticRateEstimatorAndFixedPointSao();
+  testTilesWppAndMultiSlice();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }

@@ -94,6 +94,30 @@ bool parseDoubleValue(const std::string& val, Double& out)
   return true;
 }
 
+bool parseUIntList(const std::string& val, std::vector<UInt>& out)
+{
+  out.clear();
+  const std::string t = trim(val);
+  if (t.empty())
+  {
+    return true;
+  }
+  std::string normalized = t;
+  std::replace(normalized.begin(), normalized.end(), ',', ' ');
+  std::istringstream iss(normalized);
+  std::string        tok;
+  while (iss >> tok)
+  {
+    Int v = 0;
+    if (!parseIntValue(tok, v) || v <= 0)
+    {
+      return false;
+    }
+    out.push_back(static_cast<UInt>(v));
+  }
+  return !out.empty();
+}
+
 template <std::string EncAppOptions::* Member>
 bool setAppString(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
 {
@@ -142,6 +166,12 @@ template <Double EncCfg::* Member>
 bool setEncDouble(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
 {
   return parseDoubleValue(val, opts.enc.*Member);
+}
+
+template <std::vector<UInt> EncCfg::* Member>
+bool setEncUIntList(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& /*errMsg*/)
+{
+  return parseUIntList(val, opts.enc.*Member);
 }
 
 bool setEncMode(EncAppOptions& opts, const std::string& /*keyRaw*/, const std::string& val, std::string& errMsg)
@@ -277,31 +307,33 @@ constexpr OptionDescriptor kOptionTable[] = {
   { "fdm", nullptr, false, &ignoreOption },
   { "lastvalidframe", nullptr, false, &ignoreOption },
 
+  // Tiles, WPP & Slices
+  { "slicemode", nullptr, false, &setEncInt<&EncCfg::sliceMode> },
+  { "sliceargument", nullptr, false, &setEncInt<&EncCfg::sliceArgument> },
+  { "tileuniformspacing", nullptr, false, &setEncBool<&EncCfg::tileUniformSpacing> },
+  { "numtilecolumnsminus1", nullptr, false, &setEncInt<&EncCfg::numTileColumnsMinus1> },
+  { "numtilerowsminus1", nullptr, false, &setEncInt<&EncCfg::numTileRowsMinus1> },
+  { "tilecolumnwidtharray", nullptr, false, &setEncUIntList<&EncCfg::tileColumnWidthArray> },
+  { "tilerowheightarray", nullptr, false, &setEncUIntList<&EncCfg::tileRowHeightArray> },
+  { "wavefrontsynchro", nullptr, false, &setEncBool<&EncCfg::waveFrontSynchro> },
+
   // Out-of-scope numeric options (enforced == 0)
   { "maxdeltaqp", nullptr, false, &rejectNonZeroInt },
   { "maxcudqpdepth", nullptr, false, &rejectNonZeroInt },
   { "deltaqprd", nullptr, false, &rejectNonZeroInt },
   { "deblockingfiltermetric", nullptr, false, &rejectNonZeroInt },
-  { "slicemode", nullptr, false, &rejectNonZeroInt },
-  { "numtilecolumnsminus1", nullptr, false, &rejectNonZeroInt },
-  { "numtilerowsminus1", nullptr, false, &rejectNonZeroInt },
-  { "wavefrontsynchro", nullptr, false, &rejectNonZeroInt },
   { "scalinglist", nullptr, false, &rejectNonZeroInt },
 
   // Out-of-scope boolean options (enforced == false)
   { "pcmenabledflag", nullptr, false, &rejectTrueBool },
-  { "tileuniformspacing", nullptr, false, &rejectTrueBool },
   { "transquantbypassenable", nullptr, false, &rejectTrueBool },
   { "cutransquantbypassflagforce", nullptr, false, &rejectTrueBool },
 
   // Companion keys for disabled out-of-scope features
-  { "sliceargument", nullptr, false, &ignoreOption },
   { "pcmlog2maxsize", nullptr, false, &ignoreOption },
   { "pcmlog2minsize", nullptr, false, &ignoreOption },
   { "pcminputbitdepthflag", nullptr, false, &ignoreOption },
   { "pcmfilterdisableflag", nullptr, false, &ignoreOption },
-  { "tilecolumnwidtharray", nullptr, false, &ignoreOption },
-  { "tilerowheightarray", nullptr, false, &ignoreOption },
   { "scalinglistfile", nullptr, false, &ignoreOption },
 };
 

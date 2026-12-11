@@ -30,6 +30,7 @@ public:
   UInt              sliceCurStartCtuTsAddr         = 0;
   UInt              sliceCurEndCtuTsAddr           = 0;
   UInt              sliceSegmentCurStartCtuTsAddr  = 0;
+  UInt              sliceSegmentCurStartCtuRsAddr  = 0;
   UInt              sliceSegmentCurEndCtuTsAddr    = 0;
   bool              dependentSliceSegmentFlag      = false;
   bool              deblockingFilterOverrideFlag   = false;

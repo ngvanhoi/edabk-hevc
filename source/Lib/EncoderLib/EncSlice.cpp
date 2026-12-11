@@ -17,6 +17,7 @@
 void EncSlice::compressSlice(Picture& pic, size_t sliceIdx, CtuCompressor& ctuCompressor, CabacRdState& cabacRd)
 {
   Slice& slice = pic.slice(sliceIdx);
+  slice.substreamSizes.clear();
 
   const UInt startCtuTsAddr          = slice.sliceSegmentCurStartCtuTsAddr;
   const UInt boundingCtuTsAddr       = slice.sliceSegmentCurEndCtuTsAddr;
@@ -114,6 +115,7 @@ void EncSlice::encodeSlice(Picture&         pic,
                            UInt&            numBinsCoded)
 {
   Slice& slice = pic.slice(sliceIdx);
+  slice.substreamSizes.clear();
 
   const UInt startCtuTsAddr          = slice.sliceSegmentCurStartCtuTsAddr;
   const UInt boundingCtuTsAddr       = slice.sliceSegmentCurEndCtuTsAddr;

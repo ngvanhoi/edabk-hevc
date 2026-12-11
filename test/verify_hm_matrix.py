@@ -195,6 +195,18 @@ def main() -> int:
         yuv_64_3f.write_bytes(make_mixed_yuv(64, 64, 3, 31))
         yuv_16_17f = fixtures / "mixed_16x16_17f.yuv"
         yuv_16_17f.write_bytes(make_mixed_yuv(16, 16, 17, 43))
+        yuv_256_2f = fixtures / "mixed_256x256_2f.yuv"
+        yuv_256_2f.write_bytes(make_mixed_yuv(256, 256, 2, 53))
+        yuv_64x192 = fixtures / "mixed_64x192_1f.yuv"
+        yuv_64x192.write_bytes(make_mixed_yuv(64, 192, 1, 59))
+        yuv_128x64 = fixtures / "mixed_128x64_1f.yuv"
+        yuv_128x64.write_bytes(make_mixed_yuv(128, 64, 1, 61))
+        yuv_512x256_2f = fixtures / "mixed_512x256_2f.yuv"
+        yuv_512x256_2f.write_bytes(make_mixed_yuv(512, 256, 2, 67))
+        yuv_576x192 = fixtures / "mixed_576x192_1f.yuv"
+        yuv_576x192.write_bytes(make_mixed_yuv(576, 192, 1, 71))
+        yuv_514x258 = fixtures / "mixed_514x258_1f.yuv"
+        yuv_514x258.write_bytes(make_mixed_yuv(514, 258, 1, 73))
 
         cases = []
 
@@ -280,6 +292,28 @@ def main() -> int:
         ]
         for cid, desc, yp, w, h, fr, qp, ed_ex, hm_ex, exp_hm_rej in edge_specs:
             cases.append((cid, "EDGE_STRESS", desc, yp, w, h, fr, qp, ed_ex, hm_ex, exp_hm_rej))
+
+        # 5. Tiles, WPP & Multi-Slice parity cases (16)
+        tile_wpp_slice_specs = [
+            ("P4-TWS-01", "512x256 2x1 uniform tiles LFCrossTile=1", yuv_512x256_2f, 512, 256, 1, 27, ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--LFCrossTileBoundaryFlag=1"]),
+            ("P4-TWS-02", "512x256 2x1 uniform tiles LFCrossTile=0", yuv_512x256_2f, 512, 256, 1, 27, ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--LFCrossTileBoundaryFlag=0"]),
+            ("P4-TWS-03", "512x256 1x2 uniform tiles LFCrossTile=1", yuv_512x256_2f, 512, 256, 1, 27, ["--TileUniformSpacing=1", "--NumTileRowsMinus1=1", "--LFCrossTileBoundaryFlag=1"]),
+            ("P4-TWS-04", "512x256 1x2 uniform tiles LFCrossTile=0", yuv_512x256_2f, 512, 256, 1, 27, ["--TileUniformSpacing=1", "--NumTileRowsMinus1=1", "--LFCrossTileBoundaryFlag=0"]),
+            ("P4-TWS-05", "512x256 2x2 uniform tiles 2f LFCrossTile=1", yuv_512x256_2f, 512, 256, 2, 27, ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--LFCrossTileBoundaryFlag=1"]),
+            ("P4-TWS-06", "512x256 2x2 uniform tiles 2f LFCrossTile=0", yuv_512x256_2f, 512, 256, 2, 27, ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--LFCrossTileBoundaryFlag=0"]),
+            ("P4-TWS-07", "576x192 non-uniform 2x2 tiles", yuv_576x192, 576, 192, 1, 27, ["--TileUniformSpacing=0", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--TileColumnWidthArray=4", "--TileRowHeightArray=1"]),
+            ("P4-TWS-08", "256x256 WPP enabled 2f", yuv_256_2f, 256, 256, 2, 27, ["--WaveFrontSynchro=1"]),
+            ("P4-TWS-09", "64x192 WPP 1-CTU-wide", yuv_64x192, 64, 192, 1, 27, ["--WaveFrontSynchro=1"]),
+            ("P4-TWS-10", "128x64 WPP 1-CTU-high", yuv_128x64, 128, 64, 1, 27, ["--WaveFrontSynchro=1"]),
+            ("P4-TWS-11", "256x256 SliceMode=1 Arg=5 LFCrossSlice=1", yuv_256_2f, 256, 256, 1, 27, ["--SliceMode=1", "--SliceArgument=5", "--LFCrossSliceBoundaryFlag=1"]),
+            ("P4-TWS-12", "256x256 SliceMode=1 Arg=5 LFCrossSlice=0", yuv_256_2f, 256, 256, 1, 27, ["--SliceMode=1", "--SliceArgument=5", "--LFCrossSliceBoundaryFlag=0"]),
+            ("P4-TWS-13", "256x256 SliceMode=1 Arg=5 + WPP", yuv_256_2f, 256, 256, 1, 27, ["--SliceMode=1", "--SliceArgument=5", "--WaveFrontSynchro=1"]),
+            ("P4-TWS-14", "512x256 2x2 tiles + SliceMode=1 Arg=5", yuv_512x256_2f, 512, 256, 1, 27, ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--SliceMode=1", "--SliceArgument=5"]),
+            ("P4-TWS-15", "512x256 2x2 tiles + SliceMode=3 Arg=1 LFCross=0", yuv_512x256_2f, 512, 256, 1, 27, ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--SliceMode=3", "--SliceArgument=1", "--LFCrossTileBoundaryFlag=0", "--LFCrossSliceBoundaryFlag=0"]),
+            ("P4-TWS-16", "514x258 ConfWin=1 2x2 tiles", yuv_514x258, 514, 258, 1, 27, ["--ConformanceWindowMode=1", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1"]),
+        ]
+        for cid, desc, yp, w, h, fr, qp, ex in tile_wpp_slice_specs:
+            cases.append((cid, "TILES_WPP_SLICE", desc, yp, w, h, fr, qp, ex, ex, False))
 
         results = []
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:

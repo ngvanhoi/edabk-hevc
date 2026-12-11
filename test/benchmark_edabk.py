@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -220,6 +221,8 @@ def main() -> int:
         default="",
         help="Optional anchor benchmark JSON (e.g. docs/reports/data/gen1-full90f-results.json) to reuse exact/x265 results",
     )
+    parser.add_argument("--extra-args", default="", help="Extra CLI arguments appended to EncApp invocations")
+    parser.add_argument("--config-suffix", default="", help="Optional suffix appended to edabk config labels")
     parser.add_argument("--json-out", default="")
     parser.add_argument("--md-out", default="")
     args = parser.parse_args()
@@ -256,6 +259,7 @@ def main() -> int:
     qps = [int(q.strip()) for q in args.qps.split(",") if q.strip()]
     modes = [m.strip().lower() for m in args.modes.split(",") if m.strip()]
     presets = [p.strip() for p in args.presets.split(",") if p.strip()]
+    extra_enc_args = shlex.split(args.extra_args) if args.extra_args else []
     for m in modes:
         if m not in ("exact", "fast"):
             print(f"ERROR: Invalid mode '{m}' (expected exact or fast)", file=sys.stderr)
@@ -277,7 +281,7 @@ def main() -> int:
         wdir = work / "warmup"
         wdir.mkdir()
         run_timed([enc, "-c", cfg, "-i", first["file"], "-wdt", first["width"], "-hgt", first["height"],
-                   "-fr", first["fps"], "-f", 1, "-q", 32, f"--mode={modes[0]}", "-b", wdir / "w.bin"], wdir)
+                   "-fr", first["fps"], "-f", 1, "-q", 32, f"--mode={modes[0]}"] + extra_enc_args + ["-b", wdir / "w.bin"], wdir)
 
         report = {
             "dataset_set": args.dataset_set,
@@ -313,7 +317,7 @@ def main() -> int:
                     reused_configs.append("edabk-exact (1T)")
                     print(f"[{cname} {w}x{h}] {'edabk-exact (1T)':18s}: reused from anchor JSON ({len(reused_exact)} QPs)", flush=True)
 
-            cfgs_to_run = [(f"edabk-{m} (1T)", "edabk", m, True) for m in modes]
+            cfgs_to_run = [(f"edabk-{m}{args.config_suffix} (1T)", "edabk", m, True) for m in modes]
             if not args.no_x265:
                 x265_candidates = [(f"x265-{p} (1T)", "x265", p, True) for p in presets]
                 x265_candidates.append(("x265-medium (MT)", "x265", "medium", False))
@@ -343,7 +347,7 @@ def main() -> int:
 
                     if kind == "edabk":
                         cmd = [enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
-                               f"--mode={preset}", "-b", bs, "-o", rec]
+                               f"--mode={preset}"] + extra_enc_args + ["-b", bs, "-o", rec]
                         elapsed, peak_mib, _ = run_timed(cmd, rdir)
                         if hm_dec:
                             verify_hm_decode(hm_dec, bs, rec, rdir / "hm_dec.yuv")
@@ -351,7 +355,7 @@ def main() -> int:
                             sdir = rdir / "stats_run"
                             sdir.mkdir()
                             scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
-                                    f"--mode={preset}", "-b", sdir / "s.hevc"]
+                                    f"--mode={preset}"] + extra_enc_args + ["-b", sdir / "s.hevc"]
                             _, _, sout = run_timed(scmd, sdir)
                             hw_stats = parse_bench_stats(sout)
                     else:
@@ -398,7 +402,11 @@ def main() -> int:
                     print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{hw_str}", flush=True)
                 clip_res["configs"][label] = runs
 
-            anchor_label = "edabk-exact (1T)" if "edabk-exact (1T)" in clip_res["configs"] else f"edabk-{modes[0]} (1T)"
+            anchor_label = (
+                "edabk-exact (1T)"
+                if "edabk-exact (1T)" in clip_res["configs"]
+                else (f"edabk-exact{args.config_suffix} (1T)" if f"edabk-exact{args.config_suffix} (1T)" in clip_res["configs"] else f"edabk-{modes[0]}{args.config_suffix} (1T)")
+            )
             anchor = clip_res["configs"][anchor_label]
             a_rates = [r["bitrate_kbps"] for r in anchor]
             a_y = [r["y_psnr_db"] for r in anchor]
