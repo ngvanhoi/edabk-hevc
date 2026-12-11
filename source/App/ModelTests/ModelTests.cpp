@@ -566,6 +566,33 @@ void testEncAppCfgScopeValidation()
                           opts, errMsg));
     TEST_CHECK(!errMsg.empty());
   }
+
+  // Table-driven descriptor coverage: all 12 short flags, zero-allowed/ignored keys, unknown flag rejection
+  {
+    EncAppOptions opts;
+    std::string   errMsg;
+    TEST_CHECK(parseArgs({ "-i", "clip.yuv", "-b", "out.bin", "-o", "rec.yuv",
+                           "-wdt", "64", "-hgt", "64", "-fr", "60", "-fs", "2",
+                           "-f", "3", "-q", "27", "-ip", "1", "-dr", "2", "-g", "1",
+                           "--NumTileColumnsMinus1=0", "--PCMEnabledFlag=0",
+                           "--FastSearch=1", "--SliceArgument=100" },
+                         opts, errMsg));
+    TEST_CHECK(opts.inputFile == "clip.yuv");
+    TEST_CHECK(opts.bitstreamFile == "out.bin");
+    TEST_CHECK(opts.reconFile == "rec.yuv");
+    TEST_CHECK(opts.inputWidth == 64);
+    TEST_CHECK(opts.inputHeight == 64);
+    TEST_CHECK(opts.enc.frameRate == 60);
+    TEST_CHECK(opts.frameSkip == 2);
+    TEST_CHECK(opts.enc.framesToBeEncoded == 3);
+    TEST_CHECK(opts.enc.qp == 27);
+    TEST_CHECK(opts.enc.intraPeriod == 1);
+    TEST_CHECK(opts.enc.decodingRefreshType == 2);
+    TEST_CHECK(opts.enc.gopSize == 1);
+
+    TEST_CHECK(!parseArgs({ "-i", "clip.yuv", "-wdt", "64", "-hgt", "64", "-z", "1" }, opts, errMsg));
+    TEST_CHECK(!errMsg.empty());
+  }
 }
 
 void testEncLibInitReleaseValidation()
