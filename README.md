@@ -6,14 +6,14 @@ See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) for the system specification (`
 
 ## Operating modes and scope
 
-- Profile and format: All-Intra Main, YUV 4:2:0 8-bit (`cfg/encoder_intra_main.cfg`).
+- Profile and format: All-Intra Main, YUV 4:2:0 8-bit (`cfg/encoder_intra_main.cfg`), supporting Tiles, WPP, and Multi-Slice.
 - `--mode=exact` (default): verified bit-exact (`str.bin` and `rec.yuv`) against HM 20.0 (`ecca89f`) with `RDOQ=1`, `RDOQTS=1`, `TransformSkip=1`, Deblocking enabled, and `SAO=1`.
-- `--mode=fast`: Golden Model for FPGA with zero hot-path heap allocation, zero recursion, zero floating-point arithmetic, and zero CABAC calls in RDO/SAO. Verified 100% byte-exact between `rec.yuv` and HM 20.0 `TAppDecoderStatic` output.
+- `--mode=fast`: Golden Model for FPGA using a 1-pass CTU streaming pipeline (`CtuStreamPipeline`), flat iterative CU search (`FlatEncCu`), fixed-point arithmetic (`0 float/double`), and zero CABAC calls in RDO/SAO. Verified 100% byte-exact between `rec.yuv` and HM 20.0 `TAppDecoderStatic` output.
 
 ## Layout
 
 - `source/Lib/CommonLib/`: shared types, `constexpr` ROM tables (`Rom`), optional HW-load counters (`BenchCounters.h`), 2D coordinate and buffer views (`Area`, `Buffer`), coding structures (`Unit`, `PictureCodingStructure`, `Picture`, `ParameterSets`, `Slice`), Intra prediction, transform and quantization (`Quant`, `QuantRDOQ`, `FixedPointQuant`, `TrQuant`), `RdCost` (floating-point and 64-bit `FixedPointRdCost`), CABAC contexts/models, Deblocking, SAO, and bitstream buffer.
-- `source/Lib/EncoderLib/`: arithmetic coder and bit estimator (`BinEncoder`, `BitEstimator`), `CABACWriter`, `StaticRateEstimator`, `VLCWriter`, `NALWriter`, `IntraSearch`, `EncCu`, `FlatEncCu`, `EncSampleAdaptiveOffset` (exact and fixed-point fast path), `EncSlice` (`CtuCompressor`), `EncGOP`, and `EncLib` (shared `validateEncCfg`).
+- `source/Lib/EncoderLib/`: arithmetic coder and bit estimator (`BinEncoder`, `BitEstimator`), `CABACWriter`, `StaticRateEstimator`, `VLCWriter`, `NALWriter`, `IntraSearch`, `EncCu`, `FlatEncCu`, `EncSampleAdaptiveOffset` (exact and streaming fixed-point path), `EncSlice`, `CtuStreamPipeline`, `EncGOP`, and `EncLib` (shared `validateEncCfg`).
 - `source/App/EncApp/`: standalone CLI application (`EncApp`, `--mode=exact|fast`), All-Intra `.cfg` parser (`EncAppCfg`), and YUV 4:2:0 8-bit I/O (`YuvIO`).
 - `source/App/ModelTests/`: standalone C++17 unit tests (`ModelTests`).
 - `cfg/encoder_intra_main.cfg`: reference All-Intra Main configuration file.
