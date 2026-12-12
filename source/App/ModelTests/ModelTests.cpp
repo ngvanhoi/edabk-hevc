@@ -4,6 +4,7 @@
  * granted under this license.
  */
 
+#include "CommonLib/BenchCounters.h"
 #include "CommonLib/BitStream.h"
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/ContextModelling.h"
@@ -2569,6 +2570,133 @@ void testFastModeZeroPerCtuHeapAlloc()
   TEST_CHECK(msTileNoise.poc1 == msTileFlat.poc1);
 }
 
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+void testBenchCountersExactGeometry()
+{
+  auto runAndCapture = [](const EncCfg& cfg) -> BenchCounters
+  {
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+
+    const Int        w  = cfg.sourceWidth;
+    const Int        h  = cfg.sourceHeight;
+    const UInt       cw = static_cast<UInt>(w) >> 1;
+    const UInt       ch = static_cast<UInt>(h) >> 1;
+    std::vector<Pel> yBuf(static_cast<size_t>(w) * static_cast<size_t>(h));
+    std::vector<Pel> uBuf(static_cast<size_t>(cw) * ch, Pel(112));
+    std::vector<Pel> vBuf(static_cast<size_t>(cw) * ch, Pel(148));
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = 0; x < w; ++x)
+      {
+        yBuf[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+          static_cast<Pel>(((((x >> 3) ^ (y >> 3)) & 1) ? 210 : 30) + ((x * 3 + y * 5) & 15));
+      }
+    }
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+
+    BenchCounters::instance().reset();
+    std::vector<NalUnitPacket> au;
+    Picture                    rec;
+    EncFrameStats              stats;
+    enc.encodePicture(0, org, au, rec, &stats);
+    const BenchCounters snapshot = BenchCounters::instance();
+    enc.destroy();
+    return snapshot;
+  };
+
+  auto checkTuIdentities = [](const BenchCounters& bc)
+  {
+    const uint64_t bucketSum =
+      bc.tuCountBySize[0] + bc.tuCountBySize[1] + bc.tuCountBySize[2] + bc.tuCountBySize[3];
+    const uint64_t areaSum =
+      bc.tuCountBySize[0] * 16ull + bc.tuCountBySize[1] * 64ull +
+      bc.tuCountBySize[2] * 256ull + bc.tuCountBySize[3] * 1024ull;
+    TEST_CHECK(bc.tuCalls == bucketSum);
+    TEST_CHECK(bc.tuSamples == areaSum);
+  };
+
+  // Case 1: Single full 64x64 CTU in --mode=fast (exact closed-form RMD/SATD/TU counts).
+  {
+    EncCfg cfg;
+    cfg.mode                    = EncMode::Fast;
+    cfg.sourceWidth             = 64;
+    cfg.sourceHeight            = 64;
+    cfg.framesToBeEncoded       = 1;
+    cfg.qp                      = 22;
+    cfg.maxPartitionDepth       = 1;
+    cfg.quadtreeTULog2MinSize   = 2;
+    cfg.quadtreeTULog2MaxSize   = 5;
+    cfg.useTransformSkip        = false;
+    cfg.useSAO                  = false;
+
+    const BenchCounters bc = runAndCapture(cfg);
+    TEST_CHECK(bc.ctuCalls == 1u);
+    TEST_CHECK(bc.rmdCalls == 5u);
+    TEST_CHECK(bc.maxRmdCallsPerCtu == 5u);
+    TEST_CHECK(bc.satdSamples == 286720ull); // 1*(35*64*64) + 4*(35*32*32)
+    TEST_CHECK(bc.maxSatdSamplesPerCtu == 286720ull);
+    TEST_CHECK(bc.tuCountBySize[0] == 0u && bc.tuCountBySize[1] == 0u &&
+               bc.tuCountBySize[2] == 80u && bc.tuCountBySize[3] == 16u);
+    TEST_CHECK(bc.maxTuCountBySizePerCtu[2] == 80u && bc.maxTuCountBySizePerCtu[3] == 16u);
+    TEST_CHECK(bc.maxTuCallsPerCtu == 96u);
+    TEST_CHECK(bc.maxTuSamplesPerCtu == 36864ull); // 16*1024 + 80*256
+    TEST_CHECK(bc.cabacEstCalls == 0u && bc.cabacEstBitCalls == 0u);
+    checkTuIdentities(bc);
+  }
+
+  // Case 2: Clipped boundary CTUs (80x80, MaxPartitionDepth=3, tuLog2Max=4 => 0 32x32 TUs).
+  {
+    EncCfg cfg;
+    cfg.mode                  = EncMode::Fast;
+    cfg.sourceWidth           = 80;
+    cfg.sourceHeight          = 80;
+    cfg.framesToBeEncoded     = 1;
+    cfg.qp                    = 22;
+    cfg.maxPartitionDepth     = 3;
+    cfg.quadtreeTULog2MinSize = 2;
+    cfg.quadtreeTULog2MaxSize = 4;
+    cfg.useSAO                = false;
+
+    const BenchCounters bc = runAndCapture(cfg);
+    TEST_CHECK(bc.ctuCalls == 4u);
+    TEST_CHECK(bc.rmdCalls > 0u && bc.maxRmdCallsPerCtu > 0u && bc.maxRmdCallsPerCtu <= bc.rmdCalls);
+    TEST_CHECK(bc.satdSamples > 0u && bc.maxSatdSamplesPerCtu > 0u && bc.maxSatdSamplesPerCtu <= bc.satdSamples);
+    TEST_CHECK(bc.tuCalls > 0u && bc.tuCountBySize[3] == 0u);
+    TEST_CHECK(bc.maxTuCountBySizePerCtu[3] == 0u);
+    TEST_CHECK(bc.cabacEstCalls == 0u && bc.cabacEstBitCalls == 0u);
+    checkTuIdentities(bc);
+  }
+
+  // Case 3: --mode=exact RMD/SATD/TU counters parity check (64x64, MaxPartitionDepth=1).
+  {
+    EncCfg cfg;
+    cfg.mode                  = EncMode::Exact;
+    cfg.sourceWidth           = 64;
+    cfg.sourceHeight          = 64;
+    cfg.framesToBeEncoded     = 1;
+    cfg.qp                    = 22;
+    cfg.maxPartitionDepth     = 1;
+    cfg.quadtreeTULog2MinSize = 2;
+    cfg.quadtreeTULog2MaxSize = 5;
+    cfg.useTransformSkip      = false;
+    cfg.useSAO                = false;
+
+    const BenchCounters bc = runAndCapture(cfg);
+    TEST_CHECK(bc.ctuCalls == 1u);
+    TEST_CHECK(bc.rmdCalls == 5u);
+    TEST_CHECK(bc.satdSamples == 286720ull);
+    TEST_CHECK(bc.tuCalls > 0u && bc.cabacEstCalls > 0u);
+    checkTuIdentities(bc);
+  }
+}
+#endif
+
 } // namespace
 
 int main()
@@ -2592,6 +2720,9 @@ int main()
   testSaoOffsetSubBlockEquivalence();
   testCtuStreamingAllConfigs();
   testFastModeZeroPerCtuHeapAlloc();
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+  testBenchCountersExactGeometry();
+#endif
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }

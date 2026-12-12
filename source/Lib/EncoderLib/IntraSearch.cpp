@@ -2,6 +2,7 @@
 
 #include "BinEncoder.h"
 #include "CABACWriter.h"
+#include "CommonLib/BenchCounters.h"
 #include "CommonLib/Buffer.h"
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/ContextModelling.h"
@@ -334,6 +335,7 @@ Int IntraSearch::selectLumaRoughModes(const Picture&     pic,
     }
   }
 
+  EDABK_BENCH_INC_RMD();
   for (Int modeIdx = 0; modeIdx < numModesAvailable; ++modeIdx)
   {
     const UInt uiMode     = UInt(modeIdx);
@@ -341,6 +343,7 @@ Int IntraSearch::selectLumaRoughModes(const Picture&     pic,
                                                         pic.chromaFormat, slice.sps.intraSmoothingDisabled);
     predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf, uiMode, CHANNEL_TYPE_LUMA, bitDepth, true);
 
+    EDABK_BENCH_ADD_SATD_SAMPLES(puArea.width, puArea.height);
     const Distortion uiSad    = RdCost::calcHad(bitDepth, origPu, predBuf);
     const UInt       modeBits = CABACWriter(m_cabacRd.goOn).estimateLumaModeBits(
       m_cabacRd.levels[cand.cu.cuDepth][CI_CURR_BEST], uiMode, mpm);

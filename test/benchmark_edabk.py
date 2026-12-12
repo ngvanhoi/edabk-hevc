@@ -177,7 +177,13 @@ def parse_bench_stats(stdout: str):
     m = BENCH_STATS_RE.search(stdout)
     if not m:
         return None
-    return {
+    line = ""
+    for ln in stdout.splitlines():
+        if "BenchStats:" in ln:
+            line = ln
+            break
+    kv = dict(re.findall(r"([A-Za-z0-9_/]+)=([0-9.]+)", line))
+    res = {
         "ctus": int(m.group(1)),
         "tu_calls": int(m.group(2)),
         "tu_calls_per_ctu": float(m.group(3)),
@@ -189,6 +195,33 @@ def parse_bench_stats(stdout: str):
         "cabac_estbit_calls": int(m.group(9)),
         "cabac_estbit_calls_per_ctu": float(m.group(10)),
     }
+    if "RMD_calls" in kv:
+        ctus = max(1, res["ctus"])
+        res["rmd_calls"] = int(kv["RMD_calls"])
+        res["rmd_calls_per_ctu"] = float(kv["RMD_calls/CTU"])
+        res["max_rmd_calls_per_ctu"] = int(kv["max_RMD_calls/CTU"])
+        res["satd_samples"] = int(kv["SATD_samples"])
+        res["satd_samples_per_ctu"] = float(kv["SATD_samples/CTU"])
+        res["max_satd_samples_per_ctu"] = int(kv["max_SATD_samples/CTU"])
+        res["tu_samples"] = int(kv["TU_samples"])
+        res["tu_samples_per_ctu"] = float(kv["TU_samples/CTU"])
+        res["max_tu_samples_per_ctu"] = int(kv["max_TU_samples/CTU"])
+        res["tu_count_by_size"] = {
+            "4x4": int(kv["TU_4x4"]),
+            "8x8": int(kv["TU_8x8"]),
+            "16x16": int(kv["TU_16x16"]),
+            "32x32": int(kv["TU_32x32"]),
+        }
+        res["tu_count_by_size_per_ctu"] = {
+            sz: round(cnt / ctus, 2) for sz, cnt in res["tu_count_by_size"].items()
+        }
+        res["max_tu_count_by_size_per_ctu"] = {
+            "4x4": int(kv["max_TU_4x4/CTU"]),
+            "8x8": int(kv["max_TU_8x8/CTU"]),
+            "16x16": int(kv["max_TU_16x16/CTU"]),
+            "32x32": int(kv["max_TU_32x32/CTU"]),
+        }
+    return res
 
 
 def verify_hm_decode(hm_dec: str, bs_path: Path, rec_path: Path, dec_yuv: Path):
@@ -335,8 +368,8 @@ def main() -> int:
             "",
             f"Commit: `{git_commit}`, Compiler: `{compiler_ver}`",
             "",
-            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs exact | BD-rate YUV vs exact | avg TU/CTU | max TU/CTU | RDOQ/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs exact | BD-rate YUV vs exact | avg TU/CTU | max TU/CTU | RDOQ/CTU | RMD/CTU | SATD_pels/CTU | max_SATD_pels/CTU | TU_pels/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
 
         bd_accum = {}
@@ -430,10 +463,17 @@ def main() -> int:
                     if hw_stats:
                         max_tu = hw_stats["max_tu_calls_per_ctu"]
                         max_tu_str = f" maxTU/CTU={max_tu}" if max_tu is not None else ""
+                        rmd_str = (
+                            f" RMD/CTU={hw_stats['rmd_calls_per_ctu']:.1f}"
+                            f" SATD_pels/CTU={hw_stats['satd_samples_per_ctu']:.0f}"
+                            f" TU_pels/CTU={hw_stats['tu_samples_per_ctu']:.0f}"
+                            if "rmd_calls_per_ctu" in hw_stats else ""
+                        )
                         hw_str = (
                             f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f}"
                             f"{max_tu_str}"
                             f" RDOQ/CTU={hw_stats['rdoq_calls_per_ctu']:.1f}"
+                            f"{rmd_str}"
                             f" CABAC_est/CTU={hw_stats['cabac_est_calls_per_ctu']:.1f}"
                             f" CABAC_estBit/CTU={hw_stats['cabac_estbit_calls_per_ctu']:.1f}"
                         )
@@ -472,10 +512,14 @@ def main() -> int:
                 tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
                 max_tu_s = f"{hw['max_tu_calls_per_ctu']}" if (hw and hw.get("max_tu_calls_per_ctu") is not None) else "—"
                 rq_s = f"{hw['rdoq_calls_per_ctu']:.1f}" if hw else "—"
+                rmd_s = f"{hw['rmd_calls_per_ctu']:.1f}" if (hw and "rmd_calls_per_ctu" in hw) else "—"
+                satd_s = f"{hw['satd_samples_per_ctu']:.0f}" if (hw and "satd_samples_per_ctu" in hw) else "—"
+                max_satd_s = f"{hw['max_satd_samples_per_ctu']}" if (hw and "max_satd_samples_per_ctu" in hw) else "—"
+                tup_s = f"{hw['tu_samples_per_ctu']:.0f}" if (hw and "tu_samples_per_ctu" in hw) else "—"
                 cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
                 ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
                 md_lines.append(
-                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {cb_s} | {ceb_s} |"
+                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {rmd_s} | {satd_s} | {max_satd_s} | {tup_s} | {cb_s} | {ceb_s} |"
                 )
 
             report["clips"][cname] = clip_res

@@ -235,7 +235,7 @@ int main(int argc, char* argv[])
   {
     const BenchCounters& bc   = BenchCounters::instance();
     const double         ctus = (bc.ctuCalls > 0u) ? static_cast<double>(bc.ctuCalls) : 1.0;
-    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f max_TU_calls/CTU=%llu RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f CABAC_estBit_calls=%llu CABAC_estBit_calls/CTU=%.2f\n",
+    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f max_TU_calls/CTU=%llu RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f CABAC_estBit_calls=%llu CABAC_estBit_calls/CTU=%.2f RMD_calls=%llu RMD_calls/CTU=%.2f max_RMD_calls/CTU=%llu SATD_samples=%llu SATD_samples/CTU=%.2f max_SATD_samples/CTU=%llu TU_samples=%llu TU_samples/CTU=%.2f max_TU_samples/CTU=%llu TU_4x4=%llu TU_8x8=%llu TU_16x16=%llu TU_32x32=%llu max_TU_4x4/CTU=%llu max_TU_8x8/CTU=%llu max_TU_16x16/CTU=%llu max_TU_32x32/CTU=%llu\n",
                 static_cast<unsigned long long>(bc.ctuCalls),
                 static_cast<unsigned long long>(bc.tuCalls),
                 static_cast<double>(bc.tuCalls) / ctus,
@@ -245,7 +245,24 @@ int main(int argc, char* argv[])
                 static_cast<unsigned long long>(bc.cabacEstCalls),
                 static_cast<double>(bc.cabacEstCalls) / ctus,
                 static_cast<unsigned long long>(bc.cabacEstBitCalls),
-                static_cast<double>(bc.cabacEstBitCalls) / ctus);
+                static_cast<double>(bc.cabacEstBitCalls) / ctus,
+                static_cast<unsigned long long>(bc.rmdCalls),
+                static_cast<double>(bc.rmdCalls) / ctus,
+                static_cast<unsigned long long>(bc.maxRmdCallsPerCtu),
+                static_cast<unsigned long long>(bc.satdSamples),
+                static_cast<double>(bc.satdSamples) / ctus,
+                static_cast<unsigned long long>(bc.maxSatdSamplesPerCtu),
+                static_cast<unsigned long long>(bc.tuSamples),
+                static_cast<double>(bc.tuSamples) / ctus,
+                static_cast<unsigned long long>(bc.maxTuSamplesPerCtu),
+                static_cast<unsigned long long>(bc.tuCountBySize[0]),
+                static_cast<unsigned long long>(bc.tuCountBySize[1]),
+                static_cast<unsigned long long>(bc.tuCountBySize[2]),
+                static_cast<unsigned long long>(bc.tuCountBySize[3]),
+                static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[0]),
+                static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[1]),
+                static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[2]),
+                static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[3]));
   }
 #endif
   return 0;
