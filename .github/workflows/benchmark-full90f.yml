@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       modes:
-        description: Comma-separated edabk modes (e.g. exact,fast or fast)
+        description: Comma-separated edabk modes for first tile config (e.g. exact,fast or fast)
         required: true
-        default: 'exact,fast'
+        default: 'fast'
+        type: string
+      configs:
+        description: Comma-separated tile profiles (e.g. 1x1,2x1-lf0,2x2-lf0,2x2-lf1)
+        required: true
+        default: '1x1,2x1-lf0,2x2-lf0'
         type: string
       qps:
         description: Comma-separated QP values
@@ -14,9 +19,19 @@ on:
         default: '22,27,32,37'
         type: string
       no_x265:
-        description: Skip libx265 reference runs
+        description: Skip libx265 reference runs (reuses anchor_json if provided)
         required: true
         default: false
+        type: boolean
+      anchor_json:
+        description: Repo-relative anchor JSON path to reuse exact/x265 results (empty disables)
+        required: false
+        default: 'docs/reports/data/gen1-full90f-results.json'
+        type: string
+      enable_stats:
+        description: Run EDABK_ENABLE_BENCH_COUNTERS=ON EncApp at QP 32 for HW stats
+        required: true
+        default: true
         type: boolean
       release_tag:
         description: GitHub Release tag holding lossless FFV1 dataset assets
@@ -78,6 +93,13 @@ jobs:
           cmake --build build -j
           test -x build/bin/EncApp
 
+      - name: Build edabk-hevc stats Release (bench counters ON)
+        if: ${{ inputs.enable_stats }}
+        run: |
+          cmake -S . -B build-stats -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDABK_ENABLE_BENCH_COUNTERS=ON
+          cmake --build build-stats --target EncApp -j
+          test -x build-stats/bin/EncApp
+
       - name: Build HM 20.0 TAppDecoderStatic
         run: |
           git clone --depth 1 --branch HM-20.0 https://vcgit.hhi.fraunhofer.de/jvet/HM.git "$RUNNER_TEMP/HM"
@@ -137,23 +159,132 @@ jobs:
           } > "env_${{ matrix.clip.name }}.txt"
           cat "env_${{ matrix.clip.name }}.txt"
 
-      - name: Run benchmark_edabk.py (full_90f, TAppDecoderStatic, no stats-encoder)
+      - name: Run benchmark_edabk.py across tile configs (full_90f, TAppDecoderStatic)
+        env:
+          INPUT_MODES: ${{ inputs.modes }}
+          INPUT_CONFIGS: ${{ inputs.configs }}
+          INPUT_QPS: ${{ inputs.qps }}
+          INPUT_NO_X265: ${{ inputs.no_x265 }}
+          INPUT_ANCHOR_JSON: ${{ inputs.anchor_json }}
+          INPUT_ENABLE_STATS: ${{ inputs.enable_stats }}
+          CLIP_NAME: ${{ matrix.clip.name }}
+          HM_DECODER: ${{ runner.temp }}/HM/bin/TAppDecoderStatic
+          MANIFEST_PATH: ${{ runner.temp }}/datasets/manifest.json
         run: |
-          extra_args=""
-          if [ "${{ inputs.no_x265 }}" = "true" ]; then
-            extra_args="--no-x265"
-          fi
-          python3 test/benchmark_edabk.py \
-            --manifest "$RUNNER_TEMP/datasets/manifest.json" \
-            --set full_90f \
-            --clips "${{ matrix.clip.name }}" \
-            --encoder build/bin/EncApp \
-            --hm-decoder "$RUNNER_TEMP/HM/bin/TAppDecoderStatic" \
-            --modes "${{ inputs.modes }}" \
-            --qps "${{ inputs.qps }}" \
-            $extra_args \
-            --json-out "out_${{ matrix.clip.name }}.json" \
-            --md-out "out_${{ matrix.clip.name }}.md"
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          PROFILE_MAP = {
+              "1x1": ("", ""),
+              "2x1-lf0": (
+                  "--NumTileColumnsMinus1=1 --NumTileRowsMinus1=0 --TileUniformSpacing=1 --LFCrossTileBoundaryFlag=0",
+                  "-t2x1-lf0",
+              ),
+              "2x2-lf0": (
+                  "--NumTileColumnsMinus1=1 --NumTileRowsMinus1=1 --TileUniformSpacing=1 --LFCrossTileBoundaryFlag=0",
+                  "-t2x2-lf0",
+              ),
+              "2x2-lf1": (
+                  "--NumTileColumnsMinus1=1 --NumTileRowsMinus1=1 --TileUniformSpacing=1 --LFCrossTileBoundaryFlag=1",
+                  "-t2x2-lf1",
+              ),
+          }
+
+          cname = os.environ["CLIP_NAME"]
+          configs = [c.strip() for c in os.environ["INPUT_CONFIGS"].split(",") if c.strip()]
+          if not configs:
+              raise SystemExit("ERROR: inputs.configs is empty")
+          if len(set(configs)) != len(configs):
+              raise SystemExit(f"ERROR: duplicate config in inputs.configs: {configs}")
+          for c in configs:
+              if c not in PROFILE_MAP:
+                  raise SystemExit(f"ERROR: unknown config profile '{c}' (supported: {sorted(PROFILE_MAP)})")
+
+          anchor_arg = os.environ["INPUT_ANCHOR_JSON"].strip()
+          if anchor_arg and not Path(anchor_arg).is_file():
+              raise SystemExit(f"ERROR: Missing anchor_json file: {anchor_arg}")
+
+          enable_stats = os.environ["INPUT_ENABLE_STATS"].lower() == "true"
+          no_x265 = os.environ["INPUT_NO_X265"].lower() == "true"
+          modes = os.environ["INPUT_MODES"].strip()
+          qps = os.environ["INPUT_QPS"].strip()
+
+          merged = None
+          md_parts = []
+          for idx, prof in enumerate(configs):
+              extra_args, suffix = PROFILE_MAP[prof]
+              prof_json = Path(f"profile_{idx}_{prof}.json")
+              prof_md = Path(f"profile_{idx}_{prof}.md")
+
+              cmd = [
+                  "python3", "test/benchmark_edabk.py",
+                  "--manifest", os.environ["MANIFEST_PATH"],
+                  "--set", "full_90f",
+                  "--clips", cname,
+                  "--encoder", "build/bin/EncApp",
+                  "--hm-decoder", os.environ["HM_DECODER"],
+                  "--qps", qps,
+                  "--json-out", str(prof_json),
+                  "--md-out", str(prof_md),
+              ]
+              if idx == 0:
+                  cmd.extend(["--modes", modes])
+                  if no_x265:
+                      cmd.append("--no-x265")
+                  if anchor_arg:
+                      cmd.extend(["--anchor-json", anchor_arg])
+              else:
+                  cmd.extend(["--modes", "fast", "--no-x265"])
+                  anchor_for_tile = anchor_arg if anchor_arg else f"profile_0_{configs[0]}.json"
+                  cmd.extend(["--anchor-json", anchor_for_tile])
+
+              if extra_args:
+                  cmd.append(f"--extra-args={extra_args}")
+              if suffix:
+                  cmd.append(f"--config-suffix={suffix}")
+              if enable_stats:
+                  cmd.extend(["--stats-encoder", "build-stats/bin/EncApp", "--stats-qps", "32"])
+
+              print(f"=== Running profile [{idx}] {prof}: {' '.join(cmd)}", flush=True)
+              subprocess.run(cmd, check=True)
+
+              pdata = json.loads(prof_json.read_text(encoding="utf-8"))
+              pclip = pdata["clips"][cname]
+              if merged is None:
+                  merged = {
+                      "dataset_set": pdata["dataset_set"],
+                      "git_commit": pdata["git_commit"],
+                      "compiler": pdata["compiler"],
+                      "modes": pdata["modes"],
+                      "qps": pdata["qps"],
+                      "tile_configs": configs,
+                      "clips": {cname: pclip},
+                  }
+              else:
+                  dst_clip = merged["clips"][cname]
+                  for k, v in pclip["configs"].items():
+                      if k not in dst_clip["configs"]:
+                          dst_clip["configs"][k] = v
+                  for k, v in pclip.get("bdrate_vs_edabk", {}).items():
+                      dst_clip["bdrate_vs_edabk"][k] = v
+                  if "reused_configs" in pclip:
+                      existing = set(dst_clip.get("reused_configs", []))
+                      existing.update(pclip["reused_configs"])
+                      dst_clip["reused_configs"] = sorted(existing)
+
+              lines = prof_md.read_text(encoding="utf-8").splitlines()
+              if not md_parts:
+                  md_parts.extend(lines)
+              else:
+                  data_rows = [ln for ln in lines if ln.startswith("| `")]
+                  md_parts.extend(data_rows)
+
+          Path(f"out_{cname}.json").write_text(json.dumps(merged, indent=2), encoding="utf-8")
+          Path(f"out_{cname}.md").write_text("\n".join(md_parts) + "\n", encoding="utf-8")
+          PY
 
       - name: Upload per-clip benchmark artifact
         uses: actions/upload-artifact@v4
@@ -196,6 +327,7 @@ jobs:
               "dataset_set": "full_90f",
               "commit_sha": "${{ github.sha }}",
               "modes": [],
+              "tile_configs": [],
               "qps": [],
               "clips": {},
               "summary": {"avg_bdrate_vs_edabk": {}},
@@ -211,6 +343,7 @@ jobs:
               data = json.loads(jpath.read_text(encoding="utf-8"))
               if not merged["modes"]:
                   merged["modes"] = data["modes"]
+                  merged["tile_configs"] = data.get("tile_configs", [])
                   merged["qps"] = data["qps"]
               clip_res = data["clips"][cname]
               merged["clips"][cname] = clip_res
@@ -223,10 +356,14 @@ jobs:
                   if bd.get("bd_rate_y_pct") is not None and bd.get("bd_rate_yuv_pct") is not None:
                       bd_accum.setdefault(label, []).append((bd["bd_rate_y_pct"], bd["bd_rate_yuv_pct"]))
 
+              anchor_label = (
+                  "edabk-exact (1T)"
+                  if "edabk-exact (1T)" in clip_res["configs"]
+                  else f"edabk-{merged['modes'][0]} (1T)"
+              )
               for label, runs in clip_res["configs"].items():
                   r32 = next((r for r in runs if r["qp"] == 32), runs[0])
                   bd = clip_res.get("bdrate_vs_edabk", {}).get(label)
-                  anchor_label = f"edabk-{merged['modes'][0]} (1T)" if "exact" not in merged["modes"] else "edabk-exact (1T)"
                   if label == anchor_label:
                       bdy_s, bdyuv_s = "+0.00%", "+0.00%"
                   elif bd and bd.get("bd_rate_y_pct") is not None:
@@ -234,8 +371,14 @@ jobs:
                       bdyuv_s = f"{bd['bd_rate_yuv_pct']:+.2f}%"
                   else:
                       bdy_s, bdyuv_s = "—", "—"
+
+                  hw = r32.get("hw_stats")
+                  tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
+                  max_tu_s = f"{hw['max_tu_calls_per_ctu']}" if (hw and hw.get("max_tu_calls_per_ctu") is not None) else "—"
+                  cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
+                  ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
                   md_rows.append(
-                      f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bdy_s} | {bdyuv_s} |"
+                      f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bdy_s} | {bdyuv_s} | {tu_s} | {max_tu_s} | {cb_s} | {ceb_s} |"
                   )
 
           avg_lines = [
@@ -257,8 +400,8 @@ jobs:
           md_lines = [
               f"# Full 90f Benchmark Report (`{merged['commit_sha'][:7]}`)",
               "",
-              "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y | BD-rate YUV |",
-              "|---|---|---:|---:|---:|---:|---:|---:|",
+              "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y | BD-rate YUV | avg TU/CTU | max TU/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
+              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
           ] + md_rows + avg_lines
 
           (collected / "full90f_results.json").write_text(json.dumps(merged, indent=2), encoding="utf-8")

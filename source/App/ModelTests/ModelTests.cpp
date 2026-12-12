@@ -2345,35 +2345,47 @@ void testFastModeZeroPerCtuHeapAlloc()
   runDirectCtuCase(3u, 5u, 32);
   runDirectCtuCase(0u, 2u, 0); // MaxPartitionDepth=1 + tuLog2Max=2 forces all 341 RQT nodes at QP=0
 
-  // Part 2: End-to-end EncLib::encodePicture scaling invariance (more CTUs must trigger 0 extra heap allocs).
-  auto measureFrame2Allocs = [](Int w, Int h, bool tiles2x2) -> uint64_t
+  // Part 2: End-to-end EncLib::encodePicture scaling invariance and worst-case QP=0 stress
+  // (both poc=0 and poc=1 must not trigger content-dependent CABAC reallocations).
+  auto fillPatternYuv = [](Int               w,
+                           Int               h,
+                           bool              randomNoise,
+                           uint32_t          seed,
+                           std::vector<Pel>& yBuf,
+                           std::vector<Pel>& uBuf,
+                           std::vector<Pel>& vBuf)
   {
-    EncCfg cfg;
-    cfg.mode                      = EncMode::Fast;
-    cfg.sourceWidth               = w;
-    cfg.sourceHeight              = h;
-    cfg.framesToBeEncoded         = 2;
-    cfg.qp                        = 22;
-    cfg.useSAO                    = true;
-    cfg.saoLcuBoundary            = true;
-    cfg.reWriteParamSetsFlag      = false;
-    if (tiles2x2)
+    const UInt cw = static_cast<UInt>(w) >> 1;
+    const UInt ch = static_cast<UInt>(h) >> 1;
+    yBuf.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    uBuf.resize(static_cast<size_t>(cw) * ch);
+    vBuf.resize(static_cast<size_t>(cw) * ch);
+
+    if (randomNoise)
     {
-      cfg.tileUniformSpacing      = true;
-      cfg.numTileColumnsMinus1    = 1;
-      cfg.numTileRowsMinus1       = 1;
-      cfg.lfCrossTileBoundaryFlag = true;
+      uint32_t state = seed != 0u ? seed : 1u;
+      auto     nextByte = [&state]() -> Pel
+      {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return static_cast<Pel>(state & 0xFFu);
+      };
+      for (Pel& p : yBuf)
+      {
+        p = nextByte();
+      }
+      for (Pel& p : uBuf)
+      {
+        p = nextByte();
+      }
+      for (Pel& p : vBuf)
+      {
+        p = nextByte();
+      }
+      return;
     }
 
-    EncLib      enc;
-    std::string errMsg;
-    TEST_CHECK(enc.init(cfg, &errMsg));
-
-    const UInt       cw = static_cast<UInt>(w) >> 1;
-    const UInt       ch = static_cast<UInt>(h) >> 1;
-    std::vector<Pel> yBuf(static_cast<size_t>(w) * static_cast<size_t>(h));
-    std::vector<Pel> uBuf(static_cast<size_t>(cw) * ch, Pel(112));
-    std::vector<Pel> vBuf(static_cast<size_t>(cw) * ch, Pel(148));
     for (Int y = 0; y < h; ++y)
     {
       for (Int x = 0; x < w; ++x)
@@ -2382,20 +2394,66 @@ void testFastModeZeroPerCtuHeapAlloc()
           static_cast<Pel>(((((x >> 3) ^ (y >> 3)) & 1) ? 210 : 30) + ((x * 3 + y * 5) & 15));
       }
     }
-    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+    std::fill(uBuf.begin(), uBuf.end(), Pel(112));
+    std::fill(vBuf.begin(), vBuf.end(), Pel(148));
+  };
+
+  struct FrameAllocPair
+  {
+    uint64_t poc0   = 0;
+    uint64_t poc1   = 0;
+    size_t   au0    = 0;
+    size_t   au1    = 0;
+    size_t   slices0 = 0;
+    size_t   slices1 = 0;
+  };
+
+  auto measureFramesAllocs = [&](const EncCfg& baseCfg, bool randomNoise) -> FrameAllocPair
+  {
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(baseCfg, &errMsg));
+
+    const Int        w  = baseCfg.sourceWidth;
+    const Int        h  = baseCfg.sourceHeight;
+    const UInt       cw = static_cast<UInt>(w) >> 1;
+    const UInt       ch = static_cast<UInt>(h) >> 1;
+    std::vector<Pel> yBuf;
+    std::vector<Pel> uBuf;
+    std::vector<Pel> vBuf;
+
+    std::vector<NalUnitPacket> au;
+    au.reserve(64u);
+    Picture        rec;
+    EncFrameStats  stats;
+    FrameAllocPair out;
+
+    fillPatternYuv(w, h, randomNoise, 42u, yBuf, uBuf, vBuf);
+    std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
       CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
       CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
       CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
     };
-
-    std::vector<NalUnitPacket> au;
-    au.reserve(4u);
-    Picture       rec;
-    EncFrameStats stats;
+#ifndef EDABK_HAS_ASAN
+    g_testAllocCount  = 0;
+    g_testTrackAllocs = true;
+#endif
     enc.encodePicture(0, org, au, rec, &stats);
-    au.clear();
+#ifndef EDABK_HAS_ASAN
+    g_testTrackAllocs = false;
+    out.poc0          = g_testAllocCount;
+#endif
+    TEST_CHECK(!au.empty() && stats.bits > 0u);
+    out.au0     = au.size();
+    out.slices0 = rec.slices.size();
 
-    uint64_t allocs = 0;
+    au.clear();
+    fillPatternYuv(w, h, randomNoise, 43u, yBuf, uBuf, vBuf);
+    org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
 #ifndef EDABK_HAS_ASAN
     g_testAllocCount  = 0;
     g_testTrackAllocs = true;
@@ -2403,20 +2461,112 @@ void testFastModeZeroPerCtuHeapAlloc()
     enc.encodePicture(1, org, au, rec, &stats);
 #ifndef EDABK_HAS_ASAN
     g_testTrackAllocs = false;
-    allocs            = g_testAllocCount;
+    out.poc1          = g_testAllocCount;
 #endif
     TEST_CHECK(!au.empty() && stats.bits > 0u);
+    out.au1     = au.size();
+    out.slices1 = rec.slices.size();
+
     enc.destroy();
-    return allocs;
+    return out;
   };
 
-  const uint64_t allocs1Ctu   = measureFrame2Allocs(64, 64, false);
-  const uint64_t allocs16Ctus = measureFrame2Allocs(256, 256, false);
-  TEST_CHECK(allocs16Ctus == allocs1Ctu);
+  auto makeFastCfg = [](Int w, Int h, Int qp) -> EncCfg
+  {
+    EncCfg cfg;
+    cfg.mode                 = EncMode::Fast;
+    cfg.sourceWidth          = w;
+    cfg.sourceHeight         = h;
+    cfg.framesToBeEncoded    = 2;
+    cfg.qp                   = qp;
+    cfg.useSAO               = true;
+    cfg.saoLcuBoundary       = true;
+    cfg.reWriteParamSetsFlag = false;
+    return cfg;
+  };
 
-  const uint64_t allocs32CtusTile = measureFrame2Allocs(512, 256, true);
-  const uint64_t allocs64CtusTile = measureFrame2Allocs(512, 512, true);
-  TEST_CHECK(allocs64CtusTile == allocs32CtusTile);
+  // Scaling invariance (checkerboard QP=22) at poc=1
+  const FrameAllocPair a1Ctu   = measureFramesAllocs(makeFastCfg(64, 64, 22), false);
+  const FrameAllocPair a16Ctus = measureFramesAllocs(makeFastCfg(256, 256, 22), false);
+  TEST_CHECK(a16Ctus.poc1 == a1Ctu.poc1);
+
+  EncCfg tile2x2Small                      = makeFastCfg(512, 256, 22);
+  tile2x2Small.tileUniformSpacing         = true;
+  tile2x2Small.numTileColumnsMinus1       = 1;
+  tile2x2Small.numTileRowsMinus1          = 1;
+  tile2x2Small.lfCrossTileBoundaryFlag    = true;
+  EncCfg tile2x2Large                     = tile2x2Small;
+  tile2x2Large.sourceHeight               = 512;
+  const FrameAllocPair a32CtusTile        = measureFramesAllocs(tile2x2Small, false);
+  const FrameAllocPair a64CtusTile        = measureFramesAllocs(tile2x2Large, false);
+  TEST_CHECK(a64CtusTile.poc1 == a32CtusTile.poc1);
+
+  // V05 / F12 stress 1: Random noise QP=0 on 1024x256 uniform 2x1 (8+8) vs uneven 2x1 (12+4) vs extreme (15+1).
+  EncCfg tile2x1Even                   = makeFastCfg(1024, 256, 0);
+  tile2x1Even.tileUniformSpacing       = false;
+  tile2x1Even.numTileColumnsMinus1     = 1;
+  tile2x1Even.numTileRowsMinus1        = 0;
+  tile2x1Even.tileColumnWidthArray     = { 8 };
+  tile2x1Even.lfCrossTileBoundaryFlag  = false;
+  const FrameAllocPair evenFlat        = measureFramesAllocs(tile2x1Even, false);
+  const FrameAllocPair evenNoise       = measureFramesAllocs(tile2x1Even, true);
+  TEST_CHECK(evenNoise.poc0 == evenFlat.poc0);
+  TEST_CHECK(evenNoise.poc1 == evenFlat.poc1);
+
+  EncCfg tile2x1Uneven                 = tile2x1Even;
+  tile2x1Uneven.tileColumnWidthArray   = { 12 };
+  const FrameAllocPair unevenFlat      = measureFramesAllocs(tile2x1Uneven, false);
+  const FrameAllocPair unevenNoise     = measureFramesAllocs(tile2x1Uneven, true);
+  TEST_CHECK(unevenNoise.poc0 == unevenFlat.poc0);
+  TEST_CHECK(unevenNoise.poc1 == unevenFlat.poc1);
+
+  // HEVC-valid extreme tile asymmetry (minTileW=4 CTUs, minTileH=1 CTU):
+  // 1024x512 (16x8 CTUs) split into (12,4) x (7,1) -> 84 CTUs (largest) vs 4 CTUs (smallest).
+  EncCfg tile2x2Extreme                = makeFastCfg(1024, 512, 0);
+  tile2x2Extreme.tileUniformSpacing    = false;
+  tile2x2Extreme.numTileColumnsMinus1  = 1;
+  tile2x2Extreme.numTileRowsMinus1     = 1;
+  tile2x2Extreme.tileColumnWidthArray  = { 12 };
+  tile2x2Extreme.tileRowHeightArray    = { 7 };
+  tile2x2Extreme.lfCrossTileBoundaryFlag = false;
+  const FrameAllocPair extremeFlat     = measureFramesAllocs(tile2x2Extreme, false);
+  const FrameAllocPair extremeNoise    = measureFramesAllocs(tile2x2Extreme, true);
+  TEST_CHECK(extremeNoise.poc0 == extremeFlat.poc0);
+  TEST_CHECK(extremeNoise.poc1 == extremeFlat.poc1);
+
+  // V05 stress 2: WPP multi-row at QP=0 (random noise vs flat, and scaling invariance across width).
+  EncCfg wpp256             = makeFastCfg(256, 256, 0);
+  wpp256.waveFrontSynchro   = 1;
+  EncCfg wpp512             = makeFastCfg(512, 256, 0);
+  wpp512.waveFrontSynchro   = 1;
+  const FrameAllocPair wpp256Flat  = measureFramesAllocs(wpp256, false);
+  const FrameAllocPair wpp256Noise = measureFramesAllocs(wpp256, true);
+  const FrameAllocPair wpp512Flat  = measureFramesAllocs(wpp512, false);
+  const FrameAllocPair wpp512Noise = measureFramesAllocs(wpp512, true);
+  TEST_CHECK(wpp256Noise.poc0 == wpp256Flat.poc0);
+  TEST_CHECK(wpp256Noise.poc1 == wpp256Flat.poc1);
+  TEST_CHECK(wpp512Noise.poc0 == wpp512Flat.poc0);
+  TEST_CHECK(wpp512Noise.poc1 == wpp512Flat.poc1);
+  TEST_CHECK(wpp512Noise.poc1 == wpp256Noise.poc1);
+
+  // V05 stress 3: Multi-Slice at QP=0 (SliceMode=1 fixed CTU count, SliceMode=3 byte budget).
+  EncCfg msCtuCfg         = makeFastCfg(256, 256, 0);
+  msCtuCfg.sliceMode      = 1;
+  msCtuCfg.sliceArgument  = 4;
+  const FrameAllocPair msCtuFlat  = measureFramesAllocs(msCtuCfg, false);
+  const FrameAllocPair msCtuNoise = measureFramesAllocs(msCtuCfg, true);
+  TEST_CHECK(msCtuNoise.slices0 == 4u && msCtuNoise.slices1 == 4u);
+  TEST_CHECK(msCtuNoise.poc0 == msCtuFlat.poc0);
+  TEST_CHECK(msCtuNoise.poc1 == msCtuFlat.poc1);
+
+  EncCfg msTileCfg                   = tile2x2Extreme;
+  msTileCfg.sliceMode                = 3;
+  msTileCfg.sliceArgument            = 1;
+  const FrameAllocPair msTileFlat    = measureFramesAllocs(msTileCfg, false);
+  const FrameAllocPair msTileNoise   = measureFramesAllocs(msTileCfg, true);
+  TEST_CHECK(msTileNoise.slices0 == 4u && msTileNoise.slices1 == 4u);
+  TEST_CHECK(msTileNoise.poc0 == msTileFlat.poc0);
+  TEST_CHECK(msTileNoise.poc1 == msTileFlat.poc1);
 }
 
 } // namespace

@@ -206,16 +206,93 @@ void CtuStreamPipeline::init(const SequenceParams& sps, const PictureParams& pps
   m_saoAboveReconParam.resize(m_widthInCtus);
   m_deferredBlCorner.resize(m_widthInCtus);
 
+  std::vector<UInt> colWidths(m_numTileCols, 0u);
+  std::vector<UInt> rowHeights(m_numTileRows, 0u);
+  if (m_numTileCols == 1u && m_numTileRows == 1u)
+  {
+    colWidths[0]  = m_widthInCtus;
+    rowHeights[0] = m_heightInCtus;
+  }
+  else if (pps.tileUniformSpacing)
+  {
+    for (UInt c = 0u; c < m_numTileCols; ++c)
+    {
+      colWidths[c] = ((c + 1u) * m_widthInCtus) / m_numTileCols - (c * m_widthInCtus) / m_numTileCols;
+    }
+    for (UInt r = 0u; r < m_numTileRows; ++r)
+    {
+      rowHeights[r] = ((r + 1u) * m_heightInCtus) / m_numTileRows - (r * m_heightInCtus) / m_numTileRows;
+    }
+  }
+  else
+  {
+    UInt cumW = 0u;
+    for (UInt c = 0u; c + 1u < m_numTileCols; ++c)
+    {
+      colWidths[c] = pps.tileColumnWidths[c];
+      cumW += colWidths[c];
+    }
+    colWidths[m_numTileCols - 1u] = m_widthInCtus - cumW;
+
+    UInt cumH = 0u;
+    for (UInt r = 0u; r + 1u < m_numTileRows; ++r)
+    {
+      rowHeights[r] = pps.tileRowHeights[r];
+      cumH += rowHeights[r];
+    }
+    rowHeights[m_numTileRows - 1u] = m_heightInCtus - cumH;
+  }
+
   const UInt numSubstreamRows = pps.entropyCodingSyncEnabled ? m_heightInCtus : m_numTileRows;
   m_substreams.resize(static_cast<size_t>(m_numTileCols) * static_cast<size_t>(numSubstreamRows));
-  const size_t totalCtus   = static_cast<size_t>(m_widthInCtus) * m_heightInCtus;
-  const size_t ctusPerSub  = std::max<size_t>(1u, (totalCtus + m_substreams.size() - 1u) / m_substreams.size());
-  const size_t subResBytes = std::max<size_t>(65536u, ctusPerSub * 6144u);
-  for (OutputBitstream& sb : m_substreams)
+
+  std::vector<size_t> substreamCtus(m_substreams.size(), 1u);
+  if (pps.entropyCodingSyncEnabled)
   {
-    sb.getFIFO().reserve(subResBytes);
+    UInt tileTopRow = 0u;
+    for (UInt r = 0u; r < m_numTileRows; ++r)
+    {
+      const UInt rH = rowHeights[r];
+      for (UInt c = 0u; c < m_numTileCols; ++c)
+      {
+        const size_t baseIdx = static_cast<size_t>(tileTopRow) * m_numTileCols + static_cast<size_t>(rH) * c;
+        for (UInt dy = 0u; dy < rH; ++dy)
+        {
+          substreamCtus[baseIdx + dy] = colWidths[c];
+        }
+      }
+      tileTopRow += rH;
+    }
   }
-  m_sliceBs.getFIFO().reserve(std::max<size_t>(65536u, totalCtus * 6144u));
+  else
+  {
+    for (UInt r = 0u; r < m_numTileRows; ++r)
+    {
+      for (UInt c = 0u; c < m_numTileCols; ++c)
+      {
+        const size_t tIdx   = static_cast<size_t>(r) * m_numTileCols + c;
+        substreamCtus[tIdx] = static_cast<size_t>(colWidths[c]) * rowHeights[r];
+      }
+    }
+  }
+
+#ifndef NDEBUG
+  m_reservedSubstreamCaps.resize(m_substreams.size());
+#endif
+  for (size_t s = 0u; s < m_substreams.size(); ++s)
+  {
+    const size_t ctusInSub = std::max<size_t>(1u, substreamCtus[s]);
+    m_substreams[s].getFIFO().reserve(std::max<size_t>(65536u, ctusInSub * kMaxCabacBytesPerCtu8Bit));
+#ifndef NDEBUG
+    m_reservedSubstreamCaps[s] = m_substreams[s].getFIFO().capacity();
+#endif
+  }
+  const size_t totalCtus = static_cast<size_t>(m_widthInCtus) * m_heightInCtus;
+  m_sliceBs.getFIFO().reserve(
+    std::max<size_t>(65536u, totalCtus * kMaxCabacBytesPerCtu8Bit + kSliceHeaderReserveBytes));
+#ifndef NDEBUG
+  m_reservedSliceBsCap = m_sliceBs.getFIFO().capacity();
+#endif
 
   m_initialized = true;
 }
@@ -243,6 +320,10 @@ void CtuStreamPipeline::destroy()
   m_saoTileSeamCols.clear();
   m_substreams.clear();
   m_sliceBs.clear();
+#ifndef NDEBUG
+  m_reservedSubstreamCaps.clear();
+  m_reservedSliceBsCap = 0u;
+#endif
   m_initialized = false;
 }
 
@@ -1292,6 +1373,14 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
       const OutputBitstream& sub = m_substreams[static_cast<size_t>(firstSubstream) + i];
       m_sliceBs.appendBytes(sub.getFIFO().data(), sub.getByteStreamLength());
     }
+
+#ifndef NDEBUG
+    for (size_t s = 0u; s < m_substreams.size(); ++s)
+    {
+      assert(m_substreams[s].getFIFO().capacity() == m_reservedSubstreamCaps[s]);
+    }
+    assert(m_sliceBs.getFIFO().capacity() == m_reservedSliceBsCap);
+#endif
 
     NalUnitPacket slicePkt = writeNaluContent(curSlice.nalUnitType, m_sliceBs.getByteStream(), curSlice.tLayer, 0u);
     outTotalBytesInVclNalUnits += slicePkt.nalUnitData.size();

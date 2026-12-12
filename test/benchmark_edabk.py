@@ -237,6 +237,7 @@ def main() -> int:
     parser.add_argument("--set", dest="dataset_set", choices=["quick_9f", "full_90f", "screen_content_9f"], default="quick_9f")
     parser.add_argument("--encoder", default=str(DEFAULT_ENCODER))
     parser.add_argument("--stats-encoder", default="", help="Optional EDABK_ENABLE_BENCH_COUNTERS=ON binary")
+    parser.add_argument("--stats-qps", default="", help="Optional comma-separated QPs to run --stats-encoder on (default: all --qps)")
     parser.add_argument("--hm-decoder", default=find_default_hm_decoder())
     parser.add_argument("--no-verify-decode", action="store_true", help="Skip TAppDecoder byte-exact check for edabk")
     parser.add_argument("--cfg", default=str(DEFAULT_CFG))
@@ -286,6 +287,7 @@ def main() -> int:
         return 2
 
     qps = [int(q.strip()) for q in args.qps.split(",") if q.strip()]
+    stats_qps = {int(q.strip()) for q in args.stats_qps.split(",") if q.strip()} if args.stats_qps else set()
     modes = [m.strip().lower() for m in args.modes.split(",") if m.strip()]
     presets = [p.strip() for p in args.presets.split(",") if p.strip()]
     extra_enc_args = shlex.split(args.extra_args) if args.extra_args else []
@@ -387,7 +389,7 @@ def main() -> int:
                         elapsed, peak_mib, _ = run_timed(cmd, rdir)
                         if hm_dec:
                             verify_hm_decode(hm_dec, bs, rec, rdir / "hm_dec.yuv")
-                        if stats_enc is not None:
+                        if stats_enc is not None and (not stats_qps or qp in stats_qps):
                             sdir = rdir / "stats_run"
                             sdir.mkdir()
                             scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
