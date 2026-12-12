@@ -66,6 +66,32 @@ public:
                           bool                   testSAODisableAtPictureLevel,
                           bool                   isPreDBFSamplesUsed);
 
+  static void collectCtuStatsStreaming(ChromaFormat                                   chromaFmt,
+                                       const BitDepths&                               depths,
+                                       bool                                           usePreDbfStrip,
+                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>&  orgCtu,
+                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>&  postDbfWindow,
+                                       const std::array<Position, MAX_NUM_COMPONENT>& postDbfOrig,
+                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>&  preDbfCtu,
+                                       const Area&                                    ctuLumaArea,
+                                       const SaoBoundaryAvail&                        postDbfAvail,
+                                       bool                                           deferRight,
+                                       bool                                           deferBelow,
+                                       CtuSaoStats&                                   outStats);
+
+  static void decideSingleCtuFixedPoint(ChromaFormat           chromaFmt,
+                                        const BitDepths&       depths,
+                                        const Bool             sliceEnabled[MAX_NUM_COMPONENT],
+                                        const CtuSaoStats&     ctuStats,
+                                        const StaticRateTable& rateTable,
+                                        int64_t                lambdaYQ16,
+                                        int64_t                lambdaCQ16,
+                                        uint32_t               chromaWeightQ12,
+                                        const SAOBlkParam*     leftReconParam,
+                                        const SAOBlkParam*     aboveReconParam,
+                                        SAOBlkParam&           outCodedParam,
+                                        SAOBlkParam&           outReconParam);
+
 private:
   void getStatistics(std::vector<CtuSaoStats>& blkStats,
                      const Picture&            pic,

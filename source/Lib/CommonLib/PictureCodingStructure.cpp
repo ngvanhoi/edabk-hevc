@@ -29,15 +29,18 @@ void PictureCodingStructure::initPicture(uint32_t picWidth,
   m_tuLog2MaxSize    = quadtreeTULog2MaxSize;
   m_tuLog2MinSize    = quadtreeTULog2MinSize;
 
-  m_widthInCtus  = (picWidth + ctuSize - 1u) / ctuSize;
-  m_heightInCtus = (picHeight + ctuSize - 1u) / ctuSize;
-  m_numCtus      = m_widthInCtus * m_heightInCtus;
-  m_gridWidth    = picWidth >> 2;
-  m_gridHeight   = picHeight >> 2;
+  m_widthInCtus   = (picWidth + ctuSize - 1u) / ctuSize;
+  m_heightInCtus  = (picHeight + ctuSize - 1u) / ctuSize;
+  m_numCtus       = m_widthInCtus * m_heightInCtus;
+  m_gridWidth     = picWidth >> 2;
+  m_gridHeight    = picHeight >> 2;
+  m_streamingMode = false;
+  m_cuSlotRows    = m_heightInCtus;
+  m_gridRows      = m_gridHeight;
 
-  m_cuSlots.assign(static_cast<size_t>(m_numCtus) * m_slotsPerCtu, CodingUnit{});
-  m_slotActive.assign(static_cast<size_t>(m_numCtus) * m_slotsPerCtu, 0u);
-  m_activeCuGrid.assign(static_cast<size_t>(m_gridWidth) * m_gridHeight, INVALID_CU_ID);
+  m_cuSlots.assign(static_cast<size_t>(m_widthInCtus) * m_cuSlotRows * m_slotsPerCtu, CodingUnit{});
+  m_slotActive.assign(static_cast<size_t>(m_widthInCtus) * m_cuSlotRows * m_slotsPerCtu, 0u);
+  m_activeCuGrid.assign(static_cast<size_t>(m_gridWidth) * m_gridRows, INVALID_CU_ID);
 
   const size_t lumaCoeffPerCtu   = static_cast<size_t>(ctuSize) * ctuSize;
   const size_t chromaCoeffPerCtu = lumaCoeffPerCtu >> 2;
@@ -48,6 +51,47 @@ void PictureCodingStructure::initPicture(uint32_t picWidth,
   m_preFilterRec.create(picWidth, picHeight);
 }
 
+void PictureCodingStructure::initStreaming(uint32_t picWidth,
+                                           uint32_t picHeight,
+                                           uint32_t ctuSize,
+                                           uint32_t log2DiffMaxMinCodingBlockSize,
+                                           uint32_t quadtreeTULog2MaxSize,
+                                           uint32_t quadtreeTULog2MinSize)
+{
+  assert(ctuSize > 0 && ctuSize <= 64);
+  assert((picWidth & 3u) == 0 && (picHeight & 3u) == 0);
+
+  m_picWidth         = picWidth;
+  m_picHeight        = picHeight;
+  m_ctuSize          = ctuSize;
+  m_log2DiffMaxMinCu = log2DiffMaxMinCodingBlockSize;
+  m_minCuSize        = ctuSize >> log2DiffMaxMinCodingBlockSize;
+  m_slotsPerCtuDim   = ctuSize / m_minCuSize;
+  m_slotsPerCtu      = m_slotsPerCtuDim * m_slotsPerCtuDim;
+  m_tuLog2MaxSize    = quadtreeTULog2MaxSize;
+  m_tuLog2MinSize    = quadtreeTULog2MinSize;
+
+  m_widthInCtus   = (picWidth + ctuSize - 1u) / ctuSize;
+  m_heightInCtus  = (picHeight + ctuSize - 1u) / ctuSize;
+  m_numCtus       = m_widthInCtus * m_heightInCtus;
+  m_gridWidth     = picWidth >> 2;
+  m_gridHeight    = picHeight >> 2;
+  m_streamingMode = true;
+  m_cuSlotRows    = std::min<uint32_t>(m_heightInCtus, 2u);
+  m_gridRows      = std::min<uint32_t>(m_gridHeight, 2u * (ctuSize >> 2));
+
+  m_cuSlots.assign(static_cast<size_t>(m_widthInCtus) * m_cuSlotRows * m_slotsPerCtu, CodingUnit{});
+  m_slotActive.assign(static_cast<size_t>(m_widthInCtus) * m_cuSlotRows * m_slotsPerCtu, 0u);
+  m_activeCuGrid.assign(static_cast<size_t>(m_gridWidth) * m_gridRows, INVALID_CU_ID);
+
+  const size_t lumaCoeffPerCtu   = static_cast<size_t>(ctuSize) * ctuSize;
+  const size_t chromaCoeffPerCtu = lumaCoeffPerCtu >> 2;
+  m_coeffArena[COMPONENT_Y].assign(lumaCoeffPerCtu, TCoeff(0));
+  m_coeffArena[COMPONENT_Cb].assign(chromaCoeffPerCtu, TCoeff(0));
+  m_coeffArena[COMPONENT_Cr].assign(chromaCoeffPerCtu, TCoeff(0));
+  m_preFilterRec = PelStorage{};
+}
+
 void PictureCodingStructure::resetForNewFrame()
 {
   std::fill(m_slotActive.begin(), m_slotActive.end(), static_cast<uint8_t>(0));
@@ -56,7 +100,10 @@ void PictureCodingStructure::resetForNewFrame()
   {
     std::fill(arena.begin(), arena.end(), TCoeff(0));
   }
-  m_preFilterRec.clear();
+  if (!m_streamingMode)
+  {
+    m_preFilterRec.clear();
+  }
 }
 
 Position PictureCodingStructure::ctuOrigin(uint32_t ctuRsAddr) const
@@ -77,9 +124,12 @@ uint32_t PictureCodingStructure::computeCuId(uint32_t ctuRsAddr, Position cuTopL
   assert((static_cast<uint32_t>(localX) % m_minCuSize) == 0);
   assert((static_cast<uint32_t>(localY) % m_minCuSize) == 0);
 
-  const uint32_t slotX = static_cast<uint32_t>(localX) / m_minCuSize;
-  const uint32_t slotY = static_cast<uint32_t>(localY) / m_minCuSize;
-  return ctuRsAddr * m_slotsPerCtu + slotY * m_slotsPerCtuDim + slotX;
+  const uint32_t slotX  = static_cast<uint32_t>(localX) / m_minCuSize;
+  const uint32_t slotY  = static_cast<uint32_t>(localY) / m_minCuSize;
+  const uint32_t ctuRow = ctuRsAddr / m_widthInCtus;
+  const uint32_t ctuCol = ctuRsAddr % m_widthInCtus;
+  const uint32_t rowIdx = m_streamingMode ? (ctuRow & 1u) : ctuRow;
+  return (rowIdx * m_widthInCtus + ctuCol) * m_slotsPerCtu + slotY * m_slotsPerCtuDim + slotX;
 }
 
 uint32_t PictureCodingStructure::computeCoeffOffset(uint32_t ctuRsAddr, Position tbLumaTopLeft, ComponentID comp) const
@@ -90,11 +140,12 @@ uint32_t PictureCodingStructure::computeCoeffOffset(uint32_t ctuRsAddr, Position
   assert(localX >= 0 && localY >= 0);
   const uint32_t ctuLumaPels = m_ctuSize * m_ctuSize;
   const uint32_t zIdx        = zOrderInCtu4x4(static_cast<uint32_t>(localX), static_cast<uint32_t>(localY));
+  const uint32_t arenaCtuIdx = m_streamingMode ? 0u : ctuRsAddr;
   if (comp == COMPONENT_Y)
   {
-    return ctuRsAddr * ctuLumaPels + zIdx * 16u;
+    return arenaCtuIdx * ctuLumaPels + zIdx * 16u;
   }
-  return ctuRsAddr * (ctuLumaPels >> 2) + zIdx * 4u;
+  return arenaCtuIdx * (ctuLumaPels >> 2) + zIdx * 4u;
 }
 
 void PictureCodingStructure::clearRegion(uint32_t ctuRsAddr, const Area& regionLumaArea)
@@ -126,9 +177,10 @@ void PictureCodingStructure::clearRegion(uint32_t ctuRsAddr, const Area& regionL
   const uint32_t gy1 = (static_cast<uint32_t>(clipped.y) + clipped.height) >> 2;
   for (uint32_t gy = gy0; gy < gy1; ++gy)
   {
+    const uint32_t ringGy = m_streamingMode ? (gy % m_gridRows) : gy;
     for (uint32_t gx = gx0; gx < gx1; ++gx)
     {
-      m_activeCuGrid[static_cast<size_t>(gy) * m_gridWidth + gx] = INVALID_CU_ID;
+      m_activeCuGrid[static_cast<size_t>(ringGy) * m_gridWidth + gx] = INVALID_CU_ID;
     }
   }
 }
@@ -150,9 +202,10 @@ void PictureCodingStructure::publishCuLeaf(const CodingUnit& cu)
   const uint32_t gy1 = (static_cast<uint32_t>(cu.lumaArea.y) + cu.lumaArea.height) >> 2;
   for (uint32_t gy = gy0; gy < gy1; ++gy)
   {
+    const uint32_t ringGy = m_streamingMode ? (gy % m_gridRows) : gy;
     for (uint32_t gx = gx0; gx < gx1; ++gx)
     {
-      m_activeCuGrid[static_cast<size_t>(gy) * m_gridWidth + gx] = expectedId;
+      m_activeCuGrid[static_cast<size_t>(ringGy) * m_gridWidth + gx] = expectedId;
     }
   }
 }
@@ -176,14 +229,25 @@ const CodingUnit* PictureCodingStructure::cuAtLuma(Position pos) const
   {
     return nullptr;
   }
-  const uint32_t gx = static_cast<uint32_t>(pos.x) >> 2;
-  const uint32_t gy = static_cast<uint32_t>(pos.y) >> 2;
-  const uint32_t id = m_activeCuGrid[static_cast<size_t>(gy) * m_gridWidth + gx];
+  const uint32_t gx     = static_cast<uint32_t>(pos.x) >> 2;
+  const uint32_t gy     = static_cast<uint32_t>(pos.y) >> 2;
+  const uint32_t ringGy = m_streamingMode ? (gy % m_gridRows) : gy;
+  const uint32_t id     = m_activeCuGrid[static_cast<size_t>(ringGy) * m_gridWidth + gx];
   if (id == INVALID_CU_ID)
   {
     return nullptr;
   }
-  assert(m_slotActive[id] != 0u);
+  if (m_streamingMode)
+  {
+    if (m_slotActive[id] == 0u || !m_cuSlots[id].lumaArea.contains(pos))
+    {
+      return nullptr;
+    }
+  }
+  else
+  {
+    assert(m_slotActive[id] != 0u);
+  }
   return &m_cuSlots[id];
 }
 

@@ -108,26 +108,18 @@ void EncSlice::countCtuBits(const Picture& pic, UInt ctuRsAddr, const Slice& sli
   writer.codeIntraCtu(pic, ctuRsAddr, slice);
 }
 
-void EncSlice::encodeSlice(Picture&         pic,
-                           size_t           sliceIdx,
-                           BinEncoder&      binEncoder,
-                           OutputBitstream* substreams,
-                           UInt&            numBinsCoded)
+void EncSlice::beginSliceEncode(Picture& pic, size_t sliceIdx, BinEncoder& binEncoder)
 {
   Slice& slice = pic.slice(sliceIdx);
   slice.substreamSizes.clear();
 
   const UInt startCtuTsAddr          = slice.sliceSegmentCurStartCtuTsAddr;
-  const UInt boundingCtuTsAddr       = slice.sliceSegmentCurEndCtuTsAddr;
-  const UInt frameWidthInCtus        = pic.widthInCtus;
   const bool depSliceSegmentsEnabled = slice.pps.dependentSliceSegmentsEnabled;
   const bool wavefrontsEnabled       = slice.pps.entropyCodingSyncEnabled;
-  const Int  numValidComps           = static_cast<Int>(getNumberValidComponents(pic.chromaFormat));
 
   CABACWriter sliceWriter(binEncoder);
   sliceWriter.initCtxModels(slice);
 
-  numBinsCoded = 0;
   binEncoder.setBinCountingEnableFlag(true);
   binEncoder.setBinsCoded(0);
 
@@ -146,99 +138,133 @@ void EncSlice::encodeSlice(Picture&         pic,
       }
     }
   }
+}
 
-  for (UInt ctuTsAddr = startCtuTsAddr; ctuTsAddr < boundingCtuTsAddr; ++ctuTsAddr)
+void EncSlice::encodeSingleCtu(Picture&           pic,
+                               Slice&             slice,
+                               UInt               ctuTsAddr,
+                               const SAOBlkParam* curSaoParam,
+                               BinEncoder&        binEncoder,
+                               OutputBitstream*   substreams)
+{
+  const UInt startCtuTsAddr    = slice.sliceSegmentCurStartCtuTsAddr;
+  const UInt boundingCtuTsAddr = slice.sliceSegmentCurEndCtuTsAddr;
+  const UInt frameWidthInCtus  = pic.widthInCtus;
+  const bool wavefrontsEnabled = slice.pps.entropyCodingSyncEnabled;
+  const Int  numValidComps     = static_cast<Int>(getNumberValidComponents(pic.chromaFormat));
+
+  const UInt      ctuRsAddr            = pic.ctuTsToRsAddrMap[ctuTsAddr];
+  const TileInfo& currentTile          = pic.tiles[pic.tileIdxMap[ctuRsAddr]];
+  const UInt      firstCtuRsAddrOfTile = currentTile.firstCtuRsAddr;
+  const UInt      tileXPosInCtus       = firstCtuRsAddrOfTile % frameWidthInCtus;
+  const UInt      tileYPosInCtus       = firstCtuRsAddrOfTile / frameWidthInCtus;
+  const UInt      ctuXPosInCtus        = ctuRsAddr % frameWidthInCtus;
+  const UInt      ctuYPosInCtus        = ctuRsAddr / frameWidthInCtus;
+  const UInt      uiSubStrm            = pic.substreamForCtuAddr(ctuRsAddr, true, slice);
+
+  CABACWriter sliceWriter(binEncoder);
+  sliceWriter.initBitstream(&substreams[uiSubStrm]);
+
+  if (ctuRsAddr == firstCtuRsAddrOfTile)
   {
-    const UInt      ctuRsAddr            = pic.ctuTsToRsAddrMap[ctuTsAddr];
-    const TileInfo& currentTile          = pic.tiles[pic.tileIdxMap[ctuRsAddr]];
-    const UInt      firstCtuRsAddrOfTile = currentTile.firstCtuRsAddr;
-    const UInt      tileXPosInCtus       = firstCtuRsAddrOfTile % frameWidthInCtus;
-    const UInt      tileYPosInCtus       = firstCtuRsAddrOfTile / frameWidthInCtus;
-    const UInt      ctuXPosInCtus        = ctuRsAddr % frameWidthInCtus;
-    const UInt      ctuYPosInCtus        = ctuRsAddr / frameWidthInCtus;
-    const UInt      uiSubStrm            = pic.substreamForCtuAddr(ctuRsAddr, true, slice);
-
-    sliceWriter.initBitstream(&substreams[uiSubStrm]);
-
-    if (ctuRsAddr == firstCtuRsAddrOfTile)
+    if (ctuTsAddr != startCtuTsAddr)
     {
-      if (ctuTsAddr != startCtuTsAddr)
-      {
-        sliceWriter.initCtxModels(slice);
-      }
+      sliceWriter.initCtxModels(slice);
     }
-    else if (ctuXPosInCtus == tileXPosInCtus && wavefrontsEnabled)
+  }
+  else if (ctuXPosInCtus == tileXPosInCtus && wavefrontsEnabled)
+  {
+    if (ctuTsAddr != startCtuTsAddr)
     {
-      if (ctuTsAddr != startCtuTsAddr)
-      {
-        sliceWriter.initCtxModels(slice);
-      }
-      if (ctuYPosInCtus > 0 && ((ctuRsAddr % frameWidthInCtus + 1u) < frameWidthInCtus))
-      {
-        const UInt   trRsAddr = ctuRsAddr - frameWidthInCtus + 1u;
-        const Slice& trSlice  = pic.sliceForCtu(trRsAddr);
-        if (trSlice.sliceCurStartCtuTsAddr == slice.sliceCurStartCtuTsAddr &&
-            pic.tileIdxMap[trRsAddr] == pic.tileIdxMap[ctuRsAddr])
-        {
-          binEncoder.loadContexts(m_entropySyncCtx);
-        }
-      }
+      sliceWriter.initCtxModels(slice);
     }
-
-    if (slice.sps.useSAO)
+    if (ctuYPosInCtus > 0 && ((ctuRsAddr % frameWidthInCtus + 1u) < frameWidthInCtus))
     {
-      bool bIsSAOSliceEnabled = false;
-      Bool sliceEnabled[MAX_NUM_COMPONENT]{};
-      for (Int comp = 0; comp < MAX_NUM_COMPONENT; ++comp)
+      const UInt   trRsAddr = ctuRsAddr - frameWidthInCtus + 1u;
+      const Slice& trSlice  = pic.sliceForCtu(trRsAddr);
+      if (trSlice.sliceCurStartCtuTsAddr == slice.sliceCurStartCtuTsAddr &&
+          pic.tileIdxMap[trRsAddr] == pic.tileIdxMap[ctuRsAddr])
       {
-        const ComponentID compId = ComponentID(comp);
-        sliceEnabled[compId]     = slice.getSaoEnabledFlag(toChannelType(compId)) && (comp < numValidComps);
-        if (sliceEnabled[compId])
-        {
-          bIsSAOSliceEnabled = true;
-        }
-      }
-      if (bIsSAOSliceEnabled)
-      {
-        SAOBlkParam& saoBlkParam    = pic.saoBlkParams[ctuRsAddr];
-        const Int    rx             = Int(ctuRsAddr % frameWidthInCtus);
-        const Int    ry             = Int(ctuRsAddr / frameWidthInCtus);
-        const bool   leftMergeAvail  = (rx > 0) && pic.getSAOMergeAvailability(Int(ctuRsAddr), Int(ctuRsAddr - 1u));
-        const bool   aboveMergeAvail = (ry > 0) && pic.getSAOMergeAvailability(Int(ctuRsAddr), Int(ctuRsAddr - frameWidthInCtus));
-
-        sliceWriter.codeSAOBlkParam(saoBlkParam, slice.sps.bitDepths, sliceEnabled, leftMergeAvail, aboveMergeAvail);
-      }
-    }
-
-    sliceWriter.codeIntraCtu(pic, ctuRsAddr, slice);
-
-    if (ctuXPosInCtus == tileXPosInCtus + 1u && wavefrontsEnabled)
-    {
-      m_entropySyncCtx.loadContexts(binEncoder);
-    }
-
-    if (ctuTsAddr + 1u == boundingCtuTsAddr ||
-        (ctuXPosInCtus + 1u == tileXPosInCtus + currentTile.widthInCtus &&
-         (ctuYPosInCtus + 1u == tileYPosInCtus + currentTile.heightInCtus || wavefrontsEnabled)))
-    {
-      sliceWriter.codeTerminatingBit(1);
-      sliceWriter.codeSliceFinish();
-      substreams[uiSubStrm].writeByteAlignment();
-
-      if (ctuTsAddr + 1u != boundingCtuTsAddr)
-      {
-        slice.addSubstreamSize((substreams[uiSubStrm].getNumberOfWrittenBits() >> 3) +
-                               substreams[uiSubStrm].countStartCodeEmulations());
+        binEncoder.loadContexts(m_entropySyncCtx);
       }
     }
   }
 
-  if (depSliceSegmentsEnabled)
+  if (slice.sps.useSAO)
+  {
+    bool bIsSAOSliceEnabled = false;
+    Bool sliceEnabled[MAX_NUM_COMPONENT]{};
+    for (Int comp = 0; comp < MAX_NUM_COMPONENT; ++comp)
+    {
+      const ComponentID compId = ComponentID(comp);
+      sliceEnabled[compId]     = slice.getSaoEnabledFlag(toChannelType(compId)) && (comp < numValidComps);
+      if (sliceEnabled[compId])
+      {
+        bIsSAOSliceEnabled = true;
+      }
+    }
+    if (bIsSAOSliceEnabled)
+    {
+      SAOBlkParam        saoBlkParam     = (curSaoParam != nullptr) ? *curSaoParam : pic.saoBlkParams[ctuRsAddr];
+      const Int          rx              = Int(ctuRsAddr % frameWidthInCtus);
+      const Int          ry              = Int(ctuRsAddr / frameWidthInCtus);
+      const bool         leftMergeAvail  = (rx > 0) && pic.getSAOMergeAvailability(Int(ctuRsAddr), Int(ctuRsAddr - 1u));
+      const bool         aboveMergeAvail = (ry > 0) && pic.getSAOMergeAvailability(Int(ctuRsAddr), Int(ctuRsAddr - frameWidthInCtus));
+
+      sliceWriter.codeSAOBlkParam(saoBlkParam, slice.sps.bitDepths, sliceEnabled, leftMergeAvail, aboveMergeAvail);
+    }
+  }
+
+  sliceWriter.codeIntraCtu(pic, ctuRsAddr, slice);
+
+  if (ctuXPosInCtus == tileXPosInCtus + 1u && wavefrontsEnabled)
+  {
+    m_entropySyncCtx.loadContexts(binEncoder);
+  }
+
+  if (ctuTsAddr + 1u == boundingCtuTsAddr ||
+      (ctuXPosInCtus + 1u == tileXPosInCtus + currentTile.widthInCtus &&
+       (ctuYPosInCtus + 1u == tileYPosInCtus + currentTile.heightInCtus || wavefrontsEnabled)))
+  {
+    sliceWriter.codeTerminatingBit(1);
+    sliceWriter.codeSliceFinish();
+    substreams[uiSubStrm].writeByteAlignment();
+
+    if (ctuTsAddr + 1u != boundingCtuTsAddr)
+    {
+      slice.addSubstreamSize((substreams[uiSubStrm].getNumberOfWrittenBits() >> 3) +
+                             substreams[uiSubStrm].countStartCodeEmulations());
+    }
+  }
+}
+
+void EncSlice::finishSliceEncode(Slice& slice, BinEncoder& binEncoder, UInt& numBinsCoded)
+{
+  if (slice.pps.dependentSliceSegmentsEnabled)
   {
     m_lastSliceSegmentEndCtx.loadContexts(binEncoder);
   }
-
   slice.encCABACTableIdx = slice.sliceType;
   numBinsCoded           = binEncoder.getBinsCoded();
   binEncoder.uninit();
+}
+
+void EncSlice::encodeSlice(Picture&         pic,
+                           size_t           sliceIdx,
+                           BinEncoder&      binEncoder,
+                           OutputBitstream* substreams,
+                           UInt&            numBinsCoded)
+{
+  Slice& slice = pic.slice(sliceIdx);
+  beginSliceEncode(pic, sliceIdx, binEncoder);
+  numBinsCoded = 0;
+
+  const UInt startCtuTsAddr    = slice.sliceSegmentCurStartCtuTsAddr;
+  const UInt boundingCtuTsAddr = slice.sliceSegmentCurEndCtuTsAddr;
+  for (UInt ctuTsAddr = startCtuTsAddr; ctuTsAddr < boundingCtuTsAddr; ++ctuTsAddr)
+  {
+    encodeSingleCtu(pic, slice, ctuTsAddr, nullptr, binEncoder, substreams);
+  }
+
+  finishSliceEncode(slice, binEncoder, numBinsCoded);
 }

@@ -11,6 +11,7 @@
 #include "CommonLib/CommonDef.h"
 #include "CommonLib/Contexts.h"
 
+struct SAOBlkParam;
 class OutputBitstream;
 class Picture;
 class Slice;
@@ -29,6 +30,17 @@ public:
   void compressSlice(Picture& pic, size_t sliceIdx, CtuCompressor& ctuCompressor, CabacRdState& cabacRd);
 
   void countCtuBits(const Picture& pic, UInt ctuRsAddr, const Slice& slice, BinEncIf& coder) const;
+
+  void beginSliceEncode(Picture& pic, size_t sliceIdx, BinEncoder& binEncoder);
+
+  void encodeSingleCtu(Picture&           pic,
+                       Slice&             slice,
+                       UInt               ctuTsAddr,
+                       const SAOBlkParam* curSaoParam,
+                       BinEncoder&        binEncoder,
+                       OutputBitstream*   substreams);
+
+  void finishSliceEncode(Slice& slice, BinEncoder& binEncoder, UInt& numBinsCoded);
 
   void encodeSlice(Picture&         pic,
                    size_t           sliceIdx,

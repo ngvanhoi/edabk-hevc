@@ -249,7 +249,7 @@ void FlatEncCu::precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea)
     return;
   }
 
-  const CPelBuf orgY = pic.orgBuf(COMPONENT_Y).subBuf(clipped);
+  const CPelBuf orgY = m_streamingActive ? m_orig[0].planeBuf(COMPONENT_Y) : pic.orgBuf(COMPONENT_Y).subBuf(clipped);
   for (uint32_t y = 0; y < m_ctuClipH; ++y)
   {
     const Pel* srcRow = orgY.row(y);
@@ -257,19 +257,24 @@ void FlatEncCu::precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea)
     std::memcpy(dstRow, srcRow, static_cast<size_t>(m_ctuClipW) * sizeof(Pel));
   }
 
-  for (uint32_t y = 0; y < m_ctuClipH; ++y)
+  computeCtuEdgeMaps(m_ctuClipW, m_ctuClipH);
+}
+
+void FlatEncCu::computeCtuEdgeMaps(uint32_t clipW, uint32_t clipH)
+{
+  for (uint32_t y = 0; y < clipH; ++y)
   {
     const uint32_t ym = (y > 0u) ? (y - 1u) : 0u;
-    const uint32_t yp = (y + 1u < m_ctuClipH) ? (y + 1u) : (m_ctuClipH - 1u);
+    const uint32_t yp = (y + 1u < clipH) ? (y + 1u) : (clipH - 1u);
     const Pel*     rm = m_ctuOrigY.data() + ym * MAX_CU_SIZE;
     const Pel*     rc = m_ctuOrigY.data() + y * MAX_CU_SIZE;
     const Pel*     rp = m_ctuOrigY.data() + yp * MAX_CU_SIZE;
     const uint32_t ro = y * MAX_CU_SIZE;
 
-    for (uint32_t x = 0; x < m_ctuClipW; ++x)
+    for (uint32_t x = 0; x < clipW; ++x)
     {
       const uint32_t xm  = (x > 0u) ? (x - 1u) : 0u;
-      const uint32_t xp  = (x + 1u < m_ctuClipW) ? (x + 1u) : (m_ctuClipW - 1u);
+      const uint32_t xp  = (x + 1u < clipW) ? (x + 1u) : (clipW - 1u);
       const size_t   idx = ro + x;
 
       m_ctuLocalEdge[0][idx] = static_cast<int16_t>(rc[xm] - rc[xp]);
@@ -278,6 +283,141 @@ void FlatEncCu::precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea)
       m_ctuLocalEdge[3][idx] = static_cast<int16_t>(rm[xp] - rp[xm]);
     }
   }
+}
+
+void FlatEncCu::loadCtuOrigFromOrgFrame(ChromaFormat                                  chromaFmt,
+                                        const std::array<CPelBuf, MAX_NUM_COMPONENT>& orgFrame,
+                                        const Area&                                   clippedCtu)
+{
+  const UInt numComps = getNumberValidComponents(chromaFmt);
+  for (UInt c = 0; c < numComps; ++c)
+  {
+    const ComponentID comp     = ComponentID(c);
+    const Area        compArea = lumaToComponent420(clippedCtu, comp);
+    PelBuf            dst      = m_orig[0].planeBuf(comp);
+    const CPelBuf&    src      = orgFrame[c];
+    const UInt        cw       = compArea.width;
+    const UInt        ch       = compArea.height;
+
+    if (src.buf == nullptr || src.width == 0u || src.height == 0u)
+    {
+      for (UInt ly = 0; ly < ch; ++ly)
+      {
+        std::memset(dst.row(ly), 0, static_cast<size_t>(cw) * sizeof(Pel));
+      }
+      continue;
+    }
+
+    const UInt srcX0 = static_cast<UInt>(compArea.x);
+    const UInt srcY0 = static_cast<UInt>(compArea.y);
+    for (UInt ly = 0; ly < ch; ++ly)
+    {
+      const UInt sy     = std::min<UInt>(srcY0 + ly, src.height - 1u);
+      const Pel* srcRow = src.row(sy);
+      Pel*       dstRow = dst.row(ly);
+      const UInt copyW  = (srcX0 < src.width) ? std::min<UInt>(cw, src.width - srcX0) : 0u;
+      if (copyW > 0u)
+      {
+        std::memcpy(dstRow, srcRow + srcX0, static_cast<size_t>(copyW) * sizeof(Pel));
+      }
+      const Pel padPel = srcRow[src.width - 1u];
+      for (UInt lx = copyW; lx < cw; ++lx)
+      {
+        dstRow[lx] = padPel;
+      }
+    }
+  }
+}
+
+PelBuf FlatEncCu::streamCanvasBuf(ComponentID comp)
+{
+  if (comp == COMPONENT_Y)
+  {
+    return PelBuf(m_ctuRecCanvasY.data(), static_cast<ptrdiff_t>(kStreamCanvasW_Y), kStreamCanvasW_Y, kStreamCanvasH_Y);
+  }
+  Pel* p = (comp == COMPONENT_Cb) ? m_ctuRecCanvasCb.data() : m_ctuRecCanvasCr.data();
+  return PelBuf(p, static_cast<ptrdiff_t>(kStreamCanvasW_C), kStreamCanvasW_C, kStreamCanvasH_C);
+}
+
+CPelBuf FlatEncCu::streamCanvasBuf(ComponentID comp) const
+{
+  if (comp == COMPONENT_Y)
+  {
+    return CPelBuf(m_ctuRecCanvasY.data(), static_cast<ptrdiff_t>(kStreamCanvasW_Y), kStreamCanvasW_Y, kStreamCanvasH_Y);
+  }
+  const Pel* p = (comp == COMPONENT_Cb) ? m_ctuRecCanvasCb.data() : m_ctuRecCanvasCr.data();
+  return CPelBuf(p, static_cast<ptrdiff_t>(kStreamCanvasW_C), kStreamCanvasW_C, kStreamCanvasH_C);
+}
+
+void FlatEncCu::loadStreamCanvasRefs(const Picture&         pic,
+                                     const Position&        ctuOrig,
+                                     const IntraStreamRefs& refs)
+{
+  const UInt numComps = getNumberValidComponents(pic.chromaFormat);
+  for (UInt c = 0; c < numComps; ++c)
+  {
+    const ComponentID comp     = ComponentID(c);
+    const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
+    const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
+    const UInt        compW    = pic.slice(0).sps.ctuWidth >> csx;
+    const UInt        compH    = pic.slice(0).sps.ctuHeight >> csy;
+    const UInt        picCompW = static_cast<UInt>(pic.picWidth) >> csx;
+    const UInt        picCompH = static_cast<UInt>(pic.picHeight) >> csy;
+    const UInt        cx0      = static_cast<UInt>(ctuOrig.x) >> csx;
+    const UInt        cy0      = static_cast<UInt>(ctuOrig.y) >> csy;
+
+    PelBuf canvas = streamCanvasBuf(comp);
+    std::memset(canvas.row(0), 0, static_cast<size_t>(canvas.width) * sizeof(Pel));
+    for (UInt y = 1; y < canvas.height; ++y)
+    {
+      canvas.at(0, y) = 0;
+    }
+
+    if (refs.aboveRow[c] != nullptr && cy0 > 0u)
+    {
+      canvas.at(0, 0) = (cx0 > 0u) ? refs.aboveLeft[c] : Pel(0);
+      const UInt availX = std::min<UInt>(2u * compW, picCompW - cx0);
+      std::memcpy(canvas.row(0) + 1, refs.aboveRow[c] + cx0, static_cast<size_t>(availX) * sizeof(Pel));
+    }
+
+    if (refs.leftCol[c] != nullptr && cx0 > 0u)
+    {
+      const UInt availY = std::min<UInt>(compH, picCompH - cy0);
+      for (UInt ly = 0; ly < availY; ++ly)
+      {
+        canvas.at(0, ly + 1u) = refs.leftCol[c][ly];
+      }
+    }
+  }
+}
+
+PelBuf FlatEncCu::targetRecSubBuf(Picture& pic, ComponentID compID, const Area& frameCompArea)
+{
+  if (!m_streamingActive)
+  {
+    return pic.recBuf(compID).subBuf(frameCompArea);
+  }
+  const UInt csx = getComponentScaleX(compID, pic.chromaFormat);
+  const UInt csy = getComponentScaleY(compID, pic.chromaFormat);
+  return streamCanvasBuf(compID).subBuf(
+    static_cast<uint32_t>(frameCompArea.x - (m_streamCtuOrig.x >> csx) + 1),
+    static_cast<uint32_t>(frameCompArea.y - (m_streamCtuOrig.y >> csy) + 1),
+    frameCompArea.width,
+    frameCompArea.height);
+}
+
+CPelBuf FlatEncCu::targetRecBuf(const Picture& pic, ComponentID compID, Position compOrigin, Position& outOrigin) const
+{
+  if (!m_streamingActive)
+  {
+    outOrigin = compOrigin;
+    return pic.recBuf(compID);
+  }
+  const UInt csx = getComponentScaleX(compID, pic.chromaFormat);
+  const UInt csy = getComponentScaleY(compID, pic.chromaFormat);
+  outOrigin      = Position(compOrigin.x - (m_streamCtuOrig.x >> csx) + 1,
+                            compOrigin.y - (m_streamCtuOrig.y >> csy) + 1);
+  return streamCanvasBuf(compID);
 }
 
 void FlatEncCu::computeBlockEdgeMetrics(uint32_t lx,
@@ -500,8 +640,8 @@ void FlatEncCu::initIntraPattern(const Picture&    pic,
   const UInt    uiROIHeight   = (compHeight << 1) + 1;
   const Int     bitDepthChan  = slice.sps.bitDepths.recon[chType];
 
-  const CPelBuf  reconstructed = pic.recBuf(compID);
-  const Position origin(tbLumaArea.x >> scaleX, tbLumaArea.y >> scaleY);
+  Position       origin;
+  const CPelBuf  reconstructed = targetRecBuf(pic, compID, Position(tbLumaArea.x >> scaleX, tbLumaArea.y >> scaleY), origin);
   PelBuf         reference(m_unfilteredRef.data(), uiROIWidth, uiROIWidth, uiROIHeight);
 
   prepareIntraReferences(reconstructed, origin, { UInt(iUnitWidth), UInt(iUnitHeight) },
@@ -663,7 +803,7 @@ void FlatEncCu::intraCodingTuBlock(Picture&     pic,
     zeroTuBlock(coefficients, resiBuf);
   }
 
-  PelBuf recPicBuf = pic.recBuf(compID).subBuf(lumaToComponent420(tuLumaArea, compID));
+  PelBuf recPicBuf = targetRecSubBuf(pic, compID, lumaToComponent420(tuLumaArea, compID));
   reconstructTuBlock(predBuf, resiBuf, recoBlk, recPicBuf, bitDepth);
 
   distOut += FixedPointRdCost::calcWeightedSse(bitDepth, recoBlk, origBlk, compID, m_trialCu.qp);
@@ -887,7 +1027,7 @@ void FlatEncCu::estIntraPredLuma(Picture&     pic,
             const size_t tuPels = tuSize.area();
             std::memcpy(coeffPtr, m_bestTuCoeff.data(), tuPels * sizeof(TCoeff));
             const CPelBuf savedView(m_bestTuReco.data(), static_cast<ptrdiff_t>(tuSize.width), tuSize);
-            pic.recBuf(COMPONENT_Y).subBuf(nodeArea).copyFrom(savedView);
+            targetRecSubBuf(pic, COMPONENT_Y, nodeArea).copyFrom(savedView);
           }
           modeDistY += bestTsDist;
         }
@@ -934,7 +1074,7 @@ void FlatEncCu::estIntraPredLuma(Picture&     pic,
           bestLeafFlags[nIdx]          = { s.cbf, s.transformSkip };
         }
         std::memcpy(m_bestPuCoeffY.data(), m_trialCoeffs.y.data() + puCoeffOffset, puSize.area() * sizeof(TCoeff));
-        const CPelBuf srcRec = pic.recBuf(COMPONENT_Y).subBuf(puArea);
+        const CPelBuf srcRec = targetRecSubBuf(pic, COMPONENT_Y, puArea);
         PelBuf(m_bestPuRecoY.data(), static_cast<ptrdiff_t>(puSize.width), puSize).copyFrom(srcRec);
       }
     }
@@ -951,7 +1091,7 @@ void FlatEncCu::estIntraPredLuma(Picture&     pic,
     std::memcpy(m_trialCoeffs.y.data() + puCoeffOffset, m_bestPuCoeffY.data(), puSize.area() * sizeof(TCoeff));
     const CPelBuf savedPuReco(m_bestPuRecoY.data(), static_cast<ptrdiff_t>(puSize.width), puSize);
     m_tempRec[cuDepth]->subPlaneBuf(COMPONENT_Y, relPuArea).copyFrom(savedPuReco);
-    pic.recBuf(COMPONENT_Y).subBuf(puArea).copyFrom(savedPuReco);
+    targetRecSubBuf(pic, COMPONENT_Y, puArea).copyFrom(savedPuReco);
   }
 
   outDistY = totalDistY;
@@ -1101,7 +1241,7 @@ void FlatEncCu::estIntraPredChroma(Picture&     pic,
           std::memcpy(candCoeff, m_bestTuCoeff.data(), chromaPels * sizeof(TCoeff));
           const CPelBuf savedView(m_bestTuReco.data(), static_cast<ptrdiff_t>(chromaSize.width), chromaSize);
           recoBlk.copyFrom(savedView);
-          pic.recBuf(compID).subBuf(lumaToComponent420(node.lumaArea, compID)).copyFrom(savedView);
+          targetRecSubBuf(pic, compID, lumaToComponent420(node.lumaArea, compID)).copyFrom(savedView);
 
           slot.cbf           = singleCbfC;
           slot.transformSkip = bestTransformSkipMode;
@@ -1163,7 +1303,7 @@ void FlatEncCu::estIntraPredChroma(Picture&     pic,
     std::memcpy(m_trialCoeffs.data(compID), m_bestChromaCoeff[idx].data(), chromaCuPels * sizeof(TCoeff));
     const CPelBuf savedView(m_bestChromaReco[idx].data(), static_cast<ptrdiff_t>(chromaCuSize.width), chromaCuSize);
     m_tempRec[cuDepth]->subPlaneBuf(compID, relCuArea).copyFrom(savedView);
-    pic.recBuf(compID).subBuf(lumaToComponent420(m_trialCu.lumaArea, compID)).copyFrom(savedView);
+    targetRecSubBuf(pic, compID, lumaToComponent420(m_trialCu.lumaArea, compID)).copyFrom(savedView);
   }
 
   outDistC = bestDist;
@@ -1223,7 +1363,7 @@ void FlatEncCu::checkIntraMode(Picture&      pic,
 
   {
     const Area localArea(0, 0, cuArea.width, cuArea.height);
-    pic.recBuf(COMPONENT_Y).subBuf(cuArea).copyFrom(m_tempRec[depth]->subPlaneBuf(COMPONENT_Y, localArea));
+    targetRecSubBuf(pic, COMPONENT_Y, cuArea).copyFrom(m_tempRec[depth]->subPlaneBuf(COMPONENT_Y, localArea));
   }
 
   Distortion distC = 0;
@@ -1381,20 +1521,51 @@ void FlatEncCu::publishFinalCtuToPcs(Picture&            pic,
     pcs.publishCuLeaf(m_publishCu);
   }
 
-  const Area clippedArea = ctuArea.clipTo(pcs.picWidth(), pcs.picHeight());
-  if (!clippedArea.empty())
+  if (!m_streamingActive)
   {
-    const Area localClipped(0, 0, clippedArea.width, clippedArea.height);
-    pcs.publishRecRegion(clippedArea,
-                         ctuRec.subPlaneBuf(COMPONENT_Y, localClipped),
-                         ctuRec.subPlaneBuf(COMPONENT_Cb, localClipped),
-                         ctuRec.subPlaneBuf(COMPONENT_Cr, localClipped));
+    const Area clippedArea = ctuArea.clipTo(pcs.picWidth(), pcs.picHeight());
+    if (!clippedArea.empty())
+    {
+      const Area localClipped(0, 0, clippedArea.width, clippedArea.height);
+      pcs.publishRecRegion(clippedArea,
+                           ctuRec.subPlaneBuf(COMPONENT_Y, localClipped),
+                           ctuRec.subPlaneBuf(COMPONENT_Cb, localClipped),
+                           ctuRec.subPlaneBuf(COMPONENT_Cr, localClipped));
+    }
   }
 }
 
 void FlatEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd)
 {
   (void)cabacRd;
+  m_streamingActive = false;
+  compressCtuCore(pic, ctuRsAddr, slice);
+}
+
+void FlatEncCu::compressCtuStreaming(Picture&                                      pic,
+                                     UInt                                          ctuRsAddr,
+                                     const Slice&                                  slice,
+                                     const std::array<CPelBuf, MAX_NUM_COMPONENT>& orgFrame,
+                                     const IntraStreamRefs&                        refs)
+{
+  const Position ctuOrig = pic.pcs.ctuOrigin(ctuRsAddr);
+  const Area     ctuArea(ctuOrig.x, ctuOrig.y, slice.sps.ctuWidth, slice.sps.ctuHeight);
+  const Area     clipped = ctuArea.clipTo(static_cast<uint32_t>(pic.picWidth), static_cast<uint32_t>(pic.picHeight));
+
+  m_streamingActive = true;
+  m_streamCtuOrig   = ctuOrig;
+  pic.pcs.clearRegion(ctuRsAddr, ctuArea);
+  if (!clipped.empty())
+  {
+    loadCtuOrigFromOrgFrame(pic.chromaFormat, orgFrame, clipped);
+  }
+  loadStreamCanvasRefs(pic, ctuOrig, refs);
+  compressCtuCore(pic, ctuRsAddr, slice);
+  m_streamingActive = false;
+}
+
+void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice)
+{
   EDABK_BENCH_INC_CTU();
   const Position ctuOrig   = pic.pcs.ctuOrigin(ctuRsAddr);
   const uint32_t picWidth  = static_cast<uint32_t>(pic.picWidth);
@@ -1442,7 +1613,18 @@ void FlatEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, Ca
         for (UInt c = 0; c < numComps; ++c)
         {
           const ComponentID comp = ComponentID(c);
-          m_orig[d].subPlaneBuf(comp, localArea).copyFrom(pic.orgBuf(comp).subBuf(lumaToComponent420(clipped, comp)));
+          if (m_streamingActive)
+          {
+            if (d > 0u)
+            {
+              const Area inCtuArea(clipped.x - m_streamCtuOrig.x, clipped.y - m_streamCtuOrig.y, clipped.width, clipped.height);
+              m_orig[d].subPlaneBuf(comp, localArea).copyFrom(m_orig[0].subPlaneBuf(comp, inCtuArea));
+            }
+          }
+          else
+          {
+            m_orig[d].subPlaneBuf(comp, localArea).copyFrom(pic.orgBuf(comp).subBuf(lumaToComponent420(clipped, comp)));
+          }
         }
       }
 
@@ -1534,7 +1716,7 @@ void FlatEncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, Ca
         for (UInt c = 0; c < numComps; ++c)
         {
           const ComponentID comp = ComponentID(c);
-          pic.recBuf(comp).subBuf(lumaToComponent420(clipped, comp)).copyFrom(m_bestRec[d]->subPlaneBuf(comp, localArea));
+          targetRecSubBuf(pic, comp, lumaToComponent420(clipped, comp)).copyFrom(m_bestRec[d]->subPlaneBuf(comp, localArea));
         }
       }
     }

@@ -8,6 +8,7 @@
 #define EDABK_HEVC_ENCODERLIB_FLATENCCU_H
 
 #include "CommonLib/Buffer.h"
+#include "CommonLib/ChromaFormat.h"
 #include "CommonLib/CommonDef.h"
 #include "CommonLib/FixedPointQuant.h"
 #include "CommonLib/Unit.h"
@@ -21,6 +22,13 @@ class Slice;
 class TrQuant;
 struct CabacRdState;
 
+struct IntraStreamRefs
+{
+  std::array<const Pel*, MAX_NUM_COMPONENT> aboveRow{};
+  std::array<const Pel*, MAX_NUM_COMPONENT> leftCol{};
+  std::array<Pel, MAX_NUM_COMPONENT>        aboveLeft{};
+};
+
 /// Flat, non-recursive, zero-heap, CABAC-free CTU/CU Intra encoder for --mode=fast (Issue #11/#12/#13).
 class FlatEncCu : public CtuCompressor
 {
@@ -31,6 +39,10 @@ public:
   static constexpr uint32_t kCtuLumaPels       = MAX_CU_SIZE * MAX_CU_SIZE;
   static constexpr uint32_t kCtuChromaPels     = kCtuLumaPels >> 2;
   static constexpr uint32_t kRefSpan           = 2u * MAX_CU_SIZE + 1u;
+  static constexpr uint32_t kStreamCanvasW_Y   = 1u + 2u * MAX_CU_SIZE;
+  static constexpr uint32_t kStreamCanvasH_Y   = 1u + MAX_CU_SIZE;
+  static constexpr uint32_t kStreamCanvasW_C   = 1u + MAX_CU_SIZE;
+  static constexpr uint32_t kStreamCanvasH_C   = 1u + (MAX_CU_SIZE >> 1);
 
   FlatEncCu(TrQuant&               trQuant,
             const StaticRateTable& rateTable,
@@ -38,6 +50,24 @@ public:
 
   bool usesCabacRdState() const override { return false; }
   void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) override;
+
+  void compressCtuStreaming(Picture&                                      pic,
+                            UInt                                          ctuRsAddr,
+                            const Slice&                                  slice,
+                            const std::array<CPelBuf, MAX_NUM_COMPONENT>& orgFrame,
+                            const IntraStreamRefs&                        refs);
+
+  CPelBuf lastCtuOrigBuf(ComponentID comp, const Area& clippedLuma) const
+  {
+    const Area local(0, 0, clippedLuma.width, clippedLuma.height);
+    return m_orig[0].subPlaneBuf(comp, local);
+  }
+
+  CPelBuf lastCtuPreDbfBuf(ComponentID comp, const Area& clippedLuma) const
+  {
+    const Area local(0, 0, clippedLuma.width, clippedLuma.height);
+    return m_bestRec[0]->subPlaneBuf(comp, local);
+  }
 
 private:
   struct YuvBlock
@@ -190,6 +220,22 @@ private:
                                Int            outMpm[NUM_MOST_PROBABLE_MODES]);
 
   void precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea);
+  void computeCtuEdgeMaps(uint32_t clipW, uint32_t clipH);
+
+  void loadCtuOrigFromOrgFrame(ChromaFormat                                  chromaFmt,
+                               const std::array<CPelBuf, MAX_NUM_COMPONENT>& orgFrame,
+                               const Area&                                   clippedCtu);
+
+  void loadStreamCanvasRefs(const Picture&         pic,
+                            const Position&        ctuOrig,
+                            const IntraStreamRefs& refs);
+
+  PelBuf  streamCanvasBuf(ComponentID comp);
+  CPelBuf streamCanvasBuf(ComponentID comp) const;
+  PelBuf  targetRecSubBuf(Picture& pic, ComponentID compID, const Area& frameCompArea);
+  CPelBuf targetRecBuf(const Picture& pic, ComponentID compID, Position lumaOrigin, Position& outOrigin) const;
+
+  void compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice);
 
   void computeBlockEdgeMetrics(uint32_t lx,
                                uint32_t ly,
@@ -257,6 +303,12 @@ private:
   std::array<Pel, kCtuLumaPels>                       m_bestPuRecoY{};
   std::array<std::array<TCoeff, kCtuChromaPels>, 2>   m_bestChromaCoeff{};
   std::array<std::array<Pel, kCtuChromaPels>, 2>      m_bestChromaReco{};
+
+  std::array<Pel, kStreamCanvasW_Y * kStreamCanvasH_Y> m_ctuRecCanvasY{};
+  std::array<Pel, kStreamCanvasW_C * kStreamCanvasH_C> m_ctuRecCanvasCb{};
+  std::array<Pel, kStreamCanvasW_C * kStreamCanvasH_C> m_ctuRecCanvasCr{};
+  bool                                                 m_streamingActive = false;
+  Position                                             m_streamCtuOrig{};
 
   CodingUnit m_trialCu{};
   CodingUnit m_puEstCu{};

@@ -48,6 +48,8 @@ public:
   std::vector<Slice>                            slices;
 
   void create(const SequenceParams& sps, const PictureParams& pps);
+  void createReconOnly(const SequenceParams& sps, const PictureParams& pps);
+  void createStreaming(const SequenceParams& sps, const PictureParams& pps);
   void resetForNewFrame(const SequenceParams& sps, const PictureParams& pps);
   void destroy();
 
