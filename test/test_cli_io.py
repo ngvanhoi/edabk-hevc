@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Exhaustive CLI & I/O Regression Suite for edabk-hevc (174 cases).
+Exhaustive CLI & I/O Regression Suite for edabk-hevc (181 cases).
 
 Covers:
   - BASE (11): path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
   - CLI  (36): help, missing values, unknown flags, syntax/types, int wraparound, nan/inf doubles
-  - CFG  (15): .cfg parsing, malformed lines, duplicate keys, precedence, out-of-scope rejection
-  - VAL  (39): domain bounds, interdependent CU/TU geometry, FrameRate, DBF offsets, SAO rates
-  - IO   (15): missing/empty/truncated YUV, FrameSkip, output preservation, /dev/full, aliases
+  - CFG  (16): .cfg parsing, malformed lines, directory rejection, duplicate keys, precedence, out-of-scope rejection
+  - VAL  (42): domain bounds, interdependent CU/TU geometry, FrameRate, DBF offsets, SAO rates, Level, TMVPMode, overflow
+  - IO   (18): missing/empty/truncated YUV, FrameSkip, output preservation, read-only output, /dev/full, aliases
   - DIM  (11): 4:2:0 even/padding/CTU/MinCU boundary dimensions
   - MODE (6) : --mode=exact|fast validation and TAppDecoder bit-exact recon check
   - TILE (25): Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
@@ -85,25 +85,26 @@ def has_meaningful_error(stderr: str) -> bool:
 
 def verify_hm_decode(hm_dec: str, case_dir: Path, bs_path: Path, recon_path: Path):
     if not hm_dec:
-        return True, "HM decode skipped (decoder not configured)"
+        return True, "HM decode skipped (decoder not configured)", True
     dec_yuv = case_dir / "hm_dec.yuv"
     rc, out, err = run_cmd([hm_dec, "-b", bs_path, "-o", dec_yuv], cwd=case_dir)
     if rc != 0:
-        return False, f"TAppDecoder rc={rc}: {err.strip() or out.strip()}"
+        return False, f"TAppDecoder rc={rc}: {err.strip() or out.strip()}", False
     if not dec_yuv.exists() or not recon_path.exists():
-        return False, "Missing decoded or recon YUV"
+        return False, "Missing decoded or recon YUV", False
     rec_bytes = recon_path.read_bytes()
     dec_bytes = dec_yuv.read_bytes()
     if rec_bytes != dec_bytes:
-        return False, f"Recon/Dec mismatch: rec={len(rec_bytes)}B dec={len(dec_bytes)}B"
-    return True, f"HM decode exact ({len(rec_bytes)}B)"
+        return False, f"Recon/Dec mismatch: rec={len(rec_bytes)}B dec={len(dec_bytes)}B", False
+    return True, f"HM decode exact ({len(rec_bytes)}B)", False
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run 174-case CLI & I/O regression suite for edabk-hevc.")
+    parser = argparse.ArgumentParser(description="Run 181-case CLI & I/O regression suite for edabk-hevc.")
     parser.add_argument("--encoder", default=str(EDABK_ROOT / "build/bin/EncApp"))
     parser.add_argument("--hm-decoder", default=find_default_hm_decoder())
     parser.add_argument("--no-hm-decoder", action="store_true", help="Skip external HM decoder verification")
+    parser.add_argument("--require-hm-decoder", action="store_true", help="Fail if external HM decoder is unavailable")
     parser.add_argument("--json-out", default="", help="Optional path to write JSON results")
     args = parser.parse_args()
 
@@ -113,6 +114,9 @@ def main() -> int:
         return 2
 
     hm_dec = "" if args.no_hm_decoder else args.hm_decoder
+    if args.require_hm_decoder and not hm_dec:
+        print("ERROR: HM decoder is required (--require-hm-decoder) but not configured or --no-hm-decoder was set", file=sys.stderr)
+        return 2
     if hm_dec and not os.path.isfile(hm_dec):
         print(f"ERROR: HM decoder not found at {hm_dec}", file=sys.stderr)
         return 2
@@ -153,6 +157,7 @@ def main() -> int:
         )
 
         results = []
+        skipped_hm = 0
 
         def add_result(case_id, group, desc, passed, expected, actual, cmd=None):
             results.append(
@@ -192,7 +197,9 @@ def main() -> int:
             custom_b=None,
             custom_o=None,
             omit_i=False,
+            expect_err_substr="",
         ):
+            nonlocal skipped_hm
             d = make_case_dir(case_id)
             if in_file is None:
                 in_file = d / "in.yuv"
@@ -237,14 +244,17 @@ def main() -> int:
                             reasons.append(f"recon size={actual_sz} expected={expected_bytes}")
                     if verify_hm:
                         if with_recon:
-                            hm_ok, hm_msg = verify_hm_decode(hm_dec, d, bs_file, rec_file)
+                            hm_ok, hm_msg, hm_was_skipped = verify_hm_decode(hm_dec, d, bs_file, rec_file)
                         elif hm_dec:
                             dec_yuv = d / "hm_dec_only.yuv"
                             drc, _, _ = run_cmd([hm_dec, "-b", bs_file, "-o", dec_yuv], cwd=d)
                             hm_ok = drc == 0 and dec_yuv.exists() and dec_yuv.stat().st_size > 0
                             hm_msg = f"HM decode rc={drc}, size={dec_yuv.stat().st_size if dec_yuv.exists() else 0}"
+                            hm_was_skipped = False
                         else:
-                            hm_ok, hm_msg = True, "HM decode skipped"
+                            hm_ok, hm_msg, hm_was_skipped = True, "HM decode skipped", True
+                        if hm_was_skipped:
+                            skipped_hm += 1
                         if not hm_ok:
                             ok = False
                         reasons.append(hm_msg)
@@ -252,9 +262,15 @@ def main() -> int:
                 if rc == 0:
                     ok = False
                     reasons.append("unexpected rc=0 (accepted)")
+                elif rc < 0 or rc >= 128:
+                    ok = False
+                    reasons.append(f"process terminated abnormally (rc={rc})")
                 if check_diag and not has_meaningful_error(err):
                     ok = False
                     reasons.append(f"blank or missing stderr diagnostic ({err.strip()!r})")
+                if expect_err_substr and expect_err_substr.lower() not in err.lower():
+                    ok = False
+                    reasons.append(f"stderr missing expected substring {expect_err_substr!r} (got {err.strip()!r})")
 
             if check_pre_preserved and pre_hashes:
                 for p_str, (orig_len, orig_hash) in pre_hashes.items():
@@ -360,14 +376,19 @@ def main() -> int:
         run_std_case("CLI-35", "CLI", "Non-finite double --SAOEncodingRate=nan", ["--SAOEncodingRate=nan"], expect_rc_zero=False, in_file=yuv_64_1f)
         run_std_case("CLI-36", "CLI", "Non-finite double --SAOEncodingRate=inf", ["--SAOEncodingRate=inf"], expect_rc_zero=False, in_file=yuv_64_1f)
 
-        # 3. CFG (20)
+        # 3. CFG (16)
         d = make_case_dir("CFG-01")
-        run_std_case("CFG-01", "CFG", "Missing config file path", ["-c", d / "no_such.cfg"], expect_rc_zero=False, in_file=yuv_64_1f, use_cfg=False)
+        run_std_case("CFG-01", "CFG", "Missing config file path", ["-c", d / "no_such.cfg"], expect_rc_zero=False, in_file=yuv_64_1f, use_cfg=False, expect_err_substr="cannot open config")
 
         d = make_case_dir("CFG-02")
         bad_cfg = d / "bad_line.cfg"
         bad_cfg.write_text(cfg_base.read_text() + "THIS_LINE_HAS_NO_SEPARATOR\n", encoding="utf-8")
-        run_std_case("CFG-02", "CFG", "Config line without ':' or '=' rejected", ["-c", bad_cfg], expect_rc_zero=False, in_file=yuv_64_1f, use_cfg=False)
+        run_std_case("CFG-02", "CFG", "Config line without ':' or '=' rejected", ["-c", bad_cfg], expect_rc_zero=False, in_file=yuv_64_1f, use_cfg=False, expect_err_substr="malformed config")
+
+        d20 = make_case_dir("CFG-20")
+        cfg_dir = d20 / "as_dir"
+        cfg_dir.mkdir()
+        run_std_case("CFG-20", "CFG", "Config path as existing directory rejected", ["-c", cfg_dir], expect_rc_zero=False, in_file=yuv_64_1f, use_cfg=False, expect_err_substr="directory")
 
         d = make_case_dir("CFG-03")
         dup_cfg = d / "dup.cfg"
@@ -412,10 +433,15 @@ def main() -> int:
         )
         cmd_19 = [enc_path, "-c", cfg_with_io]
         rc_19, _, err_19 = run_cmd(cmd_19, cwd=d19)
-        hm_ok_19, hm_msg_19 = verify_hm_decode(hm_dec, d19, d19 / "out.bin", d19 / "out.yuv") if rc_19 == 0 else (False, err_19.strip())
+        if rc_19 == 0:
+            hm_ok_19, hm_msg_19, hm_skip_19 = verify_hm_decode(hm_dec, d19, d19 / "out.bin", d19 / "out.yuv")
+            if hm_skip_19:
+                skipped_hm += 1
+        else:
+            hm_ok_19, hm_msg_19 = False, err_19.strip()
         add_result("CFG-19", "CFG", "All parameters provided inside .cfg without CLI flags", rc_19 == 0 and hm_ok_19, "rc==0 & HM exact", f"rc={rc_19}; {hm_msg_19}", cmd_19)
 
-        # 4. VAL (39)
+        # 4. VAL (42)
         val_cases = [
             ("VAL-01", "Missing -i / InputFile", dict(omit_i=True, expect_rc_zero=False)),
             ("VAL-02", "SourceWidth=0 rejected", dict(w=0, h=64, expect_rc_zero=False)),
@@ -431,12 +457,12 @@ def main() -> int:
             ("VAL-12", "DecodingRefreshType=2 valid", dict(extra=["-dr", "2"], expect_rc_zero=True, verify_hm=True)),
             ("VAL-13", "DecodingRefreshType=3 rejected", dict(extra=["-dr", "3"], expect_rc_zero=False)),
             ("VAL-14", "ConformanceWindowMode=2 rejected", dict(extra=["--ConformanceWindowMode=2"], expect_rc_zero=False)),
-            ("VAL-15", "Profile=main10 rejected", dict(extra=["--Profile=main10"], expect_rc_zero=False)),
+            ("VAL-15", "Profile=main10 rejected", dict(extra=["--Profile=main10"], expect_rc_zero=False, expect_err_substr="Profile")),
             ("VAL-16", "InputBitDepth=10 rejected", dict(extra=["--InputBitDepth=10"], expect_rc_zero=False)),
             ("VAL-17", "InternalBitDepth=10 rejected", dict(extra=["--InternalBitDepth=10"], expect_rc_zero=False)),
             ("VAL-18", "InputChromaFormat=444 rejected", dict(extra=["--InputChromaFormat=444"], expect_rc_zero=False)),
             ("VAL-19", "ChromaFormatIDC=444 rejected", dict(extra=["--ChromaFormatIDC=444"], expect_rc_zero=False)),
-            ("VAL-20", "GOPSize=2 rejected", dict(extra=["-g", "2"], expect_rc_zero=False)),
+            ("VAL-20", "GOPSize=2 rejected", dict(extra=["-g", "2"], expect_rc_zero=False, expect_err_substr="GOPSize")),
             ("VAL-21", "IntraPeriod=2 rejected", dict(extra=["-ip", "2"], expect_rc_zero=False)),
             ("VAL-22", "MaxCUWidth=32 rejected", dict(extra=["--MaxCUWidth=32"], expect_rc_zero=False)),
             ("VAL-23", "MaxCUHeight=32 rejected", dict(extra=["--MaxCUHeight=32"], expect_rc_zero=False)),
@@ -456,12 +482,15 @@ def main() -> int:
             ("VAL-37", "LoopFilterTcOffset_div2=-7 rejected", dict(extra=["--LoopFilterTcOffset_div2=-7"], expect_rc_zero=False)),
             ("VAL-38", "MaxPartitionDepth=4 + TULog2Max=3 + TUMaxDepthIntra=5 valid", dict(extra=["--MaxPartitionDepth=4", "--QuadtreeTULog2MinSize=2", "--QuadtreeTULog2MaxSize=3", "--QuadtreeTUMaxDepthIntra=5"], expect_rc_zero=True, verify_hm=True)),
             ("VAL-39", "Negative SAOEncodingRate=-0.5 rejected", dict(extra=["--SAOEncodingRate=-0.5"], expect_rc_zero=False)),
+            ("VAL-40", "Unsupported Level=garbage rejected", dict(extra=["--Level=garbage"], expect_rc_zero=False, expect_err_substr="Level")),
+            ("VAL-41", "Out-of-range TMVPMode=9 rejected", dict(extra=["--TMVPMode=9"], expect_rc_zero=False, expect_err_substr="TMVPMode")),
+            ("VAL-42", "ConformanceWindowMode=1 padding 32-bit overflow rejected cleanly", dict(w=2147483646, h=64, extra=["--ConformanceWindowMode=1"], expect_rc_zero=False, expect_err_substr="overflow")),
         ]
         for cid, desc, kw in val_cases:
             extra = kw.pop("extra", [])
             run_std_case(cid, "VAL", desc, extra, in_file=yuv_64_1f, **kw)
 
-        # 5. IO (15)
+        # 5. IO (18)
         d = make_case_dir("IO-01")
         run_std_case("IO-01", "IO", "Missing input preserves pre-existing -b and -o", [], expect_rc_zero=False, in_file=d / "missing.yuv", pre_files={d / "str.bin": b"KEEP_BS", d / "rec.yuv": b"KEEP_REC"}, check_pre_preserved=True)
 
@@ -497,10 +526,10 @@ def main() -> int:
         d = make_case_dir("IO-09")
         bad_dir = d / "as_dir"
         bad_dir.mkdir()
-        run_std_case("IO-09", "IO", "Unwritable -b (existing directory) rejected", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_b=bad_dir)
+        run_std_case("IO-09", "IO", "Unwritable -b (existing directory) rejected", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_b=bad_dir, expect_err_substr="cannot open output bitstream")
 
         d = make_case_dir("IO-10")
-        run_std_case("IO-10", "IO", "Unwritable -o (missing parent dir) preserves pre-existing -b", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_o=d / "missing_sub/rec.yuv", pre_files={d / "str.bin": b"KEEP_BS_BEFORE_RECON_OPEN"}, check_pre_preserved=True)
+        run_std_case("IO-10", "IO", "Unwritable -o (missing parent dir) preserves pre-existing -b", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_o=d / "missing_sub/rec.yuv", pre_files={d / "str.bin": b"KEEP_BS_BEFORE_RECON_OPEN"}, check_pre_preserved=True, expect_err_substr="cannot open recon")
 
         if Path("/dev/full").exists():
             run_std_case("IO-11", "IO", "Recon write failure to /dev/full returns rc!=0", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_o="/dev/full")
@@ -508,9 +537,30 @@ def main() -> int:
             add_result("IO-11", "IO", "/dev/full unavailable on platform", True, "skip", "skipped")
 
         make_case_dir("IO-12")
-        run_std_case("IO-12", "IO", "Relative non-existent alias -b ./same.bin -o same.bin rejected", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_b="./same.bin", custom_o="same.bin")
+        run_std_case("IO-12", "IO", "Relative non-existent alias -b ./same.bin -o same.bin rejected", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_b="./same.bin", custom_o="same.bin", expect_err_substr="must be distinct")
 
         run_std_case("IO-13", "IO", "Omitting -o writes bitstream only and HM decodes", [], expect_rc_zero=True, in_file=yuv_64_1f, with_recon=False, verify_hm=True)
+
+        d14 = make_case_dir("IO-14")
+        cfg_14 = d14 / "cfg_alias.cfg"
+        cfg_bytes = cfg_base.read_bytes()
+        run_std_case("IO-14", "IO", "Path alias -b == -c preserves config file", ["-c", cfg_14], expect_rc_zero=False, use_cfg=False, in_file=yuv_64_1f, custom_b=cfg_14, pre_files={cfg_14: cfg_bytes}, check_pre_preserved=True, expect_err_substr="config file")
+
+        d15 = make_case_dir("IO-15")
+        cfg_15 = d15 / "cfg_alias.cfg"
+        run_std_case("IO-15", "IO", "Path alias -o == -c preserves config file", ["-c", cfg_15], expect_rc_zero=False, use_cfg=False, in_file=yuv_64_1f, custom_o=cfg_15, pre_files={cfg_15: cfg_bytes}, check_pre_preserved=True, expect_err_substr="config file")
+
+        d16 = make_case_dir("IO-16")
+        ro_rec = d16 / "ro_rec.yuv"
+        ro_rec.write_bytes(b"KEEP_READONLY_RECON")
+        ro_rec.chmod(0o444)
+        try:
+            if os.geteuid() != 0:
+                run_std_case("IO-16", "IO", "Unwritable -o (read-only file) preserves pre-existing -b", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_o=ro_rec, pre_files={d16 / "str.bin": b"KEEP_BS_BEFORE_RO_RECON"}, check_pre_preserved=True, expect_err_substr="cannot open recon")
+            else:
+                add_result("IO-16", "IO", "Read-only output skipped under root euid=0", True, "skip", "skipped")
+        finally:
+            ro_rec.chmod(0o644)
 
         # 6. DIM (11)
         run_std_case("DIM-01", "DIM", "66x66 rejected when ConformanceWindowMode=0", ["--ConformanceWindowMode=0"], expect_rc_zero=False, w=66, h=66, in_file=yuv_66_1f)
@@ -535,7 +585,7 @@ def main() -> int:
         run_std_case("MODE-03", "MODE", "66x66 --mode=fast --ConformanceWindowMode=1 encodes & HM decodes exact recon", ["--mode=fast", "--ConformanceWindowMode=1"], expect_rc_zero=True, w=66, h=66, in_file=yuv_66_1f, verify_hm=True)
         run_std_case("MODE-04", "MODE", "64x64 --mode=fast --MaxPartitionDepth=3 encodes & HM decodes exact recon", ["--mode=fast", "--MaxPartitionDepth=3"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-05", "MODE", "64x64 --mode=fast --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=fast", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
-        run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False)
+        run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False, expect_err_substr="mode")
 
         # 8. TILE / WPP / Multi-Slice (25)
         yuv_256 = fixtures_dir / "pat_256x256_1f.yuv"
@@ -624,19 +674,19 @@ def main() -> int:
                 verify_hm=True,
             )
 
-        for idx, (desc, extra, ok, w, h, frames, qp_val, yf) in enumerate([
-            ("--mode=fast TransformSkip=1 TransformSkipFast=0 HM exact",           ["--mode=fast", "--TransformSkip=1", "--TransformSkipFast=0"],             True,  64,  64, 1, 22, yuv_chk_64),
-            ("--mode=fast TransformSkip=0 HM exact",                               ["--mode=fast", "--TransformSkip=0"],                                 True,  64,  64, 1, 32, yuv_64_1f),
-            ("--mode=fast SignHideFlag=0 HM exact",                                ["--mode=fast", "--SignHideFlag=0"],                                  True,  64,  64, 1, 27, yuv_64_1f),
-            ("--mode=fast StrongIntraSmoothing=0 HM exact",                        ["--mode=fast", "--StrongIntraSmoothing=0"],                          True,  64,  64, 1, 32, yuv_64_1f),
-            ("--mode=fast SAOLcuBoundary=1 SAO=1 HM exact",                        ["--mode=fast", "--SAO=1", "--SAOLcuBoundary=1"],                     True, 128, 128, 1, 32, yuv_128),
-            ("--mode=fast TestSAODisableAtPictureLevel=1 SAO=1 rejected cleanly",  ["--mode=fast", "--SAO=1", "--TestSAODisableAtPictureLevel=1"],       False, 128, 128, 1, 32, yuv_128),
-            ("--mode=fast LoopFilterDisable=1 HM exact",                           ["--mode=fast", "--LoopFilterDisable=1"],                             True, 128, 128, 1, 32, yuv_128),
-            ("--mode=fast QP=0 checkerboard HM exact",                             ["--mode=fast"],                                                      True,  64,  64, 1,  0, yuv_chk_64),
-            ("--mode=fast QP=51 checkerboard HM exact",                            ["--mode=fast"],                                                      True,  64,  64, 1, 51, yuv_chk_64),
-            ("--mode=fast 3-frame reuse SAO=1 HM exact",                           ["--mode=fast", "--SAO=1"],                                           True,  64,  64, 3, 32, yuv_64_3f),
+        for idx, (desc, extra, ok, w, h, frames, qp_val, yf, err_sub) in enumerate([
+            ("--mode=fast TransformSkip=1 TransformSkipFast=0 HM exact",           ["--mode=fast", "--TransformSkip=1", "--TransformSkipFast=0"],             True,  64,  64, 1, 22, yuv_chk_64, ""),
+            ("--mode=fast TransformSkip=0 HM exact",                               ["--mode=fast", "--TransformSkip=0"],                                 True,  64,  64, 1, 32, yuv_64_1f,  ""),
+            ("--mode=fast SignHideFlag=0 HM exact",                                ["--mode=fast", "--SignHideFlag=0"],                                  True,  64,  64, 1, 27, yuv_64_1f,  ""),
+            ("--mode=fast StrongIntraSmoothing=0 HM exact",                        ["--mode=fast", "--StrongIntraSmoothing=0"],                          True,  64,  64, 1, 32, yuv_64_1f,  ""),
+            ("--mode=fast SAOLcuBoundary=1 SAO=1 HM exact",                        ["--mode=fast", "--SAO=1", "--SAOLcuBoundary=1"],                     True, 128, 128, 1, 32, yuv_128,    ""),
+            ("--mode=fast TestSAODisableAtPictureLevel=1 SAO=1 rejected cleanly",  ["--mode=fast", "--SAO=1", "--TestSAODisableAtPictureLevel=1"],       False, 128, 128, 1, 32, yuv_128,   "TestSAODisableAtPictureLevel"),
+            ("--mode=fast LoopFilterDisable=1 HM exact",                           ["--mode=fast", "--LoopFilterDisable=1"],                             True, 128, 128, 1, 32, yuv_128,    ""),
+            ("--mode=fast QP=0 checkerboard HM exact",                             ["--mode=fast"],                                                      True,  64,  64, 1,  0, yuv_chk_64, ""),
+            ("--mode=fast QP=51 checkerboard HM exact",                            ["--mode=fast"],                                                      True,  64,  64, 1, 51, yuv_chk_64, ""),
+            ("--mode=fast 3-frame reuse SAO=1 HM exact",                           ["--mode=fast", "--SAO=1"],                                           True,  64,  64, 3, 32, yuv_64_3f,  ""),
         ], start=7):
-            run_std_case(f"FAST-{idx:02d}", "FAST", desc, extra, expect_rc_zero=ok, w=w, h=h, frames=frames, qp=qp_val, in_file=yf, verify_hm=ok)
+            run_std_case(f"FAST-{idx:02d}", "FAST", desc, extra, expect_rc_zero=ok, w=w, h=h, frames=frames, qp=qp_val, in_file=yf, verify_hm=ok, expect_err_substr=err_sub)
 
         passed_count = sum(1 for r in results if r["passed"])
         failed = [r for r in results if not r["passed"]]
@@ -653,6 +703,7 @@ def main() -> int:
         summary = {
             "encoder": str(enc_path),
             "hm_decoder": hm_dec or None,
+            "hm_skipped": skipped_hm,
             "total": len(results),
             "passed": passed_count,
             "failed": len(failed),
@@ -662,7 +713,8 @@ def main() -> int:
         if args.json_out:
             Path(args.json_out).write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
-        print(f"CLI/IO Regression: {passed_count}/{len(results)} passed ({len(failed)} failed) [hm_decoder={'enabled' if hm_dec else 'disabled'}]")
+        hm_status = "enabled" if hm_dec else f"disabled (hm_skipped={skipped_hm})"
+        print(f"CLI/IO Regression: {passed_count}/{len(results)} passed ({len(failed)} failed) [hm_decoder={hm_status}]")
         for g, st in by_group.items():
             print(f"  {g:5s}: {st['passed']}/{st['total']} passed ({st['failed']} failed)")
         if failed:

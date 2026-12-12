@@ -10,13 +10,15 @@
 #include "EncoderLib/EncLib.h"
 
 #include <string>
+#include <vector>
 
 struct EncAppOptions
 {
-  EncCfg      enc;
-  std::string inputFile;
-  std::string bitstreamFile        = "str.bin";
-  std::string reconFile;
+  EncCfg                   enc;
+  std::string              inputFile;
+  std::string              bitstreamFile = "str.bin";
+  std::string              reconFile;
+  std::vector<std::string> configFiles;
   Int         inputWidth             = 0;
   Int         inputHeight            = 0;
   Int         inputBitDepth          = 8;

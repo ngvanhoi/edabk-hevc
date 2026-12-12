@@ -22,7 +22,7 @@ struct BenchCounters
 
   static BenchCounters& instance()
   {
-    static BenchCounters counters;
+    thread_local static BenchCounters counters;
     return counters;
   }
 

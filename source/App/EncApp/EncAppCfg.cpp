@@ -12,9 +12,12 @@
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
+#include <system_error>
 
 namespace
 {
@@ -377,6 +380,13 @@ bool applyKeyValue(const std::string& keyRaw, const std::string& valRaw, EncAppO
 
 bool parseConfigFile(const std::string& path, EncAppOptions& opts, std::string& errMsg)
 {
+  std::error_code ec;
+  if (std::filesystem::is_directory(path, ec))
+  {
+    errMsg = "Config file path is a directory: " + path;
+    return false;
+  }
+
   std::ifstream in(path);
   if (!in)
   {
@@ -428,6 +438,11 @@ bool parseConfigFile(const std::string& path, EncAppOptions& opts, std::string& 
       errMsg = oss.str();
       return false;
     }
+  }
+  if (in.bad())
+  {
+    errMsg = "Failed reading config file: " + path;
+    return false;
   }
   return true;
 }
@@ -484,13 +499,25 @@ bool validateAndFinalize(EncAppOptions& opts, std::string& errMsg)
     const Int minMult   = std::max(8, minCuSize);
     if (opts.enc.sourceWidth % minMult != 0)
     {
-      opts.enc.confWinRight = ((opts.enc.sourceWidth / minMult) + 1) * minMult - opts.enc.sourceWidth;
-      opts.enc.sourceWidth += opts.enc.confWinRight;
+      const Int64 paddedW = (static_cast<Int64>(opts.enc.sourceWidth) / minMult + 1) * minMult;
+      if (paddedW > std::numeric_limits<Int>::max())
+      {
+        errMsg = "Padded SourceWidth overflows 32-bit integer";
+        return false;
+      }
+      opts.enc.confWinRight = static_cast<Int>(paddedW - opts.enc.sourceWidth);
+      opts.enc.sourceWidth  = static_cast<Int>(paddedW);
     }
     if (opts.enc.sourceHeight % minMult != 0)
     {
-      opts.enc.confWinBottom = ((opts.enc.sourceHeight / minMult) + 1) * minMult - opts.enc.sourceHeight;
-      opts.enc.sourceHeight += opts.enc.confWinBottom;
+      const Int64 paddedH = (static_cast<Int64>(opts.enc.sourceHeight) / minMult + 1) * minMult;
+      if (paddedH > std::numeric_limits<Int>::max())
+      {
+        errMsg = "Padded SourceHeight overflows 32-bit integer";
+        return false;
+      }
+      opts.enc.confWinBottom = static_cast<Int>(paddedH - opts.enc.sourceHeight);
+      opts.enc.sourceHeight  = static_cast<Int>(paddedH);
     }
   }
   return validateEncCfg(opts.enc, errMsg);
@@ -522,6 +549,7 @@ bool parseEncAppArgs(int argc, const char* const* argv, EncAppOptions& opts, std
       {
         return false;
       }
+      opts.configFiles.emplace_back(cfgPath);
     }
     else if (const OptionDescriptor* shortOpt = findOptionByShortFlag(arg))
     {

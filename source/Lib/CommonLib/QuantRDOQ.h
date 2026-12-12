@@ -23,6 +23,10 @@ class QuantRDOQ : public Quant
 public:
   QuantRDOQ();
   ~QuantRDOQ() override;
+  QuantRDOQ(const QuantRDOQ&)            = delete;
+  QuantRDOQ& operator=(const QuantRDOQ&) = delete;
+  QuantRDOQ(QuantRDOQ&&)                 = delete;
+  QuantRDOQ& operator=(QuantRDOQ&&)      = delete;
 
   estBitsSbacStruct* m_pcEstBitsSbac = nullptr;
 

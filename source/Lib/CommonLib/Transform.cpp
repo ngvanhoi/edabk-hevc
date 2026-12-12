@@ -557,7 +557,7 @@ void inverseTransformSkip(CCoeffBuf transformed, PelBuf residual, Int transformS
       for (UInt x = 0; x < width; ++x, ++coefficientIndex)
       {
         const UInt srcIdx = rotateResidual ? (sizeMinus1 - coefficientIndex) : coefficientIndex;
-        residual.at(x, y) = Pel(transformed.buf[srcIdx] << shiftNeg);
+        residual.at(x, y) = Pel(transformed.buf[srcIdx] * (TCoeff(1) << shiftNeg));
       }
     }
   }
