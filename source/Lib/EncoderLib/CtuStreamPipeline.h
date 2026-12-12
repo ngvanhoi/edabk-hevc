@@ -40,6 +40,10 @@ public:
   static constexpr UInt kDbfWorkSize_C = (MAX_CU_SIZE >> 1) + 2u;
   static constexpr UInt kSaoWorkSize_Y = MAX_CU_SIZE + 10u;
   static constexpr UInt kSaoWorkSize_C = (MAX_CU_SIZE >> 1) + 8u;
+  // Worst-case 8-bit 4:2:0 QP=0 white-noise CABAC bitstream output (~9-11 KiB/CTU)
+  // rounded up to 16 KiB/CTU for zero per-CTU FIFO growth across arbitrary content.
+  static constexpr std::size_t kMaxCabacBytesPerCtu8Bit   = 16384u;
+  static constexpr std::size_t kSliceHeaderReserveBytes = 4096u;
 
   void init(const SequenceParams& sps, const PictureParams& pps, const EncCfg& cfg);
   void destroy();
@@ -199,6 +203,10 @@ private:
   // Pre-allocated bitstream substream buffers per AU.
   std::vector<OutputBitstream> m_substreams;
   OutputBitstream              m_sliceBs;
+#ifndef NDEBUG
+  std::vector<std::size_t> m_reservedSubstreamCaps;
+  std::size_t              m_reservedSliceBsCap = 0u;
+#endif
 };
 
 #endif // EDABK_HEVC_ENCODERLIB_CTUSTREAMPIPELINE_H
