@@ -43,6 +43,10 @@ class Quant
 public:
   Quant();
   virtual ~Quant();
+  Quant(const Quant&)            = delete;
+  Quant& operator=(const Quant&) = delete;
+  Quant(Quant&&)                 = delete;
+  Quant& operator=(Quant&&)      = delete;
 
   void setLambdas(const Double lambdas[MAX_NUM_COMPONENT])
   {

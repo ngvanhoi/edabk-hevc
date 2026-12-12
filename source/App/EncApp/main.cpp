@@ -17,6 +17,10 @@
 #include <system_error>
 #include <vector>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <unistd.h>
+#endif
+
 namespace
 {
 void printUsage(const char* prog)
@@ -68,6 +72,23 @@ bool canOpenOutputPath(const std::string& path)
   {
     return false;
   }
+#if defined(__unix__) || defined(__APPLE__)
+  if (std::filesystem::exists(fsPath, ec))
+  {
+    if (::access(path.c_str(), W_OK) != 0)
+    {
+      return false;
+    }
+  }
+  else
+  {
+    const std::string parentDir = parent.empty() ? std::string(".") : parent.string();
+    if (::access(parentDir.c_str(), W_OK) != 0)
+    {
+      return false;
+    }
+  }
+#endif
   return true;
 }
 } // namespace
@@ -103,6 +124,19 @@ int main(int argc, char* argv[])
     std::cerr << "Error: bitstream and recon output paths must be distinct ('" << opts.bitstreamFile << "')\n";
     return 1;
   }
+  for (const std::string& cfgFile : opts.configFiles)
+  {
+    if (areSameFilePath(cfgFile, opts.bitstreamFile))
+    {
+      std::cerr << "Error: bitstream output path matches config file '" << opts.bitstreamFile << "'\n";
+      return 1;
+    }
+    if (writeRecon && areSameFilePath(cfgFile, opts.reconFile))
+    {
+      std::cerr << "Error: recon output path matches config file '" << opts.reconFile << "'\n";
+      return 1;
+    }
+  }
 
   YuvFrameReader reader;
   if (!reader.open(opts.inputFile, opts.inputWidth, opts.inputHeight, opts.frameSkip))
@@ -122,20 +156,6 @@ int main(int argc, char* argv[])
     return 1;
   }
 
-  std::ofstream bsOut(opts.bitstreamFile, std::ios::binary | std::ios::trunc);
-  if (!bsOut)
-  {
-    std::cerr << "Error: failed to open output bitstream '" << opts.bitstreamFile << "'\n";
-    return 1;
-  }
-
-  YuvFrameWriter reconWriter;
-  if (writeRecon && !reconWriter.open(opts.reconFile, opts.inputWidth, opts.inputHeight))
-  {
-    std::cerr << "Error: failed to open recon YUV '" << opts.reconFile << "'\n";
-    return 1;
-  }
-
   EncLib encoder;
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   BenchCounters::instance().reset();
@@ -143,6 +163,22 @@ int main(int argc, char* argv[])
   if (!encoder.init(opts.enc, &errMsg))
   {
     std::cerr << "Error: " << errMsg << "\n";
+    return 1;
+  }
+
+  YuvFrameWriter reconWriter;
+  if (writeRecon && !reconWriter.open(opts.reconFile, opts.inputWidth, opts.inputHeight))
+  {
+    std::cerr << "Error: failed to open recon YUV '" << opts.reconFile << "'\n";
+    encoder.destroy();
+    return 1;
+  }
+
+  std::ofstream bsOut(opts.bitstreamFile, std::ios::binary | std::ios::trunc);
+  if (!bsOut)
+  {
+    std::cerr << "Error: failed to open output bitstream '" << opts.bitstreamFile << "'\n";
+    encoder.destroy();
     return 1;
   }
 

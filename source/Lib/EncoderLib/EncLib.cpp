@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -48,11 +49,17 @@ Profile::Name parseProfileName(const std::string& name)
   return Profile::MAIN;
 }
 
-Level::Name parseLevelName(const std::string& name)
+bool tryParseLevelName(const std::string& name, Level::Name& out)
 {
-  if (name == "none" || name == "0")
+  std::string lowerName = name;
+  for (char& ch : lowerName)
   {
-    return Level::NONE;
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
+  if (lowerName == "none" || lowerName == "0")
+  {
+    out = Level::NONE;
+    return true;
   }
   struct MapEntry
   {
@@ -70,12 +77,20 @@ Level::Name parseLevelName(const std::string& name)
   };
   for (const auto& e : table)
   {
-    if (name == e.key)
+    if (lowerName == e.key)
     {
-      return e.val;
+      out = e.val;
+      return true;
     }
   }
-  return Level::NONE;
+  return false;
+}
+
+Level::Name parseLevelName(const std::string& name)
+{
+  Level::Name out = Level::NONE;
+  (void)tryParseLevelName(name, out);
+  return out;
 }
 
 void copyFrameToOrgPlanes(const std::array<CPelBuf, MAX_NUM_COMPONENT>& src, Picture& pic)
@@ -431,6 +446,17 @@ bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
   if (cfg.profile != "main")
   {
     errMsg = "EncLib currently supports Profile=main only (got '" + cfg.profile + "')";
+    return false;
+  }
+  Level::Name parsedLevel = Level::NONE;
+  if (!tryParseLevelName(cfg.level, parsedLevel))
+  {
+    errMsg = "Unsupported Level '" + cfg.level + "'";
+    return false;
+  }
+  if (cfg.tmvpModeId < 0 || cfg.tmvpModeId > 2)
+  {
+    errMsg = "TMVPMode must be in [0, 2]";
     return false;
   }
   if (cfg.internalBitDepth != 8)

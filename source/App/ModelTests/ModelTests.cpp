@@ -11,6 +11,8 @@
 #include "CommonLib/ParameterSets.h"
 #include "CommonLib/Picture.h"
 #include "CommonLib/PictureCodingStructure.h"
+#include "CommonLib/Quant.h"
+#include "CommonLib/QuantRDOQ.h"
 #include "CommonLib/RdCost.h"
 #include "CommonLib/Rom.h"
 #include "CommonLib/SampleAdaptiveOffset.h"
@@ -38,7 +40,17 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
+
+static_assert(!std::is_copy_constructible_v<Quant>, "Quant must be non-copyable");
+static_assert(!std::is_copy_assignable_v<Quant>, "Quant must be non-copy-assignable");
+static_assert(!std::is_move_constructible_v<Quant>, "Quant must be non-movable");
+static_assert(!std::is_move_assignable_v<Quant>, "Quant must be non-move-assignable");
+static_assert(!std::is_copy_constructible_v<QuantRDOQ>, "QuantRDOQ must be non-copyable");
+static_assert(!std::is_copy_assignable_v<QuantRDOQ>, "QuantRDOQ must be non-copy-assignable");
+static_assert(!std::is_move_constructible_v<QuantRDOQ>, "QuantRDOQ must be non-movable");
+static_assert(!std::is_move_assignable_v<QuantRDOQ>, "QuantRDOQ must be non-move-assignable");
 
 #define TEST_CHECK(cond)                                                                                \
   do                                                                                                    \
@@ -679,6 +691,25 @@ void testEncLibInitReleaseValidation()
   expectRejected([](EncCfg& c) { c.quadtreeTUMaxDepthInter = 6; });
   expectRejected([](EncCfg& c) { c.log2MaxTransformSkipBlockSize = 3; });
   expectRejected([](EncCfg& c) { c.mode = static_cast<EncMode>(99); });
+  expectRejected([](EncCfg& c) { c.level = "garbage"; });
+  expectRejected([](EncCfg& c) { c.level = ""; });
+  expectRejected([](EncCfg& c) { c.tmvpModeId = -1; });
+  expectRejected([](EncCfg& c) { c.tmvpModeId = 3; });
+
+  for (const char* validLvl : { "none", "NONE", "0", "4.1", "5.1" })
+  {
+    EncCfg cfg = makeValidCfg();
+    cfg.level  = validLvl;
+    std::string errMsg;
+    TEST_CHECK(validateEncCfg(cfg, errMsg));
+  }
+  for (Int validTmvp : { 0, 1, 2 })
+  {
+    EncCfg cfg     = makeValidCfg();
+    cfg.tmvpModeId = validTmvp;
+    std::string errMsg;
+    TEST_CHECK(validateEncCfg(cfg, errMsg));
+  }
 
   // After a rejected init(), re-initializing with valid cfg succeeds and stays deterministic.
   const EncCfg validCfg = makeValidCfg();

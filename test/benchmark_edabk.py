@@ -51,6 +51,35 @@ def find_default_hm_decoder() -> str:
     return ""
 
 
+def get_git_commit() -> str:
+    try:
+        p = subprocess.run(["git", "-C", str(EDABK_ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+        if p.returncode == 0 and p.stdout.strip():
+            return p.stdout.strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
+def get_compiler_version() -> str:
+    cxx = os.environ.get("CXX", "")
+    if not cxx:
+        cache_path = EDABK_ROOT / "build/CMakeCache.txt"
+        if cache_path.is_file():
+            for line in cache_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("CMAKE_CXX_COMPILER:FILEPATH="):
+                    cxx = line.split("=", 1)[1].strip()
+                    break
+    for cand in ([cxx] if cxx else []) + ["c++", "g++", "clang++"]:
+        try:
+            p = subprocess.run([cand, "--version"], capture_output=True, text=True, timeout=5)
+            if p.returncode == 0 and p.stdout.strip():
+                return p.stdout.strip().splitlines()[0]
+        except Exception:
+            continue
+    return "unknown"
+
+
 def run_timed(cmd, cwd: Path):
     if HAS_GNU_TIME:
         tfile = cwd / "gnu_time.txt"
@@ -283,8 +312,13 @@ def main() -> int:
         run_timed([enc, "-c", cfg, "-i", first["file"], "-wdt", first["width"], "-hgt", first["height"],
                    "-fr", first["fps"], "-f", 1, "-q", 32, f"--mode={modes[0]}"] + extra_enc_args + ["-b", wdir / "w.bin"], wdir)
 
+        git_commit = get_git_commit()
+        compiler_ver = get_compiler_version()
+
         report = {
             "dataset_set": args.dataset_set,
+            "git_commit": git_commit,
+            "compiler": compiler_ver,
             "modes": modes,
             "qps": qps,
             "encoder": str(enc),
@@ -296,6 +330,8 @@ def main() -> int:
 
         md_lines = [
             f"# Benchmark (`{args.dataset_set}`, `{enc.name}`)",
+            "",
+            f"Commit: `{git_commit}`, Compiler: `{compiler_ver}`",
             "",
             "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs exact | BD-rate YUV vs exact | avg TU/CTU | max TU/CTU | RDOQ/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
