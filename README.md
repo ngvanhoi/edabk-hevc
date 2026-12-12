@@ -8,7 +8,7 @@ See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) for the system specification (`
 
 - Profile and format: All-Intra Main, YUV 4:2:0 8-bit (`cfg/encoder_intra_main.cfg`), supporting Tiles, WPP, and Multi-Slice.
 - `--mode=exact` (default): verified bit-exact (`str.bin` and `rec.yuv`) against HM 20.0 (`ecca89f`) with `RDOQ=1`, `RDOQTS=1`, `TransformSkip=1`, Deblocking enabled, and `SAO=1`.
-- `--mode=fast`: Golden Model for FPGA using a 1-pass CTU streaming pipeline (`CtuStreamPipeline`), flat iterative CU search (`FlatEncCu`), fixed-point arithmetic (`0 float/double`), and zero CABAC calls in RDO/SAO. Verified 100% byte-exact between `rec.yuv` and HM 20.0 `TAppDecoderStatic` output.
+- `--mode=fast`: Golden Model for FPGA using a 1-pass CTU streaming pipeline (`CtuStreamPipeline`), flat iterative CU search (`FlatEncCu`), fixed-point arithmetic (`0 float/double`), zero CABAC calls in RDO/SAO, and zero per-CTU heap allocations or recursion. Verified 100% byte-exact between `rec.yuv` and HM 20.0 `TAppDecoderStatic` output.
 
 ## Layout
 

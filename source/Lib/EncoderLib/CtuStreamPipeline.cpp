@@ -208,6 +208,14 @@ void CtuStreamPipeline::init(const SequenceParams& sps, const PictureParams& pps
 
   const UInt numSubstreamRows = pps.entropyCodingSyncEnabled ? m_heightInCtus : m_numTileRows;
   m_substreams.resize(static_cast<size_t>(m_numTileCols) * static_cast<size_t>(numSubstreamRows));
+  const size_t totalCtus   = static_cast<size_t>(m_widthInCtus) * m_heightInCtus;
+  const size_t ctusPerSub  = std::max<size_t>(1u, (totalCtus + m_substreams.size() - 1u) / m_substreams.size());
+  const size_t subResBytes = std::max<size_t>(65536u, ctusPerSub * 6144u);
+  for (OutputBitstream& sb : m_substreams)
+  {
+    sb.getFIFO().reserve(subResBytes);
+  }
+  m_sliceBs.getFIFO().reserve(std::max<size_t>(65536u, totalCtus * 6144u));
 
   m_initialized = true;
 }
@@ -234,6 +242,7 @@ void CtuStreamPipeline::destroy()
   m_saoTileSeamReconParam.clear();
   m_saoTileSeamCols.clear();
   m_substreams.clear();
+  m_sliceBs.clear();
   m_initialized = false;
 }
 
@@ -285,6 +294,912 @@ void CtuStreamPipeline::resetFrameLineBuffers()
   }
 }
 
+CtuStreamPipeline::CtuContext CtuStreamPipeline::makeCtuContext(const Picture& pic, UInt ctuTsAddr) const
+{
+  CtuContext ctx;
+  ctx.ctuRsAddr          = pic.ctuTsToRsAddrMap[ctuTsAddr];
+  ctx.cx                 = ctx.ctuRsAddr % m_widthInCtus;
+  ctx.cy                 = ctx.ctuRsAddr / m_widthInCtus;
+  ctx.tileIdx            = pic.tileIdxMap[ctx.ctuRsAddr];
+  ctx.tileCol            = ctx.tileIdx % m_numTileCols;
+  const TileInfo& tile   = pic.tiles[ctx.tileIdx];
+  const UInt      tileX0 = tile.firstCtuRsAddr % m_widthInCtus;
+  const UInt      tileX1 = tileX0 + tile.widthInCtus;
+  ctx.isLeftOfTile       = (ctx.cx == tileX0 && ctx.cx > 0u);
+  ctx.isRightOfTile      = (ctx.cx + 1u == tileX1 && (ctx.cx + 1u) < m_widthInCtus);
+
+  ctx.ctuX0 = ctx.cx * m_sps.ctuWidth;
+  ctx.ctuY0 = ctx.cy * m_sps.ctuHeight;
+  const Area ctuFullArea(static_cast<Int>(ctx.ctuX0), static_cast<Int>(ctx.ctuY0), m_sps.ctuWidth, m_sps.ctuHeight);
+  ctx.clippedCtu = ctuFullArea.clipTo(static_cast<uint32_t>(pic.picWidth), static_cast<uint32_t>(pic.picHeight));
+  ctx.ctuW       = ctx.clippedCtu.width;
+  ctx.ctuH       = ctx.clippedCtu.height;
+
+  ctx.crossLeftDbf  = (ctx.cx > 0u) && crossesLoopFilterBoundary(pic, ctx.ctuRsAddr - 1u, ctx.ctuRsAddr);
+  ctx.crossRightDbf = (ctx.cx + 1u < m_widthInCtus) && crossesLoopFilterBoundary(pic, ctx.ctuRsAddr, ctx.ctuRsAddr + 1u);
+  ctx.crossAboveDbf = (ctx.cy > 0u) && crossesLoopFilterBoundary(pic, ctx.ctuRsAddr - m_widthInCtus, ctx.ctuRsAddr);
+  ctx.crossBelowDbf = (ctx.cy + 1u < m_heightInCtus) && crossesLoopFilterBoundary(pic, ctx.ctuRsAddr, ctx.ctuRsAddr + m_widthInCtus);
+  ctx.crossBelowLeftDbf = ctx.crossLeftDbf && !ctx.isLeftOfTile && (ctx.cy + 1u < m_heightInCtus) &&
+                          crossesLoopFilterBoundary(pic, ctx.ctuRsAddr - 1u, ctx.ctuRsAddr - 1u + m_widthInCtus);
+  ctx.crossAboveRightDbf = ctx.crossAboveDbf && !ctx.isRightOfTile && (ctx.cx + 1u < m_widthInCtus) &&
+                           crossesLoopFilterBoundary(pic, ctx.ctuRsAddr - m_widthInCtus, ctx.ctuRsAddr - m_widthInCtus + 1u);
+  ctx.deferRightDbf = ctx.crossRightDbf;
+  ctx.deferBelowDbf = ctx.crossBelowDbf;
+  return ctx;
+}
+
+void CtuStreamPipeline::runStage1Intra(Picture&                                      pic,
+                                       const Slice&                                  curSlice,
+                                       const CtuContext&                             ctx,
+                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>& orgFrame,
+                                       FlatEncCu&                                    flatEncCu)
+{
+  const UInt numComps = getNumberValidComponents(pic.chromaFormat);
+
+  IntraStreamRefs intraRefs;
+  for (UInt c = 0; c < numComps; ++c)
+  {
+    intraRefs.aboveRow[c]  = (ctx.cy > 0u) ? m_intraAboveRow[c].data() : nullptr;
+    intraRefs.leftCol[c]   = (ctx.cx > 0u) ? m_intraLeftCol[c].data() : nullptr;
+    intraRefs.aboveLeft[c] = (ctx.cx > 0u && ctx.cy > 0u) ? m_intraAboveLeft[c] : Pel(0);
+  }
+
+  flatEncCu.compressCtuStreaming(pic, ctx.ctuRsAddr, curSlice, orgFrame, intraRefs);
+
+  // Update Intra line buffers (save Above-Left before overwriting above row!).
+  for (UInt c = 0; c < numComps; ++c)
+  {
+    const ComponentID comp   = ComponentID(c);
+    const UInt        csx    = getComponentScaleX(comp, pic.chromaFormat);
+    const UInt        csy    = getComponentScaleY(comp, pic.chromaFormat);
+    const UInt        compX0 = ctx.ctuX0 >> csx;
+    const UInt        compW  = ctx.ctuW >> csx;
+    const UInt        compH  = ctx.ctuH >> csy;
+    const CPelBuf     preDbf = flatEncCu.lastCtuPreDbfBuf(comp, ctx.clippedCtu);
+
+    if (ctx.cy > 0u && (ctx.cx + 1u) < m_widthInCtus && compW == (m_sps.ctuWidth >> csx))
+    {
+      m_intraAboveLeft[c] = m_intraAboveRow[c][compX0 + compW - 1u];
+    }
+    else
+    {
+      m_intraAboveLeft[c] = Pel(0);
+    }
+
+    std::memcpy(m_intraAboveRow[c].data() + compX0,
+                preDbf.row(compH - 1u),
+                static_cast<size_t>(compW) * sizeof(Pel));
+
+    const UInt rightCol = compW - 1u;
+    for (UInt ly = 0; ly < compH; ++ly)
+    {
+      m_intraLeftCol[c][ly] = preDbf.at(rightCol, ly);
+    }
+  }
+}
+
+void CtuStreamPipeline::runStage2Deblocking(const Picture&    pic,
+                                            const Slice&      curSlice,
+                                            const CtuContext& ctx,
+                                            const FlatEncCu&  flatEncCu)
+{
+  const UInt numComps = getNumberValidComponents(pic.chromaFormat);
+
+  // Load m_dbfWork: [4..4+cw) x [4..4+ch) Y, [2..2+cw) x [2..2+ch) C.
+  for (UInt c = 0; c < numComps; ++c)
+  {
+    const ComponentID comp     = ComponentID(c);
+    const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
+    const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
+    const UInt        dbfD     = (c == COMPONENT_Y) ? 4u : 2u;
+    const UInt        cx0      = ctx.ctuX0 >> csx;
+    const UInt        cy0      = ctx.ctuY0 >> csy;
+    const UInt        cw       = ctx.ctuW >> csx;
+    const UInt        ch       = ctx.ctuH >> csy;
+    const UInt        picCompW = static_cast<UInt>(pic.picWidth) >> csx;
+
+    PelBuf        dstWork = dbfWorkBuf(comp);
+    const CPelBuf preDbf  = flatEncCu.lastCtuPreDbfBuf(comp, ctx.clippedCtu);
+    copyRect(preDbf, Position(0, 0), dstWork, Position(static_cast<Int>(dbfD), static_cast<Int>(dbfD)), cw, ch);
+
+    if (ctx.crossAboveDbf)
+    {
+      for (UInt ry = 0; ry < dbfD; ++ry)
+      {
+        std::memcpy(dstWork.row(ry) + dbfD,
+                    m_dbfAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + cx0,
+                    static_cast<size_t>(cw) * sizeof(Pel));
+      }
+    }
+
+    if (ctx.crossLeftDbf)
+    {
+      if (ctx.isLeftOfTile)
+      {
+        const UInt  seamIdx  = ctx.tileCol - 1u;
+        const auto& seamCols = m_dbfTileSeamCols[seamIdx][c];
+        const UInt  yStart   = ctx.crossAboveDbf ? (cy0 - dbfD) : cy0;
+        const UInt  yEnd     = cy0 + ch;
+        for (UInt gy = yStart; gy < yEnd; ++gy)
+        {
+          const UInt wy = (gy + dbfD) - cy0;
+          std::memcpy(dstWork.row(wy), seamCols.data() + static_cast<size_t>(gy) * dbfD, static_cast<size_t>(dbfD) * sizeof(Pel));
+        }
+      }
+      else
+      {
+        const auto& leftCols = m_dbfLeftCols[c];
+        for (UInt ly = 0; ly < ch; ++ly)
+        {
+          std::memcpy(dstWork.row(dbfD + ly), leftCols.data() + static_cast<size_t>(ly) * dbfD, static_cast<size_t>(dbfD) * sizeof(Pel));
+        }
+        if (ctx.crossAboveDbf)
+        {
+          for (UInt ry = 0; ry < dbfD; ++ry)
+          {
+            std::memcpy(dstWork.row(ry),
+                        m_dbfAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + (cx0 - dbfD),
+                        static_cast<size_t>(dbfD) * sizeof(Pel));
+          }
+        }
+      }
+    }
+  }
+
+  const bool dbDisable      = curSlice.deblockingFilterDisable;
+  const bool lfAcrossTiles  = curSlice.pps.loopFilterAcrossTilesEnabled;
+  const bool lfCrossSlice   = curSlice.lfCrossSliceBoundaryFlag;
+  const Int  betaOffDiv2    = curSlice.deblockingFilterBetaOffsetDiv2;
+  const Int  tcOffDiv2      = curSlice.deblockingFilterTcOffsetDiv2;
+  const Int  bitDepthLuma   = curSlice.sps.bitDepths.recon[CHANNEL_TYPE_LUMA];
+  const Int  bitDepthChroma = curSlice.sps.bitDepths.recon[CHANNEL_TYPE_CHROMA];
+  const Int  chromaQpOffCb  = curSlice.pps.chromaQpOffset[COMPONENT_Cb];
+  const Int  chromaQpOffCr  = curSlice.pps.chromaQpOffset[COMPONENT_Cr];
+
+  auto runSeg = [&](ComponentID compId, UInt frameX, UInt frameY, DeblockEdgeDir dir,
+                    UInt len, Int qpP, Int qpQ,
+                    bool segDisable, Int segBetaDiv2, Int segTcDiv2, Int segCbOff, Int segCrOff)
+  {
+    if (segDisable)
+    {
+      return;
+    }
+    const Int  bd         = isLuma(compId) ? bitDepthLuma : bitDepthChroma;
+    const Int  cq         = (compId == COMPONENT_Cb) ? segCbOff : ((compId == COMPONENT_Cr) ? segCrOff : 0);
+    const UInt localLumaX = frameX - ctx.ctuX0 + 4u;
+    const UInt localLumaY = frameY - ctx.ctuY0 + 4u;
+    filterDeblockSegment(dbfWorkBuf(compId),
+                         pic.chromaFormat,
+                         bd,
+                         cq,
+                         segBetaDiv2,
+                         segTcDiv2,
+                         localLumaX,
+                         localLumaY,
+                         dir,
+                         compId,
+                         2u,
+                         qpP,
+                         qpQ,
+                         len);
+  };
+
+  // Step 2A: EDGE_VER for current CTU
+  if (!dbDisable)
+  {
+    pic.pcs.traverseCtuLeaves(ctx.ctuRsAddr, [&](const CodingUnit& cu, bool) {
+      std::array<std::array<bool, 16>, 16> boundary{};
+      auto markVer = [&](const Area& a) {
+        const UInt bx = (a.x - cu.lumaArea.x) >> 2;
+        const UInt by = (a.y - cu.lumaArea.y) >> 2;
+        for (UInt i = 0; i < (a.height >> 2); ++i)
+        {
+          boundary[bx][by + i] = true;
+        }
+      };
+      for (UInt j = 0; j < cu.numPUs; ++j)
+      {
+        markVer(cu.pus[j].lumaArea);
+      }
+      for (const RQTNode& node : cu.rqt.nodes)
+      {
+        if (!node.isSplit)
+        {
+          markVer(node.lumaArea);
+        }
+      }
+
+      for (UInt edge = 0; edge < cu.lumaArea.width; edge += kDeblockGridLuma)
+      {
+        const UInt line = static_cast<UInt>(cu.lumaArea.x) + edge;
+        if (line == 0u)
+        {
+          continue;
+        }
+        const bool doChroma = ((line % (2u * kDeblockGridLuma)) == 0u) && (pic.chromaFormat != CHROMA_400);
+        for (UInt pos = 0; pos < cu.lumaArea.width; pos += 4u)
+        {
+          if (!boundary[edge >> 2][pos >> 2])
+          {
+            continue;
+          }
+          const UInt y           = static_cast<UInt>(cu.lumaArea.y) + pos;
+          Int        pQp         = 0;
+          uint32_t   pTile       = 0;
+          uint32_t   pSliceStart = 0;
+
+          if (ctx.isLeftOfTile && line == ctx.ctuX0)
+          {
+            if (!lfAcrossTiles)
+            {
+              continue;
+            }
+            const UInt        seamIdx = ctx.tileCol - 1u;
+            const SeamCuMeta& meta    = m_dbfTileSeamLeftMeta[seamIdx][y >> 2];
+            pQp                       = meta.qp;
+            pTile                     = meta.tileIdx;
+            pSliceStart               = meta.sliceStartCtuTsAddr;
+          }
+          else
+          {
+            const CodingUnit* p = pic.pcs.cuAtLuma(Position(static_cast<Int>(line) - 1, static_cast<Int>(y)));
+            assert(p != nullptr);
+            pQp         = p->qp;
+            pTile       = p->tileIdx;
+            pSliceStart = p->sliceStartCtuTsAddr;
+          }
+
+          if (cu.tileIdx != pTile && !lfAcrossTiles)
+          {
+            continue;
+          }
+          if (cu.sliceStartCtuTsAddr != pSliceStart && !lfCrossSlice)
+          {
+            continue;
+          }
+
+          runSeg(COMPONENT_Y, line, y, EDGE_VER, 4u, pQp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
+          if (doChroma)
+          {
+            runSeg(COMPONENT_Cb, line, y, EDGE_VER, 2u, pQp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
+            runSeg(COMPONENT_Cr, line, y, EDGE_VER, 2u, pQp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
+          }
+        }
+      }
+    });
+  }
+
+  // Step 2B: Execute deferred EDGE_HOR from left neighbor on [ctuX0 - 4 .. ctuX0 - 1]
+  if (ctx.crossLeftDbf)
+  {
+    const std::vector<DeferredHorSeg>& segs =
+      ctx.isLeftOfTile ? m_dbfTileSeamDeferredHor[ctx.tileCol - 1u][ctx.cy] : m_deferredHorSegs;
+    for (const DeferredHorSeg& seg : segs)
+    {
+      if (!seg.chroma)
+      {
+        runSeg(COMPONENT_Y, seg.x, seg.y, EDGE_HOR, 4u, seg.qpP, seg.qpQ,
+               seg.deblockingDisable, seg.betaOffsetDiv2, seg.tcOffsetDiv2, seg.chromaQpOffsetCb, seg.chromaQpOffsetCr);
+      }
+      else if (pic.chromaFormat != CHROMA_400)
+      {
+        runSeg(COMPONENT_Cb, seg.x, seg.y, EDGE_HOR, 2u, seg.qpP, seg.qpQ,
+               seg.deblockingDisable, seg.betaOffsetDiv2, seg.tcOffsetDiv2, seg.chromaQpOffsetCb, seg.chromaQpOffsetCr);
+        runSeg(COMPONENT_Cr, seg.x, seg.y, EDGE_HOR, 2u, seg.qpP, seg.qpQ,
+               seg.deblockingDisable, seg.betaOffsetDiv2, seg.tcOffsetDiv2, seg.chromaQpOffsetCb, seg.chromaQpOffsetCr);
+      }
+    }
+  }
+
+  // Step 2C: Execute EDGE_HOR for current CTU on non-deferred cols and defer rightmost 4 cols if needed
+  m_nextDeferredHorSegs.clear();
+  if (!dbDisable)
+  {
+    pic.pcs.traverseCtuLeaves(ctx.ctuRsAddr, [&](const CodingUnit& cu, bool) {
+      std::array<std::array<bool, 16>, 16> boundary{};
+      auto markHor = [&](const Area& a) {
+        const UInt bx = (a.x - cu.lumaArea.x) >> 2;
+        const UInt by = (a.y - cu.lumaArea.y) >> 2;
+        for (UInt i = 0; i < (a.width >> 2); ++i)
+        {
+          boundary[by][bx + i] = true;
+        }
+      };
+      for (UInt j = 0; j < cu.numPUs; ++j)
+      {
+        markHor(cu.pus[j].lumaArea);
+      }
+      for (const RQTNode& node : cu.rqt.nodes)
+      {
+        if (!node.isSplit)
+        {
+          markHor(node.lumaArea);
+        }
+      }
+
+      for (UInt edge = 0; edge < cu.lumaArea.height; edge += kDeblockGridLuma)
+      {
+        const UInt line = static_cast<UInt>(cu.lumaArea.y) + edge;
+        if (line == 0u)
+        {
+          continue;
+        }
+        const bool doChroma = ((line % (2u * kDeblockGridLuma)) == 0u) && (pic.chromaFormat != CHROMA_400);
+        for (UInt pos = 0; pos < cu.lumaArea.width; pos += 4u)
+        {
+          if (!boundary[edge >> 2][pos >> 2])
+          {
+            continue;
+          }
+          const UInt        x = static_cast<UInt>(cu.lumaArea.x) + pos;
+          const CodingUnit* p = pic.pcs.cuAtLuma(Position(static_cast<Int>(x), static_cast<Int>(line) - 1));
+          assert(p != nullptr);
+          if (cu.tileIdx != p->tileIdx && !lfAcrossTiles)
+          {
+            continue;
+          }
+          if (cu.sliceStartCtuTsAddr != p->sliceStartCtuTsAddr && !lfCrossSlice)
+          {
+            continue;
+          }
+
+          if (ctx.deferRightDbf && x >= ctx.ctuX0 + ctx.ctuW - 4u)
+          {
+            m_nextDeferredHorSegs.push_back(
+              { x, line, false, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr });
+            if (doChroma)
+            {
+              m_nextDeferredHorSegs.push_back(
+                { x, line, true, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr });
+            }
+          }
+          else
+          {
+            runSeg(COMPONENT_Y, x, line, EDGE_HOR, 4u, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
+            if (doChroma)
+            {
+              runSeg(COMPONENT_Cb, x, line, EDGE_HOR, 2u, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
+              runSeg(COMPONENT_Cr, x, line, EDGE_HOR, 2u, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
+            }
+          }
+        }
+      }
+    });
+  }
+
+  // Save deferred horizontal segments & DBF line/left/seam buffers
+  if (ctx.deferRightDbf)
+  {
+    assert(m_nextDeferredHorSegs.size() <= 64u);
+    if (ctx.isRightOfTile)
+    {
+      const UInt seamIdx = ctx.tileCol;
+      m_dbfTileSeamDeferredHor[seamIdx][ctx.cy].assign(m_nextDeferredHorSegs.begin(), m_nextDeferredHorSegs.end());
+      for (UInt py = 0; py < ctx.ctuH; py += 4u)
+      {
+        const CodingUnit* rightEdgeCu =
+          pic.pcs.cuAtLuma(Position(static_cast<Int>(ctx.ctuX0 + ctx.ctuW - 1u), static_cast<Int>(ctx.ctuY0 + py)));
+        assert(rightEdgeCu != nullptr);
+        m_dbfTileSeamLeftMeta[seamIdx][(ctx.ctuY0 + py) >> 2] = {
+          static_cast<Int>(rightEdgeCu->qp), rightEdgeCu->tileIdx, rightEdgeCu->sliceStartCtuTsAddr
+        };
+      }
+    }
+    else
+    {
+      m_deferredHorSegs.swap(m_nextDeferredHorSegs);
+    }
+  }
+  else
+  {
+    m_deferredHorSegs.clear();
+  }
+
+  for (UInt c = 0; c < numComps; ++c)
+  {
+    const ComponentID comp     = ComponentID(c);
+    const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
+    const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
+    const UInt        dbfD     = (c == COMPONENT_Y) ? 4u : 2u;
+    const UInt        cx0      = ctx.ctuX0 >> csx;
+    const UInt        cy0      = ctx.ctuY0 >> csy;
+    const UInt        cw       = ctx.ctuW >> csx;
+    const UInt        ch       = ctx.ctuH >> csy;
+    const UInt        cx1      = cx0 + cw;
+    const UInt        cy1      = cy0 + ch;
+    const UInt        picCompW = static_cast<UInt>(pic.picWidth) >> csx;
+    const CPelBuf     srcWork  = dbfWorkBuf(comp);
+
+    if (ctx.deferRightDbf)
+    {
+      if (ctx.isRightOfTile)
+      {
+        auto& seamCols = m_dbfTileSeamCols[ctx.tileCol][c];
+        for (UInt ly = 0; ly < ch; ++ly)
+        {
+          std::memcpy(seamCols.data() + static_cast<size_t>(cy0 + ly) * dbfD,
+                      srcWork.row(dbfD + ly) + cw,
+                      static_cast<size_t>(dbfD) * sizeof(Pel));
+        }
+      }
+      else
+      {
+        auto& leftCols = m_dbfLeftCols[c];
+        for (UInt ly = 0; ly < ch; ++ly)
+        {
+          std::memcpy(leftCols.data() + static_cast<size_t>(ly) * dbfD,
+                      srcWork.row(dbfD + ly) + cw,
+                      static_cast<size_t>(dbfD) * sizeof(Pel));
+        }
+      }
+    }
+
+    if (ctx.isLeftOfTile && ctx.crossLeftDbf)
+    {
+      auto&      seamCols = m_dbfTileSeamCols[ctx.tileCol - 1u][c];
+      const UInt yStart   = ctx.crossAboveDbf ? (cy0 - dbfD) : cy0;
+      const UInt yEnd     = cy1;
+      for (UInt gy = yStart; gy < yEnd; ++gy)
+      {
+        const UInt wy = (gy + dbfD) - cy0;
+        std::memcpy(seamCols.data() + static_cast<size_t>(gy) * dbfD,
+                    srcWork.row(wy),
+                    static_cast<size_t>(dbfD) * sizeof(Pel));
+      }
+    }
+
+    if (ctx.deferBelowDbf)
+    {
+      const UInt saveFx0 = (ctx.isLeftOfTile || !ctx.crossLeftDbf) ? cx0 : (cx0 - dbfD);
+      const UInt saveFx1 = ctx.deferRightDbf ? (cx1 - dbfD) : cx1;
+      const UInt saveW   = saveFx1 - saveFx0;
+      const UInt srcOffX = (saveFx0 - cx0) + dbfD;
+      for (UInt ry = 0; ry < dbfD; ++ry)
+      {
+        std::memcpy(m_dbfAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + saveFx0,
+                    srcWork.row(ch + ry) + srcOffX,
+                    static_cast<size_t>(saveW) * sizeof(Pel));
+      }
+    }
+    else if (ctx.crossBelowLeftDbf)
+    {
+      for (UInt ry = 0; ry < dbfD; ++ry)
+      {
+        std::memcpy(m_dbfAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + (cx0 - dbfD),
+                    srcWork.row(ch + ry),
+                    static_cast<size_t>(dbfD) * sizeof(Pel));
+      }
+    }
+  }
+}
+
+void CtuStreamPipeline::runStage3SaoDecisionAndCabac(Picture&               pic,
+                                                      Slice&                 curSlice,
+                                                      UInt                   ctuTsAddr,
+                                                      const CtuContext&      ctx,
+                                                      const FlatEncCu&       flatEncCu,
+                                                      EncSlice&              encSlice,
+                                                      BinEncoder&            binEncoder,
+                                                      const StaticRateTable& rateTable,
+                                                      const Bool*            sliceSaoEnabled,
+                                                      int64_t                lambdaYQ16,
+                                                      int64_t                lambdaCQ16,
+                                                      uint32_t               chromaWeightQ12,
+                                                      SAOBlkParam&           outCodedSao,
+                                                      SAOBlkParam&           outReconSao)
+{
+  const UInt numComps = getNumberValidComponents(pic.chromaFormat);
+
+  if (m_cfg.useSAO)
+  {
+    const SaoBoundaryAvail curSaoAvail = pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(ctx.ctuRsAddr));
+    std::array<CPelBuf, MAX_NUM_COMPONENT>  orgCtuArr;
+    std::array<CPelBuf, MAX_NUM_COMPONENT>  postDbfWinArr;
+    std::array<Position, MAX_NUM_COMPONENT> postDbfOrigArr;
+    std::array<CPelBuf, MAX_NUM_COMPONENT>  preDbfCtuArr;
+
+    for (UInt c = 0; c < numComps; ++c)
+    {
+      const ComponentID comp = ComponentID(c);
+      const UInt        csx  = getComponentScaleX(comp, pic.chromaFormat);
+      const UInt        csy  = getComponentScaleY(comp, pic.chromaFormat);
+      const Int         dbfD = (c == COMPONENT_Y) ? 4 : 2;
+      orgCtuArr[c]           = flatEncCu.lastCtuOrigBuf(comp, ctx.clippedCtu);
+      preDbfCtuArr[c]        = flatEncCu.lastCtuPreDbfBuf(comp, ctx.clippedCtu);
+      postDbfWinArr[c]       = dbfWorkBuf(comp);
+      postDbfOrigArr[c]      = Position(static_cast<Int>(ctx.ctuX0 >> csx) - dbfD,
+                                        static_cast<Int>(ctx.ctuY0 >> csy) - dbfD);
+    }
+
+    const bool statDeferRight = (ctx.ctuX0 + ctx.ctuW < static_cast<UInt>(pic.picWidth));
+    const bool statDeferBelow = (ctx.ctuY0 + ctx.ctuH < static_cast<UInt>(pic.picHeight));
+
+    EncSampleAdaptiveOffset::CtuSaoStats ctuStats{};
+    EncSampleAdaptiveOffset::collectCtuStatsStreaming(pic.chromaFormat,
+                                                      curSlice.sps.bitDepths,
+                                                      m_cfg.saoLcuBoundary,
+                                                      orgCtuArr,
+                                                      postDbfWinArr,
+                                                      postDbfOrigArr,
+                                                      preDbfCtuArr,
+                                                      ctx.clippedCtu,
+                                                      curSaoAvail,
+                                                      statDeferRight,
+                                                      statDeferBelow,
+                                                      ctuStats);
+
+    const SAOBlkParam* leftReconPtr = nullptr;
+    if (ctx.cx > 0u && pic.getSAOMergeAvailability(static_cast<Int>(ctx.ctuRsAddr), static_cast<Int>(ctx.ctuRsAddr - 1u)))
+    {
+      leftReconPtr = ctx.isLeftOfTile ? &m_saoTileSeamReconParam[ctx.tileCol - 1u][ctx.cy] : &m_saoLeftReconParam;
+    }
+    const SAOBlkParam* aboveReconPtr = nullptr;
+    if (ctx.cy > 0u && pic.getSAOMergeAvailability(static_cast<Int>(ctx.ctuRsAddr), static_cast<Int>(ctx.ctuRsAddr - m_widthInCtus)))
+    {
+      aboveReconPtr = &m_saoAboveReconParam[ctx.cx];
+    }
+
+    EncSampleAdaptiveOffset::decideSingleCtuFixedPoint(pic.chromaFormat,
+                                                         curSlice.sps.bitDepths,
+                                                         sliceSaoEnabled,
+                                                         ctuStats,
+                                                         rateTable,
+                                                         lambdaYQ16,
+                                                         lambdaCQ16,
+                                                         chromaWeightQ12,
+                                                         leftReconPtr,
+                                                         aboveReconPtr,
+                                                         outCodedSao,
+                                                         outReconSao);
+  }
+
+  encSlice.encodeSingleCtu(pic, curSlice, ctuTsAddr, m_cfg.useSAO ? &outCodedSao : nullptr, binEncoder, m_substreams.data());
+}
+
+void CtuStreamPipeline::runStage4SaoRecon(const Picture&     pic,
+                                          const Slice&       curSlice,
+                                          const CtuContext&  ctx,
+                                          const SAOBlkParam& curReconSao,
+                                          Picture&           outRecPic)
+{
+  const UInt numComps = getNumberValidComponents(pic.chromaFormat);
+
+  CPelBuf  saoWin[MAX_NUM_COMPONENT];
+  Position saoWinOrig[MAX_NUM_COMPONENT];
+
+  for (UInt c = 0; c < numComps; ++c)
+  {
+    const ComponentID comp     = ComponentID(c);
+    const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
+    const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
+    const UInt        dbfD     = (c == COMPONENT_Y) ? 4u : 2u;
+    const UInt        saoD     = dbfD + 1u;
+    const UInt        cx0      = ctx.ctuX0 >> csx;
+    const UInt        cy0      = ctx.ctuY0 >> csy;
+    const UInt        cw       = ctx.ctuW >> csx;
+    const UInt        ch       = ctx.ctuH >> csy;
+    const UInt        cx1      = cx0 + cw;
+    const UInt        picCompW = static_cast<UInt>(pic.picWidth) >> csx;
+
+    const UInt fx0 = ctx.crossLeftDbf ? (cx0 - dbfD) : cx0;
+    const UInt fx1 = ctx.deferRightDbf ? (cx1 - dbfD) : cx1;
+    const UInt fy0 = ctx.crossAboveDbf ? (cy0 - dbfD) : cy0;
+    const UInt fy1 = ctx.deferBelowDbf ? (cy0 + ch - dbfD) : (cy0 + ch);
+
+    const Int winOrigX = static_cast<Int>(cx0) - static_cast<Int>(saoD + 1u);
+    const Int winOrigY = static_cast<Int>(cy0) - static_cast<Int>(saoD + 1u);
+    saoWinOrig[c]      = Position(winOrigX, winOrigY);
+
+    PelBuf        dstSao = saoWorkBuf(comp);
+    const CPelBuf srcDbf = dbfWorkBuf(comp);
+
+    // 1. Copy finalized core [fx0..fx1) x [fy0..fy1) from m_dbfWork
+    copyRect(srcDbf,
+             Position(static_cast<Int>(fx0) - static_cast<Int>(cx0) + static_cast<Int>(dbfD),
+                      static_cast<Int>(fy0) - static_cast<Int>(cy0) + static_cast<Int>(dbfD)),
+             dstSao,
+             Position(static_cast<Int>(fx0) - winOrigX, static_cast<Int>(fy0) - winOrigY),
+             fx1 - fx0,
+             fy1 - fy0);
+
+    // 2. Left 2-col halo [cx0 - dbfD - 2 .. cx0 - dbfD - 1] for y in [fy0..fy1)
+    if (ctx.crossLeftDbf)
+    {
+      const Int dstX = static_cast<Int>(cx0 - dbfD - 2u) - winOrigX;
+      const Int dstY = static_cast<Int>(fy0) - winOrigY;
+      if (ctx.isLeftOfTile)
+      {
+        const auto& seamSao = m_saoTileSeamCols[ctx.tileCol - 1u][c];
+        for (UInt gy = fy0; gy < fy1; ++gy)
+        {
+          std::memcpy(dstSao.row(static_cast<uint32_t>(dstY) + (gy - fy0)) + dstX,
+                      seamSao.data() + static_cast<size_t>(gy) * 2u,
+                      2u * sizeof(Pel));
+        }
+      }
+      else
+      {
+        const auto& leftSao = m_saoLeftCols[c];
+        for (UInt gy = fy0; gy < fy1; ++gy)
+        {
+          const UInt wy = (gy + dbfD) - cy0;
+          std::memcpy(dstSao.row(static_cast<uint32_t>(dstY) + (gy - fy0)) + dstX,
+                      leftSao.data() + static_cast<size_t>(wy) * 2u,
+                      2u * sizeof(Pel));
+        }
+      }
+    }
+
+    // 3. Above 2-row halo [cy0 - dbfD - 2 .. cy0 - dbfD - 1]
+    if (ctx.crossAboveDbf)
+    {
+      const UInt abvStartX = (ctx.isLeftOfTile || !ctx.crossLeftDbf) ? cx0 : (cx0 - dbfD);
+      for (UInt ry = 0; ry < 2u; ++ry)
+      {
+        std::memcpy(dstSao.row(ry) + (static_cast<Int>(abvStartX) - winOrigX),
+                    m_saoAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + abvStartX,
+                    static_cast<size_t>(fx1 - abvStartX) * sizeof(Pel));
+      }
+      if (ctx.crossLeftDbf)
+      {
+        if (ctx.isLeftOfTile)
+        {
+          const UInt  seamIdx = ctx.tileCol - 1u;
+          const auto& seamDbf = m_dbfTileSeamCols[seamIdx][c];
+          const auto& seamSao = m_saoTileSeamCols[seamIdx][c];
+          for (UInt ry = 0; ry < 2u; ++ry)
+          {
+            const UInt gy = (cy0 - dbfD - 2u) + ry;
+            std::memcpy(dstSao.row(ry) + (static_cast<Int>(cx0 - dbfD) - winOrigX),
+                        seamDbf.data() + static_cast<size_t>(gy) * dbfD,
+                        static_cast<size_t>(dbfD) * sizeof(Pel));
+            std::memcpy(dstSao.row(ry),
+                        seamSao.data() + static_cast<size_t>(gy) * 2u,
+                        2u * sizeof(Pel));
+          }
+        }
+        else
+        {
+          for (UInt ry = 0; ry < 2u; ++ry)
+          {
+            dstSao.at(0, ry) = m_saoLeftTopCorner[c][ry * 2u + 0u];
+            dstSao.at(1, ry) = m_saoLeftTopCorner[c][ry * 2u + 1u];
+          }
+        }
+      }
+    }
+
+    if (ctx.crossAboveRightDbf && (!ctx.deferRightDbf || m_deferredBlCorner[ctx.cx].valid))
+    {
+      const UInt hCol    = saoD + 1u;
+      const Int  dstX    = static_cast<Int>(cx0 + cw) - winOrigX;
+      const UInt availX  = (cx0 + cw + 1u < picCompW) ? 2u : 1u;
+      const Pel* srcBase = m_saoAboveRightCol[c].data() + static_cast<size_t>(ctx.cx) * hCol * 2u;
+      for (UInt k = 0; k < hCol; ++k)
+      {
+        for (UInt dx = 0; dx < availX; ++dx)
+        {
+          dstSao.at(static_cast<uint32_t>(dstX) + dx, k) = srcBase[k * 2u + dx];
+        }
+      }
+    }
+
+    // Save buffers for next CTUs before returning
+    if (ctx.deferRightDbf)
+    {
+      if (ctx.isRightOfTile)
+      {
+        auto& seamSao = m_saoTileSeamCols[ctx.tileCol][c];
+        for (UInt gy = fy0; gy < fy1; ++gy)
+        {
+          const UInt wy = (gy + dbfD) - cy0;
+          std::memcpy(seamSao.data() + static_cast<size_t>(gy) * 2u,
+                      srcDbf.row(wy) + (cw - 2u),
+                      2u * sizeof(Pel));
+        }
+      }
+      else
+      {
+        if (ctx.crossAboveDbf)
+        {
+          const UInt cX = cx1 - dbfD - 2u;
+          for (UInt ry = 0; ry < 2u; ++ry)
+          {
+            m_saoLeftTopCorner[c][ry * 2u + 0u] = m_saoAboveRows[c][static_cast<size_t>(ry) * picCompW + cX];
+            m_saoLeftTopCorner[c][ry * 2u + 1u] = m_saoAboveRows[c][static_cast<size_t>(ry) * picCompW + cX + 1u];
+          }
+        }
+        auto& leftSao = m_saoLeftCols[c];
+        for (UInt gy = fy0; gy < fy1; ++gy)
+        {
+          const UInt wy = (gy + dbfD) - cy0;
+          std::memcpy(leftSao.data() + static_cast<size_t>(wy) * 2u,
+                      srcDbf.row(wy) + (cw - 2u),
+                      2u * sizeof(Pel));
+        }
+      }
+    }
+
+    if (ctx.deferBelowDbf)
+    {
+      const UInt saveX0    = (ctx.isLeftOfTile || !ctx.crossLeftDbf) ? cx0 : (cx0 - dbfD);
+      const UInt saveW     = fx1 - saveX0;
+      const UInt srcOffX   = (saveX0 - cx0) + dbfD;
+      const UInt srcStartY = ch - 2u;
+      for (UInt ry = 0; ry < 2u; ++ry)
+      {
+        std::memcpy(m_saoAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + saveX0,
+                    srcDbf.row(srcStartY + ry) + srcOffX,
+                    static_cast<size_t>(saveW) * sizeof(Pel));
+      }
+    }
+    else if (ctx.crossBelowLeftDbf)
+    {
+      const UInt srcStartY = ch - 2u;
+      for (UInt ry = 0; ry < 2u; ++ry)
+      {
+        std::memcpy(m_saoAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + (cx0 - dbfD),
+                    srcDbf.row(srcStartY + ry),
+                    static_cast<size_t>(dbfD) * sizeof(Pel));
+      }
+      const UInt hCol    = saoD + 1u;
+      const UInt copyX   = std::min<UInt>(2u, cw);
+      Pel*       dstBase = m_saoAboveRightCol[c].data() + static_cast<size_t>(ctx.cx - 1u) * hCol * 2u;
+      for (UInt k = 0; k < hCol; ++k)
+      {
+        for (UInt dx = 0; dx < copyX; ++dx)
+        {
+          dstBase[k * 2u + dx] = srcDbf.at(dbfD + dx, ch - 2u + k);
+        }
+      }
+    }
+
+    saoWin[c] = dstSao;
+  }
+
+  const UInt tlRs   = (ctx.crossLeftDbf && ctx.crossAboveDbf) ? (ctx.ctuRsAddr - m_widthInCtus - 1u) : 0u;
+  const UInt tRs    = ctx.crossAboveDbf ? (ctx.ctuRsAddr - m_widthInCtus) : 0u;
+  const UInt lRs    = ctx.crossLeftDbf ? (ctx.ctuRsAddr - 1u) : 0u;
+  const bool emitTl = ctx.crossLeftDbf && ctx.crossAboveDbf &&
+                      crossesLoopFilterBoundary(pic, tlRs, tRs) &&
+                      crossesLoopFilterBoundary(pic, tlRs, lRs);
+
+  const SaoBoundaryAvail curAvail = m_cfg.useSAO ? pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(ctx.ctuRsAddr)) : SaoBoundaryAvail{};
+  const SaoBoundaryAvail tAvail   = (m_cfg.useSAO && ctx.crossAboveDbf) ? pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(tRs)) : SaoBoundaryAvail{};
+  const SaoBoundaryAvail lAvail   = (m_cfg.useSAO && ctx.crossLeftDbf) ? pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(lRs)) : SaoBoundaryAvail{};
+  const SaoBoundaryAvail tlAvail  = (m_cfg.useSAO && emitTl) ? pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(tlRs)) : SaoBoundaryAvail{};
+
+  for (UInt c = 0; c < numComps; ++c)
+  {
+    const ComponentID comp     = ComponentID(c);
+    const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
+    const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
+    const UInt        saoD     = (c == COMPONENT_Y) ? 5u : 3u;
+    const UInt        compCx0  = ctx.ctuX0 >> csx;
+    const UInt        compCy0  = ctx.ctuY0 >> csy;
+    const UInt        compCw   = ctx.ctuW >> csx;
+    const UInt        compCh   = ctx.ctuH >> csy;
+    const UInt        compCtuW = m_sps.ctuWidth >> csx;
+    const UInt        compCtuH = m_sps.ctuHeight >> csy;
+
+    const UInt sx0     = ctx.crossLeftDbf ? (compCx0 - saoD) : compCx0;
+    const UInt sx1     = ctx.crossRightDbf ? (compCx0 + compCw - saoD) : (compCx0 + compCw);
+    const UInt sy0     = ctx.crossAboveDbf ? (compCy0 - saoD) : compCy0;
+    const UInt sy1     = ctx.crossBelowDbf ? (compCy0 + compCh - saoD) : (compCy0 + compCh);
+    const UInt sy1Left = (ctx.crossBelowDbf || ctx.crossBelowLeftDbf) ? (compCy0 + compCh - saoD) : (compCy0 + compCh);
+
+    const Int midX     = static_cast<Int>(compCx0);
+    const Int midY     = static_cast<Int>(compCy0);
+    PelBuf    dstPlane = outRecPic.recBuf(comp);
+
+    const Area tlSub(static_cast<Int>(sx0), static_cast<Int>(sy0), compCx0 - sx0, compCy0 - sy0);
+    const Area tSub(midX, static_cast<Int>(sy0), sx1 - compCx0, compCy0 - sy0);
+    const Area lSub(static_cast<Int>(sx0), midY, compCx0 - sx0, sy1Left - compCy0);
+    const Area curSub(midX, midY, sx1 - compCx0, sy1 - compCy0);
+
+    if (m_cfg.useSAO)
+    {
+      const Int bitDepth = curSlice.sps.bitDepths.recon[toChannelType(comp)];
+      if (emitTl)
+      {
+        const Area         tlCtu(midX - static_cast<Int>(compCtuW), midY - static_cast<Int>(compCtuH), compCtuW, compCtuH);
+        const SAOBlkParam& tlParam = ctx.isLeftOfTile ? m_saoTileSeamReconParam[ctx.tileCol - 1u][ctx.cy - 1u] : m_saoAboveLeftReconParam;
+        applySaoSubRectComp(bitDepth, tlParam[comp], tlAvail, saoWin[c], saoWinOrig[c], dstPlane, tlCtu, tlSub);
+      }
+      if (ctx.crossAboveDbf)
+      {
+        const Area tCtu(midX, midY - static_cast<Int>(compCtuH), compCw, compCtuH);
+        applySaoSubRectComp(bitDepth, m_saoAboveReconParam[ctx.cx][comp], tAvail, saoWin[c], saoWinOrig[c], dstPlane, tCtu, tSub);
+      }
+      if (ctx.crossLeftDbf)
+      {
+        const Area         lCtu(midX - static_cast<Int>(compCtuW), midY, compCtuW, compCh);
+        const SAOBlkParam& lParam = ctx.isLeftOfTile ? m_saoTileSeamReconParam[ctx.tileCol - 1u][ctx.cy] : m_saoLeftReconParam;
+        applySaoSubRectComp(bitDepth, lParam[comp], lAvail, saoWin[c], saoWinOrig[c], dstPlane, lCtu, lSub);
+      }
+      {
+        const Area curCtu(midX, midY, compCw, compCh);
+        applySaoSubRectComp(bitDepth, curReconSao[comp], curAvail, saoWin[c], saoWinOrig[c], dstPlane, curCtu, curSub);
+      }
+    }
+    else if ((!emitTl && ctx.crossLeftDbf && ctx.crossAboveDbf) || sy1Left != sy1)
+    {
+      if (emitTl && !tlSub.empty())
+      {
+        const Position srcPos(tlSub.x - saoWinOrig[c].x, tlSub.y - saoWinOrig[c].y);
+        copyRect(saoWin[c], srcPos, dstPlane, tlSub.pos(), tlSub.width, tlSub.height);
+      }
+      if (ctx.crossAboveDbf && !tSub.empty())
+      {
+        const Position srcPos(tSub.x - saoWinOrig[c].x, tSub.y - saoWinOrig[c].y);
+        copyRect(saoWin[c], srcPos, dstPlane, tSub.pos(), tSub.width, tSub.height);
+      }
+      if (ctx.crossLeftDbf && !lSub.empty())
+      {
+        const Position srcPos(lSub.x - saoWinOrig[c].x, lSub.y - saoWinOrig[c].y);
+        copyRect(saoWin[c], srcPos, dstPlane, lSub.pos(), lSub.width, lSub.height);
+      }
+      if (!curSub.empty())
+      {
+        const Position srcPos(curSub.x - saoWinOrig[c].x, curSub.y - saoWinOrig[c].y);
+        copyRect(saoWin[c], srcPos, dstPlane, curSub.pos(), curSub.width, curSub.height);
+      }
+    }
+    else
+    {
+      const Position srcPos(static_cast<Int>(sx0) - saoWinOrig[c].x, static_cast<Int>(sy0) - saoWinOrig[c].y);
+      copyRect(saoWin[c], srcPos, dstPlane, Position(static_cast<Int>(sx0), static_cast<Int>(sy0)), sx1 - sx0, sy1 - sy0);
+    }
+  }
+
+  if (m_cfg.useSAO)
+  {
+    const DeferredCornerSao& pendingBl = m_deferredBlCorner[ctx.cx];
+    if (pendingBl.valid &&
+        pendingBl.ctuLumaArea.x == static_cast<Int>(ctx.ctuX0 + ctx.ctuW) &&
+        pendingBl.ctuLumaArea.y + static_cast<Int>(pendingBl.ctuLumaArea.height) == static_cast<Int>(ctx.ctuY0))
+    {
+      for (UInt c = 0; c < numComps; ++c)
+      {
+        const ComponentID comp         = ComponentID(c);
+        const UInt        saoD         = (c == COMPONENT_Y) ? 5u : 3u;
+        const Int         bitDepth     = curSlice.sps.bitDepths.recon[toChannelType(comp)];
+        const Area        rightCtuComp = lumaToComponent420(pendingBl.ctuLumaArea, comp);
+        const Int         rightX       = rightCtuComp.x;
+        const Int         stripY0      = rightCtuComp.y + static_cast<Int>(rightCtuComp.height) - static_cast<Int>(saoD);
+        const Area        stripSub(rightX, stripY0, 1u, saoD);
+        applySaoSubRectComp(bitDepth,
+                            pendingBl.saoParam[comp],
+                            pendingBl.avail,
+                            saoWin[c],
+                            saoWinOrig[c],
+                            outRecPic.recBuf(comp),
+                            rightCtuComp,
+                            stripSub);
+      }
+      m_deferredBlCorner[ctx.cx].valid = false;
+    }
+
+    if (!ctx.isLeftOfTile && !ctx.deferBelowDbf && ctx.crossBelowLeftDbf)
+    {
+      DeferredCornerSao& nextPending = m_deferredBlCorner[ctx.cx - 1u];
+      nextPending.valid              = true;
+      nextPending.saoParam           = curReconSao;
+      nextPending.avail              = curAvail;
+      nextPending.ctuLumaArea        = ctx.clippedCtu;
+    }
+
+    // Advance SAO parameter line buffers
+    m_saoAboveLeftReconParam     = m_saoAboveReconParam[ctx.cx];
+    m_saoAboveReconParam[ctx.cx] = curReconSao;
+    m_saoLeftReconParam          = curReconSao;
+    if (ctx.isRightOfTile && m_crossTileSeam)
+    {
+      m_saoTileSeamReconParam[ctx.tileCol][ctx.cy] = curReconSao;
+    }
+  }
+}
+
 void CtuStreamPipeline::encodeFrame(Picture&                                      pic,
                                     const std::array<CPelBuf, MAX_NUM_COMPONENT>& orgFrame,
                                     FlatEncCu&                                    flatEncCu,
@@ -330,6 +1245,7 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
     }
 
     Slice& curSlice = pic.slice(sIdx);
+    curSlice.substreamSizes.reserve(m_substreams.size());
     encSlice.beginSliceEncode(pic, sIdx, binEncoder);
 
     const UInt startTs = curSlice.sliceSegmentCurStartCtuTsAddr;
@@ -337,884 +1253,35 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
 
     for (UInt ctuTsAddr = startTs; ctuTsAddr < endTs; ++ctuTsAddr)
     {
-      const UInt      ctuRsAddr = pic.ctuTsToRsAddrMap[ctuTsAddr];
-      const UInt      cx        = ctuRsAddr % m_widthInCtus;
-      const UInt      cy        = ctuRsAddr / m_widthInCtus;
-      const UInt      tileIdx   = pic.tileIdxMap[ctuRsAddr];
-      const UInt      tileCol   = tileIdx % m_numTileCols;
-      const TileInfo& tile      = pic.tiles[tileIdx];
-      const UInt      tileX0    = tile.firstCtuRsAddr % m_widthInCtus;
-      const UInt      tileX1    = tileX0 + tile.widthInCtus;
-      const bool      isLeftOfTile  = (cx == tileX0 && cx > 0u);
-      const bool      isRightOfTile = (cx + 1u == tileX1 && (cx + 1u) < m_widthInCtus);
+      const CtuContext ctx = makeCtuContext(pic, ctuTsAddr);
+      runStage1Intra(pic, curSlice, ctx, orgFrame, flatEncCu);
+      runStage2Deblocking(pic, curSlice, ctx, flatEncCu);
 
-      const UInt     ctuX0 = cx * m_sps.ctuWidth;
-      const UInt     ctuY0 = cy * m_sps.ctuHeight;
-      const Area     ctuFullArea(static_cast<Int>(ctuX0), static_cast<Int>(ctuY0), m_sps.ctuWidth, m_sps.ctuHeight);
-      const Area     clippedCtu = ctuFullArea.clipTo(static_cast<uint32_t>(pic.picWidth), static_cast<uint32_t>(pic.picHeight));
-      const UInt     ctuW       = clippedCtu.width;
-      const UInt     ctuH       = clippedCtu.height;
-
-      // =========================================================================
-      // Stage 1: Intra RDO using pre-DBF line buffers
-      // =========================================================================
-      IntraStreamRefs intraRefs;
-      for (UInt c = 0; c < numComps; ++c)
-      {
-        intraRefs.aboveRow[c]  = (cy > 0u) ? m_intraAboveRow[c].data() : nullptr;
-        intraRefs.leftCol[c]   = (cx > 0u) ? m_intraLeftCol[c].data() : nullptr;
-        intraRefs.aboveLeft[c] = (cx > 0u && cy > 0u) ? m_intraAboveLeft[c] : Pel(0);
-      }
-
-      flatEncCu.compressCtuStreaming(pic, ctuRsAddr, curSlice, orgFrame, intraRefs);
-
-      // Update Intra line buffers (save Above-Left before overwriting above row!).
-      for (UInt c = 0; c < numComps; ++c)
-      {
-        const ComponentID comp     = ComponentID(c);
-        const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
-        const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
-        const UInt        compX0   = ctuX0 >> csx;
-        const UInt        compW    = ctuW >> csx;
-        const UInt        compH    = ctuH >> csy;
-        const CPelBuf     preDbf   = flatEncCu.lastCtuPreDbfBuf(comp, clippedCtu);
-
-        if (cy > 0u && (cx + 1u) < m_widthInCtus && compW == (m_sps.ctuWidth >> csx))
-        {
-          m_intraAboveLeft[c] = m_intraAboveRow[c][compX0 + compW - 1u];
-        }
-        else
-        {
-          m_intraAboveLeft[c] = Pel(0);
-        }
-
-        std::memcpy(m_intraAboveRow[c].data() + compX0,
-                    preDbf.row(compH - 1u),
-                    static_cast<size_t>(compW) * sizeof(Pel));
-
-        const UInt rightCol = compW - 1u;
-        for (UInt ly = 0; ly < compH; ++ly)
-        {
-          m_intraLeftCol[c][ly] = preDbf.at(rightCol, ly);
-        }
-      }
-
-      // =========================================================================
-      // Stage 2: Deblocking Filter (-4, -4)
-      // =========================================================================
-      const bool crossLeftDbf  = (cx > 0u) && crossesLoopFilterBoundary(pic, ctuRsAddr - 1u, ctuRsAddr);
-      const bool crossRightDbf = (cx + 1u < m_widthInCtus) && crossesLoopFilterBoundary(pic, ctuRsAddr, ctuRsAddr + 1u);
-      const bool crossAboveDbf = (cy > 0u) && crossesLoopFilterBoundary(pic, ctuRsAddr - m_widthInCtus, ctuRsAddr);
-      const bool crossBelowDbf = (cy + 1u < m_heightInCtus) && crossesLoopFilterBoundary(pic, ctuRsAddr, ctuRsAddr + m_widthInCtus);
-      const bool crossBelowLeftDbf = crossLeftDbf && !isLeftOfTile && (cy + 1u < m_heightInCtus) &&
-                                     crossesLoopFilterBoundary(pic, ctuRsAddr - 1u, ctuRsAddr - 1u + m_widthInCtus);
-      const bool crossAboveRightDbf = crossAboveDbf && !isRightOfTile && (cx + 1u < m_widthInCtus) &&
-                                      crossesLoopFilterBoundary(pic, ctuRsAddr - m_widthInCtus, ctuRsAddr - m_widthInCtus + 1u);
-      const bool deferRightDbf = crossRightDbf;
-      const bool deferBelowDbf = crossBelowDbf;
-
-      // Load m_dbfWork: [4..4+cw) x [4..4+ch) Y, [2..2+cw) x [2..2+ch) C.
-      for (UInt c = 0; c < numComps; ++c)
-      {
-        const ComponentID comp     = ComponentID(c);
-        const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
-        const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
-        const UInt        dbfD     = (c == COMPONENT_Y) ? 4u : 2u;
-        const UInt        cx0      = ctuX0 >> csx;
-        const UInt        cy0      = ctuY0 >> csy;
-        const UInt        cw       = ctuW >> csx;
-        const UInt        ch       = ctuH >> csy;
-        const UInt        picCompW = static_cast<UInt>(pic.picWidth) >> csx;
-
-        PelBuf        dstWork = dbfWorkBuf(comp);
-        const CPelBuf preDbf  = flatEncCu.lastCtuPreDbfBuf(comp, clippedCtu);
-        copyRect(preDbf, Position(0, 0), dstWork, Position(static_cast<Int>(dbfD), static_cast<Int>(dbfD)), cw, ch);
-
-        if (crossAboveDbf)
-        {
-          for (UInt ry = 0; ry < dbfD; ++ry)
-          {
-            std::memcpy(dstWork.row(ry) + dbfD,
-                        m_dbfAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + cx0,
-                        static_cast<size_t>(cw) * sizeof(Pel));
-          }
-        }
-
-        if (crossLeftDbf)
-        {
-          if (isLeftOfTile)
-          {
-            const UInt  seamIdx   = tileCol - 1u;
-            const auto& seamCols  = m_dbfTileSeamCols[seamIdx][c];
-            const UInt  yStart    = crossAboveDbf ? (cy0 - dbfD) : cy0;
-            const UInt  yEnd      = cy0 + ch;
-            for (UInt gy = yStart; gy < yEnd; ++gy)
-            {
-              const UInt wy = (gy + dbfD) - cy0;
-              std::memcpy(dstWork.row(wy), seamCols.data() + static_cast<size_t>(gy) * dbfD, static_cast<size_t>(dbfD) * sizeof(Pel));
-            }
-          }
-          else
-          {
-            const auto& leftCols = m_dbfLeftCols[c];
-            for (UInt ly = 0; ly < ch; ++ly)
-            {
-              std::memcpy(dstWork.row(dbfD + ly), leftCols.data() + static_cast<size_t>(ly) * dbfD, static_cast<size_t>(dbfD) * sizeof(Pel));
-            }
-            if (crossAboveDbf)
-            {
-              for (UInt ry = 0; ry < dbfD; ++ry)
-              {
-                std::memcpy(dstWork.row(ry),
-                            m_dbfAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + (cx0 - dbfD),
-                            static_cast<size_t>(dbfD) * sizeof(Pel));
-              }
-            }
-          }
-        }
-      }
-
-      const bool dbDisable       = curSlice.deblockingFilterDisable;
-      const bool lfAcrossTiles   = curSlice.pps.loopFilterAcrossTilesEnabled;
-      const bool lfCrossSlice    = curSlice.lfCrossSliceBoundaryFlag;
-      const Int  betaOffDiv2     = curSlice.deblockingFilterBetaOffsetDiv2;
-      const Int  tcOffDiv2       = curSlice.deblockingFilterTcOffsetDiv2;
-      const Int  bitDepthLuma    = curSlice.sps.bitDepths.recon[CHANNEL_TYPE_LUMA];
-      const Int  bitDepthChroma  = curSlice.sps.bitDepths.recon[CHANNEL_TYPE_CHROMA];
-      const Int  chromaQpOffCb   = curSlice.pps.chromaQpOffset[COMPONENT_Cb];
-      const Int  chromaQpOffCr   = curSlice.pps.chromaQpOffset[COMPONENT_Cr];
-
-      auto runSeg = [&](ComponentID compId, UInt frameX, UInt frameY, DeblockEdgeDir dir,
-                        UInt len, Int qpP, Int qpQ,
-                        bool segDisable, Int segBetaDiv2, Int segTcDiv2, Int segCbOff, Int segCrOff)
-      {
-        if (segDisable)
-        {
-          return;
-        }
-        const Int bd = isLuma(compId) ? bitDepthLuma : bitDepthChroma;
-        const Int cq = (compId == COMPONENT_Cb) ? segCbOff : ((compId == COMPONENT_Cr) ? segCrOff : 0);
-        const UInt localLumaX = frameX - ctuX0 + 4u;
-        const UInt localLumaY = frameY - ctuY0 + 4u;
-        filterDeblockSegment(dbfWorkBuf(compId),
-                             pic.chromaFormat,
-                             bd,
-                             cq,
-                             segBetaDiv2,
-                             segTcDiv2,
-                             localLumaX,
-                             localLumaY,
-                             dir,
-                             compId,
-                             2u,
-                             qpP,
-                             qpQ,
-                             len);
-      };
-
-      // Step 2A: EDGE_VER for current CTU
-      if (!dbDisable)
-      {
-        pic.pcs.traverseCtuQuadtree(ctuRsAddr, {}, [&](const CodingUnit& cu, bool) {
-          std::array<std::array<bool, 16>, 16> boundary{};
-          auto markVer = [&](const Area& a) {
-            const UInt bx = (a.x - cu.lumaArea.x) >> 2;
-            const UInt by = (a.y - cu.lumaArea.y) >> 2;
-            for (UInt i = 0; i < (a.height >> 2); ++i)
-            {
-              boundary[bx][by + i] = true;
-            }
-          };
-          for (UInt j = 0; j < cu.numPUs; ++j)
-          {
-            markVer(cu.pus[j].lumaArea);
-          }
-          for (const RQTNode& node : cu.rqt.nodes)
-          {
-            if (!node.isSplit)
-            {
-              markVer(node.lumaArea);
-            }
-          }
-
-          for (UInt edge = 0; edge < cu.lumaArea.width; edge += kDeblockGridLuma)
-          {
-            const UInt line = static_cast<UInt>(cu.lumaArea.x) + edge;
-            if (line == 0u)
-            {
-              continue;
-            }
-            const bool doChroma = ((line % (2u * kDeblockGridLuma)) == 0u) && (pic.chromaFormat != CHROMA_400);
-            for (UInt pos = 0; pos < cu.lumaArea.width; pos += 4u)
-            {
-              if (!boundary[edge >> 2][pos >> 2])
-              {
-                continue;
-              }
-              const UInt y = static_cast<UInt>(cu.lumaArea.y) + pos;
-              Int        pQp = 0;
-              uint32_t   pTile = 0;
-              uint32_t   pSliceStart = 0;
-
-              if (isLeftOfTile && line == ctuX0)
-              {
-                if (!lfAcrossTiles)
-                {
-                  continue;
-                }
-                const UInt        seamIdx = tileCol - 1u;
-                const SeamCuMeta& meta    = m_dbfTileSeamLeftMeta[seamIdx][y >> 2];
-                pQp                       = meta.qp;
-                pTile                     = meta.tileIdx;
-                pSliceStart               = meta.sliceStartCtuTsAddr;
-              }
-              else
-              {
-                const CodingUnit* p = pic.pcs.cuAtLuma(Position(static_cast<Int>(line) - 1, static_cast<Int>(y)));
-                assert(p != nullptr);
-                pQp         = p->qp;
-                pTile       = p->tileIdx;
-                pSliceStart = p->sliceStartCtuTsAddr;
-              }
-
-              if (cu.tileIdx != pTile && !lfAcrossTiles)
-              {
-                continue;
-              }
-              if (cu.sliceStartCtuTsAddr != pSliceStart && !lfCrossSlice)
-              {
-                continue;
-              }
-
-              runSeg(COMPONENT_Y, line, y, EDGE_VER, 4u, pQp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
-              if (doChroma)
-              {
-                runSeg(COMPONENT_Cb, line, y, EDGE_VER, 2u, pQp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
-                runSeg(COMPONENT_Cr, line, y, EDGE_VER, 2u, pQp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
-              }
-            }
-          }
-        });
-      }
-
-      // Step 2B: Execute deferred EDGE_HOR from left neighbor on [ctuX0 - 4 .. ctuX0 - 1]
-      if (crossLeftDbf)
-      {
-        const std::vector<DeferredHorSeg>& segs =
-          isLeftOfTile ? m_dbfTileSeamDeferredHor[tileCol - 1u][cy] : m_deferredHorSegs;
-        for (const DeferredHorSeg& seg : segs)
-        {
-          if (!seg.chroma)
-          {
-            runSeg(COMPONENT_Y, seg.x, seg.y, EDGE_HOR, 4u, seg.qpP, seg.qpQ,
-                   seg.deblockingDisable, seg.betaOffsetDiv2, seg.tcOffsetDiv2, seg.chromaQpOffsetCb, seg.chromaQpOffsetCr);
-          }
-          else if (pic.chromaFormat != CHROMA_400)
-          {
-            runSeg(COMPONENT_Cb, seg.x, seg.y, EDGE_HOR, 2u, seg.qpP, seg.qpQ,
-                   seg.deblockingDisable, seg.betaOffsetDiv2, seg.tcOffsetDiv2, seg.chromaQpOffsetCb, seg.chromaQpOffsetCr);
-            runSeg(COMPONENT_Cr, seg.x, seg.y, EDGE_HOR, 2u, seg.qpP, seg.qpQ,
-                   seg.deblockingDisable, seg.betaOffsetDiv2, seg.tcOffsetDiv2, seg.chromaQpOffsetCb, seg.chromaQpOffsetCr);
-          }
-        }
-      }
-
-      // Step 2C: Execute EDGE_HOR for current CTU on non-deferred cols and defer rightmost 4 cols if needed
-      m_nextDeferredHorSegs.clear();
-      if (!dbDisable)
-      {
-        pic.pcs.traverseCtuQuadtree(ctuRsAddr, {}, [&](const CodingUnit& cu, bool) {
-          std::array<std::array<bool, 16>, 16> boundary{};
-          auto markHor = [&](const Area& a) {
-            const UInt bx = (a.x - cu.lumaArea.x) >> 2;
-            const UInt by = (a.y - cu.lumaArea.y) >> 2;
-            for (UInt i = 0; i < (a.width >> 2); ++i)
-            {
-              boundary[by][bx + i] = true;
-            }
-          };
-          for (UInt j = 0; j < cu.numPUs; ++j)
-          {
-            markHor(cu.pus[j].lumaArea);
-          }
-          for (const RQTNode& node : cu.rqt.nodes)
-          {
-            if (!node.isSplit)
-            {
-              markHor(node.lumaArea);
-            }
-          }
-
-          for (UInt edge = 0; edge < cu.lumaArea.height; edge += kDeblockGridLuma)
-          {
-            const UInt line = static_cast<UInt>(cu.lumaArea.y) + edge;
-            if (line == 0u)
-            {
-              continue;
-            }
-            const bool doChroma = ((line % (2u * kDeblockGridLuma)) == 0u) && (pic.chromaFormat != CHROMA_400);
-            for (UInt pos = 0; pos < cu.lumaArea.width; pos += 4u)
-            {
-              if (!boundary[edge >> 2][pos >> 2])
-              {
-                continue;
-              }
-              const UInt        x = static_cast<UInt>(cu.lumaArea.x) + pos;
-              const CodingUnit* p = pic.pcs.cuAtLuma(Position(static_cast<Int>(x), static_cast<Int>(line) - 1));
-              assert(p != nullptr);
-              if (cu.tileIdx != p->tileIdx && !lfAcrossTiles)
-              {
-                continue;
-              }
-              if (cu.sliceStartCtuTsAddr != p->sliceStartCtuTsAddr && !lfCrossSlice)
-              {
-                continue;
-              }
-
-              if (deferRightDbf && x >= ctuX0 + ctuW - 4u)
-              {
-                m_nextDeferredHorSegs.push_back(
-                  { x, line, false, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr });
-                if (doChroma)
-                {
-                  m_nextDeferredHorSegs.push_back(
-                    { x, line, true, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr });
-                }
-              }
-              else
-              {
-                runSeg(COMPONENT_Y, x, line, EDGE_HOR, 4u, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
-                if (doChroma)
-                {
-                  runSeg(COMPONENT_Cb, x, line, EDGE_HOR, 2u, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
-                  runSeg(COMPONENT_Cr, x, line, EDGE_HOR, 2u, p->qp, cu.qp, dbDisable, betaOffDiv2, tcOffDiv2, chromaQpOffCb, chromaQpOffCr);
-                }
-              }
-            }
-          }
-        });
-      }
-
-      // Save deferred horizontal segments & DBF line/left/seam buffers
-      if (deferRightDbf)
-      {
-        if (isRightOfTile)
-        {
-          const UInt seamIdx = tileCol;
-          m_dbfTileSeamDeferredHor[seamIdx][cy] = m_nextDeferredHorSegs;
-          for (UInt py = 0; py < ctuH; py += 4u)
-          {
-            const CodingUnit* rightEdgeCu =
-              pic.pcs.cuAtLuma(Position(static_cast<Int>(ctuX0 + ctuW - 1u), static_cast<Int>(ctuY0 + py)));
-            assert(rightEdgeCu != nullptr);
-            m_dbfTileSeamLeftMeta[seamIdx][(ctuY0 + py) >> 2] = {
-              static_cast<Int>(rightEdgeCu->qp), rightEdgeCu->tileIdx, rightEdgeCu->sliceStartCtuTsAddr
-            };
-          }
-        }
-        else
-        {
-          m_deferredHorSegs.swap(m_nextDeferredHorSegs);
-        }
-      }
-      else
-      {
-        m_deferredHorSegs.clear();
-      }
-
-      for (UInt c = 0; c < numComps; ++c)
-      {
-        const ComponentID comp     = ComponentID(c);
-        const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
-        const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
-        const UInt        dbfD     = (c == COMPONENT_Y) ? 4u : 2u;
-        const UInt        cx0      = ctuX0 >> csx;
-        const UInt        cy0      = ctuY0 >> csy;
-        const UInt        cw       = ctuW >> csx;
-        const UInt        ch       = ctuH >> csy;
-        const UInt        cx1      = cx0 + cw;
-        const UInt        cy1      = cy0 + ch;
-        const UInt        picCompW = static_cast<UInt>(pic.picWidth) >> csx;
-        const CPelBuf     srcWork  = dbfWorkBuf(comp);
-
-        if (deferRightDbf)
-        {
-          if (isRightOfTile)
-          {
-            auto& seamCols = m_dbfTileSeamCols[tileCol][c];
-            for (UInt ly = 0; ly < ch; ++ly)
-            {
-              std::memcpy(seamCols.data() + static_cast<size_t>(cy0 + ly) * dbfD,
-                          srcWork.row(dbfD + ly) + cw,
-                          static_cast<size_t>(dbfD) * sizeof(Pel));
-            }
-          }
-          else
-          {
-            auto& leftCols = m_dbfLeftCols[c];
-            for (UInt ly = 0; ly < ch; ++ly)
-            {
-              std::memcpy(leftCols.data() + static_cast<size_t>(ly) * dbfD,
-                          srcWork.row(dbfD + ly) + cw,
-                          static_cast<size_t>(dbfD) * sizeof(Pel));
-            }
-          }
-        }
-
-        if (isLeftOfTile && crossLeftDbf)
-        {
-          auto&      seamCols = m_dbfTileSeamCols[tileCol - 1u][c];
-          const UInt yStart   = crossAboveDbf ? (cy0 - dbfD) : cy0;
-          const UInt yEnd     = cy1;
-          for (UInt gy = yStart; gy < yEnd; ++gy)
-          {
-            const UInt wy = (gy + dbfD) - cy0;
-            std::memcpy(seamCols.data() + static_cast<size_t>(gy) * dbfD,
-                        srcWork.row(wy),
-                        static_cast<size_t>(dbfD) * sizeof(Pel));
-          }
-        }
-
-        if (deferBelowDbf)
-        {
-          const UInt saveFx0 = (isLeftOfTile || !crossLeftDbf) ? cx0 : (cx0 - dbfD);
-          const UInt saveFx1 = deferRightDbf ? (cx1 - dbfD) : cx1;
-          const UInt saveW   = saveFx1 - saveFx0;
-          const UInt srcOffX = (saveFx0 - cx0) + dbfD;
-          for (UInt ry = 0; ry < dbfD; ++ry)
-          {
-            std::memcpy(m_dbfAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + saveFx0,
-                        srcWork.row(ch + ry) + srcOffX,
-                        static_cast<size_t>(saveW) * sizeof(Pel));
-          }
-        }
-        else if (crossBelowLeftDbf)
-        {
-          for (UInt ry = 0; ry < dbfD; ++ry)
-          {
-            std::memcpy(m_dbfAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + (cx0 - dbfD),
-                        srcWork.row(ch + ry),
-                        static_cast<size_t>(dbfD) * sizeof(Pel));
-          }
-        }
-      }
-
-      // =========================================================================
-      // Stage 3: Inline Fixed-Point SAO Decision + Immediate CABAC CTU Encode
-      // =========================================================================
       SAOBlkParam curCodedSao;
       SAOBlkParam curReconSao;
-      if (m_cfg.useSAO)
-      {
-        const SaoBoundaryAvail curSaoAvail = pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(ctuRsAddr));
-        std::array<CPelBuf, MAX_NUM_COMPONENT>  orgCtuArr;
-        std::array<CPelBuf, MAX_NUM_COMPONENT>  postDbfWinArr;
-        std::array<Position, MAX_NUM_COMPONENT> postDbfOrigArr;
-        std::array<CPelBuf, MAX_NUM_COMPONENT>  preDbfCtuArr;
-
-        for (UInt c = 0; c < numComps; ++c)
-        {
-          const ComponentID comp = ComponentID(c);
-          const UInt        csx  = getComponentScaleX(comp, pic.chromaFormat);
-          const UInt        csy  = getComponentScaleY(comp, pic.chromaFormat);
-          const Int         dbfD = (c == COMPONENT_Y) ? 4 : 2;
-          orgCtuArr[c]           = flatEncCu.lastCtuOrigBuf(comp, clippedCtu);
-          preDbfCtuArr[c]        = flatEncCu.lastCtuPreDbfBuf(comp, clippedCtu);
-          postDbfWinArr[c]       = dbfWorkBuf(comp);
-          postDbfOrigArr[c]      = Position(static_cast<Int>(ctuX0 >> csx) - dbfD,
-                                            static_cast<Int>(ctuY0 >> csy) - dbfD);
-        }
-
-        const bool statDeferRight = (ctuX0 + ctuW < static_cast<UInt>(pic.picWidth));
-        const bool statDeferBelow = (ctuY0 + ctuH < static_cast<UInt>(pic.picHeight));
-
-        EncSampleAdaptiveOffset::CtuSaoStats ctuStats{};
-        EncSampleAdaptiveOffset::collectCtuStatsStreaming(pic.chromaFormat,
-                                                          curSlice.sps.bitDepths,
-                                                          m_cfg.saoLcuBoundary,
-                                                          orgCtuArr,
-                                                          postDbfWinArr,
-                                                          postDbfOrigArr,
-                                                          preDbfCtuArr,
-                                                          clippedCtu,
-                                                          curSaoAvail,
-                                                          statDeferRight,
-                                                          statDeferBelow,
-                                                          ctuStats);
-
-        const SAOBlkParam* leftReconPtr = nullptr;
-        if (cx > 0u && pic.getSAOMergeAvailability(static_cast<Int>(ctuRsAddr), static_cast<Int>(ctuRsAddr - 1u)))
-        {
-          leftReconPtr = isLeftOfTile ? &m_saoTileSeamReconParam[tileCol - 1u][cy] : &m_saoLeftReconParam;
-        }
-        const SAOBlkParam* aboveReconPtr = nullptr;
-        if (cy > 0u && pic.getSAOMergeAvailability(static_cast<Int>(ctuRsAddr), static_cast<Int>(ctuRsAddr - m_widthInCtus)))
-        {
-          aboveReconPtr = &m_saoAboveReconParam[cx];
-        }
-
-        EncSampleAdaptiveOffset::decideSingleCtuFixedPoint(pic.chromaFormat,
-                                                             curSlice.sps.bitDepths,
-                                                             sliceSaoEnabled,
-                                                             ctuStats,
-                                                             rateTable,
-                                                             lambdaYQ16,
-                                                             lambdaCQ16,
-                                                             chromaWeightQ12,
-                                                             leftReconPtr,
-                                                             aboveReconPtr,
-                                                             curCodedSao,
-                                                             curReconSao);
-      }
-
-      encSlice.encodeSingleCtu(pic, curSlice, ctuTsAddr, m_cfg.useSAO ? &curCodedSao : nullptr, binEncoder, m_substreams.data());
-
-      // =========================================================================
-      // Stage 4: SAO Reconstruction (-5, -5) directly into outRecPic
-      // =========================================================================
-      CPelBuf  saoWin[MAX_NUM_COMPONENT];
-      Position saoWinOrig[MAX_NUM_COMPONENT];
-
-      for (UInt c = 0; c < numComps; ++c)
-      {
-        const ComponentID comp     = ComponentID(c);
-        const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
-        const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
-        const UInt        dbfD     = (c == COMPONENT_Y) ? 4u : 2u;
-        const UInt        saoD     = dbfD + 1u;
-        const UInt        cx0      = ctuX0 >> csx;
-        const UInt        cy0      = ctuY0 >> csy;
-        const UInt        cw       = ctuW >> csx;
-        const UInt        ch       = ctuH >> csy;
-        const UInt        cx1      = cx0 + cw;
-        const UInt        cy1      = cy0 + ch;
-        const UInt        picCompW = static_cast<UInt>(pic.picWidth) >> csx;
-
-        const UInt fx0 = crossLeftDbf ? (cx0 - dbfD) : cx0;
-        const UInt fx1 = deferRightDbf ? (cx1 - dbfD) : cx1;
-        const UInt fy0 = crossAboveDbf ? (cy0 - dbfD) : cy0;
-        const UInt fy1 = deferBelowDbf ? (cy1 - dbfD) : cy1;
-
-        const Int winOrigX = static_cast<Int>(cx0) - static_cast<Int>(saoD + 1u);
-        const Int winOrigY = static_cast<Int>(cy0) - static_cast<Int>(saoD + 1u);
-        saoWinOrig[c]      = Position(winOrigX, winOrigY);
-
-        PelBuf        dstSao = saoWorkBuf(comp);
-        const CPelBuf srcDbf = dbfWorkBuf(comp);
-
-        // 1. Copy finalized core [fx0..fx1) x [fy0..fy1) from m_dbfWork
-        copyRect(srcDbf,
-                 Position(static_cast<Int>(fx0) - static_cast<Int>(cx0) + static_cast<Int>(dbfD),
-                          static_cast<Int>(fy0) - static_cast<Int>(cy0) + static_cast<Int>(dbfD)),
-                 dstSao,
-                 Position(static_cast<Int>(fx0) - winOrigX, static_cast<Int>(fy0) - winOrigY),
-                 fx1 - fx0,
-                 fy1 - fy0);
-
-        // 2. Left 2-col halo [cx0 - dbfD - 2 .. cx0 - dbfD - 1] for y in [fy0..fy1)
-        if (crossLeftDbf)
-        {
-          const Int dstX = static_cast<Int>(cx0 - dbfD - 2u) - winOrigX;
-          const Int dstY = static_cast<Int>(fy0) - winOrigY;
-          if (isLeftOfTile)
-          {
-            const auto& seamSao = m_saoTileSeamCols[tileCol - 1u][c];
-            for (UInt gy = fy0; gy < fy1; ++gy)
-            {
-              std::memcpy(dstSao.row(static_cast<uint32_t>(dstY) + (gy - fy0)) + dstX,
-                          seamSao.data() + static_cast<size_t>(gy) * 2u,
-                          2u * sizeof(Pel));
-            }
-          }
-          else
-          {
-            const auto& leftSao = m_saoLeftCols[c];
-            for (UInt gy = fy0; gy < fy1; ++gy)
-            {
-              const UInt wy = (gy + dbfD) - cy0;
-              std::memcpy(dstSao.row(static_cast<uint32_t>(dstY) + (gy - fy0)) + dstX,
-                          leftSao.data() + static_cast<size_t>(wy) * 2u,
-                          2u * sizeof(Pel));
-            }
-          }
-        }
-
-        // 3. Above 2-row halo [cy0 - dbfD - 2 .. cy0 - dbfD - 1]
-        if (crossAboveDbf)
-        {
-          const UInt abvStartX = (isLeftOfTile || !crossLeftDbf) ? cx0 : (cx0 - dbfD);
-          for (UInt ry = 0; ry < 2u; ++ry)
-          {
-            std::memcpy(dstSao.row(ry) + (static_cast<Int>(abvStartX) - winOrigX),
-                        m_saoAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + abvStartX,
-                        static_cast<size_t>(fx1 - abvStartX) * sizeof(Pel));
-          }
-          if (crossLeftDbf)
-          {
-            if (isLeftOfTile)
-            {
-              const UInt  seamIdx = tileCol - 1u;
-              const auto& seamDbf = m_dbfTileSeamCols[seamIdx][c];
-              const auto& seamSao = m_saoTileSeamCols[seamIdx][c];
-              for (UInt ry = 0; ry < 2u; ++ry)
-              {
-                const UInt gy = (cy0 - dbfD - 2u) + ry;
-                std::memcpy(dstSao.row(ry) + (static_cast<Int>(cx0 - dbfD) - winOrigX),
-                            seamDbf.data() + static_cast<size_t>(gy) * dbfD,
-                            static_cast<size_t>(dbfD) * sizeof(Pel));
-                std::memcpy(dstSao.row(ry),
-                            seamSao.data() + static_cast<size_t>(gy) * 2u,
-                            2u * sizeof(Pel));
-              }
-            }
-            else
-            {
-              for (UInt ry = 0; ry < 2u; ++ry)
-              {
-                dstSao.at(0, ry) = m_saoLeftTopCorner[c][ry * 2u + 0u];
-                dstSao.at(1, ry) = m_saoLeftTopCorner[c][ry * 2u + 1u];
-              }
-            }
-          }
-        }
-
-        if (crossAboveRightDbf && (!deferRightDbf || m_deferredBlCorner[cx].valid))
-        {
-          const UInt hCol    = saoD + 1u;
-          const Int  dstX    = static_cast<Int>(cx0 + cw) - winOrigX;
-          const UInt availX  = (cx0 + cw + 1u < picCompW) ? 2u : 1u;
-          const Pel* srcBase = m_saoAboveRightCol[c].data() + static_cast<size_t>(cx) * hCol * 2u;
-          for (UInt k = 0; k < hCol; ++k)
-          {
-            for (UInt dx = 0; dx < availX; ++dx)
-            {
-              dstSao.at(static_cast<uint32_t>(dstX) + dx, k) = srcBase[k * 2u + dx];
-            }
-          }
-        }
-
-        // Save buffers for next CTUs before returning
-        if (deferRightDbf)
-        {
-          if (isRightOfTile)
-          {
-            auto& seamSao = m_saoTileSeamCols[tileCol][c];
-            for (UInt gy = fy0; gy < fy1; ++gy)
-            {
-              const UInt wy = (gy + dbfD) - cy0;
-              std::memcpy(seamSao.data() + static_cast<size_t>(gy) * 2u,
-                          srcDbf.row(wy) + (cw - 2u),
-                          2u * sizeof(Pel));
-            }
-          }
-          else
-          {
-            if (crossAboveDbf)
-            {
-              const UInt cX = cx1 - dbfD - 2u;
-              for (UInt ry = 0; ry < 2u; ++ry)
-              {
-                m_saoLeftTopCorner[c][ry * 2u + 0u] = m_saoAboveRows[c][static_cast<size_t>(ry) * picCompW + cX];
-                m_saoLeftTopCorner[c][ry * 2u + 1u] = m_saoAboveRows[c][static_cast<size_t>(ry) * picCompW + cX + 1u];
-              }
-            }
-            auto& leftSao = m_saoLeftCols[c];
-            for (UInt gy = fy0; gy < fy1; ++gy)
-            {
-              const UInt wy = (gy + dbfD) - cy0;
-              std::memcpy(leftSao.data() + static_cast<size_t>(wy) * 2u,
-                          srcDbf.row(wy) + (cw - 2u),
-                          2u * sizeof(Pel));
-            }
-          }
-        }
-
-        if (deferBelowDbf)
-        {
-          const UInt saveX0    = (isLeftOfTile || !crossLeftDbf) ? cx0 : (cx0 - dbfD);
-          const UInt saveW     = fx1 - saveX0;
-          const UInt srcOffX   = (saveX0 - cx0) + dbfD;
-          const UInt srcStartY = ch - 2u;
-          for (UInt ry = 0; ry < 2u; ++ry)
-          {
-            std::memcpy(m_saoAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + saveX0,
-                        srcDbf.row(srcStartY + ry) + srcOffX,
-                        static_cast<size_t>(saveW) * sizeof(Pel));
-          }
-        }
-        else if (crossBelowLeftDbf)
-        {
-          const UInt srcStartY = ch - 2u;
-          for (UInt ry = 0; ry < 2u; ++ry)
-          {
-            std::memcpy(m_saoAboveRows[c].data() + static_cast<size_t>(ry) * picCompW + (cx0 - dbfD),
-                        srcDbf.row(srcStartY + ry),
-                        static_cast<size_t>(dbfD) * sizeof(Pel));
-          }
-          const UInt hCol    = saoD + 1u;
-          const UInt copyX   = std::min<UInt>(2u, cw);
-          Pel*       dstBase = m_saoAboveRightCol[c].data() + static_cast<size_t>(cx - 1u) * hCol * 2u;
-          for (UInt k = 0; k < hCol; ++k)
-          {
-            for (UInt dx = 0; dx < copyX; ++dx)
-            {
-              dstBase[k * 2u + dx] = srcDbf.at(dbfD + dx, ch - 2u + k);
-            }
-          }
-        }
-
-        saoWin[c] = dstSao;
-      }
-
-      const UInt tlRs   = (crossLeftDbf && crossAboveDbf) ? (ctuRsAddr - m_widthInCtus - 1u) : 0u;
-      const UInt tRs    = crossAboveDbf ? (ctuRsAddr - m_widthInCtus) : 0u;
-      const UInt lRs    = crossLeftDbf ? (ctuRsAddr - 1u) : 0u;
-      const bool emitTl = crossLeftDbf && crossAboveDbf &&
-                          crossesLoopFilterBoundary(pic, tlRs, tRs) &&
-                          crossesLoopFilterBoundary(pic, tlRs, lRs);
-
-      const SaoBoundaryAvail curAvail = m_cfg.useSAO ? pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(ctuRsAddr)) : SaoBoundaryAvail{};
-      const SaoBoundaryAvail tAvail   = (m_cfg.useSAO && crossAboveDbf) ? pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(tRs)) : SaoBoundaryAvail{};
-      const SaoBoundaryAvail lAvail   = (m_cfg.useSAO && crossLeftDbf) ? pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(lRs)) : SaoBoundaryAvail{};
-      const SaoBoundaryAvail tlAvail  = (m_cfg.useSAO && emitTl) ? pic.deriveLoopFilterBoundaryAvail(static_cast<Int>(tlRs)) : SaoBoundaryAvail{};
-
-      for (UInt c = 0; c < numComps; ++c)
-      {
-        const ComponentID comp     = ComponentID(c);
-        const UInt        csx      = getComponentScaleX(comp, pic.chromaFormat);
-        const UInt        csy      = getComponentScaleY(comp, pic.chromaFormat);
-        const UInt        saoD     = (c == COMPONENT_Y) ? 5u : 3u;
-        const UInt        compCx0  = ctuX0 >> csx;
-        const UInt        compCy0  = ctuY0 >> csy;
-        const UInt        compCw   = ctuW >> csx;
-        const UInt        compCh   = ctuH >> csy;
-        const UInt        compCtuW = m_sps.ctuWidth >> csx;
-        const UInt        compCtuH = m_sps.ctuHeight >> csy;
-
-        const UInt sx0      = crossLeftDbf ? (compCx0 - saoD) : compCx0;
-        const UInt sx1      = crossRightDbf ? (compCx0 + compCw - saoD) : (compCx0 + compCw);
-        const UInt sy0      = crossAboveDbf ? (compCy0 - saoD) : compCy0;
-        const UInt sy1      = crossBelowDbf ? (compCy0 + compCh - saoD) : (compCy0 + compCh);
-        const UInt sy1Left  = (crossBelowDbf || crossBelowLeftDbf) ? (compCy0 + compCh - saoD) : (compCy0 + compCh);
-
-        const Int  midX     = static_cast<Int>(compCx0);
-        const Int  midY     = static_cast<Int>(compCy0);
-        PelBuf     dstPlane = outRecPic.recBuf(comp);
-
-        const Area tlSub(static_cast<Int>(sx0), static_cast<Int>(sy0), compCx0 - sx0, compCy0 - sy0);
-        const Area tSub(midX, static_cast<Int>(sy0), sx1 - compCx0, compCy0 - sy0);
-        const Area lSub(static_cast<Int>(sx0), midY, compCx0 - sx0, sy1Left - compCy0);
-        const Area curSub(midX, midY, sx1 - compCx0, sy1 - compCy0);
-
-        if (m_cfg.useSAO)
-        {
-          const Int bitDepth = curSlice.sps.bitDepths.recon[toChannelType(comp)];
-          if (emitTl)
-          {
-            const Area         tlCtu(midX - static_cast<Int>(compCtuW), midY - static_cast<Int>(compCtuH), compCtuW, compCtuH);
-            const SAOBlkParam& tlParam = isLeftOfTile ? m_saoTileSeamReconParam[tileCol - 1u][cy - 1u] : m_saoAboveLeftReconParam;
-            applySaoSubRectComp(bitDepth, tlParam[comp], tlAvail, saoWin[c], saoWinOrig[c], dstPlane, tlCtu, tlSub);
-          }
-          if (crossAboveDbf)
-          {
-            const Area tCtu(midX, midY - static_cast<Int>(compCtuH), compCw, compCtuH);
-            applySaoSubRectComp(bitDepth, m_saoAboveReconParam[cx][comp], tAvail, saoWin[c], saoWinOrig[c], dstPlane, tCtu, tSub);
-          }
-          if (crossLeftDbf)
-          {
-            const Area         lCtu(midX - static_cast<Int>(compCtuW), midY, compCtuW, compCh);
-            const SAOBlkParam& lParam = isLeftOfTile ? m_saoTileSeamReconParam[tileCol - 1u][cy] : m_saoLeftReconParam;
-            applySaoSubRectComp(bitDepth, lParam[comp], lAvail, saoWin[c], saoWinOrig[c], dstPlane, lCtu, lSub);
-          }
-          {
-            const Area curCtu(midX, midY, compCw, compCh);
-            applySaoSubRectComp(bitDepth, curReconSao[comp], curAvail, saoWin[c], saoWinOrig[c], dstPlane, curCtu, curSub);
-          }
-        }
-        else if ((!emitTl && crossLeftDbf && crossAboveDbf) || sy1Left != sy1)
-        {
-          if (emitTl && !tlSub.empty())
-          {
-            const Position srcPos(tlSub.x - saoWinOrig[c].x, tlSub.y - saoWinOrig[c].y);
-            copyRect(saoWin[c], srcPos, dstPlane, tlSub.pos(), tlSub.width, tlSub.height);
-          }
-          if (crossAboveDbf && !tSub.empty())
-          {
-            const Position srcPos(tSub.x - saoWinOrig[c].x, tSub.y - saoWinOrig[c].y);
-            copyRect(saoWin[c], srcPos, dstPlane, tSub.pos(), tSub.width, tSub.height);
-          }
-          if (crossLeftDbf && !lSub.empty())
-          {
-            const Position srcPos(lSub.x - saoWinOrig[c].x, lSub.y - saoWinOrig[c].y);
-            copyRect(saoWin[c], srcPos, dstPlane, lSub.pos(), lSub.width, lSub.height);
-          }
-          if (!curSub.empty())
-          {
-            const Position srcPos(curSub.x - saoWinOrig[c].x, curSub.y - saoWinOrig[c].y);
-            copyRect(saoWin[c], srcPos, dstPlane, curSub.pos(), curSub.width, curSub.height);
-          }
-        }
-        else
-        {
-          const Position srcPos(static_cast<Int>(sx0) - saoWinOrig[c].x, static_cast<Int>(sy0) - saoWinOrig[c].y);
-          copyRect(saoWin[c], srcPos, dstPlane, Position(static_cast<Int>(sx0), static_cast<Int>(sy0)), sx1 - sx0, sy1 - sy0);
-        }
-      }
-
-      if (m_cfg.useSAO)
-      {
-        const DeferredCornerSao& pendingBl = m_deferredBlCorner[cx];
-        if (pendingBl.valid &&
-            pendingBl.ctuLumaArea.x == static_cast<Int>(ctuX0 + ctuW) &&
-            pendingBl.ctuLumaArea.y + static_cast<Int>(pendingBl.ctuLumaArea.height) == static_cast<Int>(ctuY0))
-        {
-          for (UInt c = 0; c < numComps; ++c)
-          {
-            const ComponentID comp         = ComponentID(c);
-            const UInt        saoD         = (c == COMPONENT_Y) ? 5u : 3u;
-            const Int         bitDepth     = curSlice.sps.bitDepths.recon[toChannelType(comp)];
-            const Area        rightCtuComp = lumaToComponent420(pendingBl.ctuLumaArea, comp);
-            const Int         rightX   = rightCtuComp.x;
-            const Int         stripY0  = rightCtuComp.y + static_cast<Int>(rightCtuComp.height) - static_cast<Int>(saoD);
-            const Area        stripSub(rightX, stripY0, 1u, saoD);
-            applySaoSubRectComp(bitDepth,
-                                pendingBl.saoParam[comp],
-                                pendingBl.avail,
-                                saoWin[c],
-                                saoWinOrig[c],
-                                outRecPic.recBuf(comp),
-                                rightCtuComp,
-                                stripSub);
-          }
-          m_deferredBlCorner[cx].valid = false;
-        }
-
-        if (!isLeftOfTile && !deferBelowDbf && crossBelowLeftDbf)
-        {
-          DeferredCornerSao& nextPending = m_deferredBlCorner[cx - 1u];
-          nextPending.valid              = true;
-          nextPending.saoParam           = curReconSao;
-          nextPending.avail              = curAvail;
-          nextPending.ctuLumaArea        = clippedCtu;
-        }
-
-        // Advance SAO parameter line buffers
-        m_saoAboveLeftReconParam = m_saoAboveReconParam[cx];
-        m_saoAboveReconParam[cx] = curReconSao;
-        m_saoLeftReconParam      = curReconSao;
-        if (isRightOfTile && m_crossTileSeam)
-        {
-          m_saoTileSeamReconParam[tileCol][cy] = curReconSao;
-        }
-      }
+      runStage3SaoDecisionAndCabac(pic,
+                                   curSlice,
+                                   ctuTsAddr,
+                                   ctx,
+                                   flatEncCu,
+                                   encSlice,
+                                   binEncoder,
+                                   rateTable,
+                                   sliceSaoEnabled,
+                                   lambdaYQ16,
+                                   lambdaCQ16,
+                                   chromaWeightQ12,
+                                   curCodedSao,
+                                   curReconSao);
+      runStage4SaoRecon(pic, curSlice, ctx, curReconSao, outRecPic);
     }
 
     UInt numBinsCoded = 0u;
     encSlice.finishSliceEncode(curSlice, binEncoder, numBinsCoded);
     outTotalBinsInNalUnits += numBinsCoded;
 
-    OutputBitstream sliceBs;
-    VLCWriter       vlc(&sliceBs);
+    m_sliceBs.clear();
+    VLCWriter vlc(&m_sliceBs);
     vlc.codeSliceHeader(curSlice);
     vlc.writeByteAlignment();
 
@@ -1223,10 +1290,10 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
     for (size_t i = 0; i < numSubstreamsToCode; ++i)
     {
       const OutputBitstream& sub = m_substreams[static_cast<size_t>(firstSubstream) + i];
-      sliceBs.appendBytes(sub.getFIFO().data(), sub.getByteStreamLength());
+      m_sliceBs.appendBytes(sub.getFIFO().data(), sub.getByteStreamLength());
     }
 
-    NalUnitPacket slicePkt = writeNaluContent(curSlice.nalUnitType, sliceBs.getByteStream(), curSlice.tLayer, 0u);
+    NalUnitPacket slicePkt = writeNaluContent(curSlice.nalUnitType, m_sliceBs.getByteStream(), curSlice.tLayer, 0u);
     outTotalBytesInVclNalUnits += slicePkt.nalUnitData.size();
     outAccessUnit.push_back(std::move(slicePkt));
   }

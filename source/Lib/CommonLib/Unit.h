@@ -69,25 +69,63 @@ public:
   bool effectiveCbf(int16_t nodeIdx, ComponentID comp) const
   {
     assert(nodeIdx >= 0 && static_cast<size_t>(nodeIdx) < nodes.size());
-    const RQTNode& node = nodes[static_cast<size_t>(nodeIdx)];
-    if (node.tb[comp].present)
+    int16_t curIdx = nodeIdx;
+    while (true)
     {
-      return node.tb[comp].cbf;
-    }
-    if (node.isSplit)
-    {
-      bool anyCbf = false;
-      for (int16_t c : node.childIdx)
+      const RQTNode& node = nodes[static_cast<size_t>(curIdx)];
+      if (node.tb[comp].present)
       {
-        if (c >= 0)
+        return node.tb[comp].cbf;
+      }
+      if (node.isSplit)
+      {
+        break;
+      }
+      assert(comp != COMPONENT_Y && node.parentIdx >= 0);
+      curIdx = node.parentIdx;
+      assert(curIdx >= 0 && static_cast<size_t>(curIdx) < nodes.size());
+    }
+
+    std::array<int16_t, 32> stack{};
+    size_t                  sp = 0;
+    stack[sp++]                = curIdx;
+    while (sp > 0)
+    {
+      const int16_t  idx = stack[--sp];
+      const RQTNode& n   = nodes[static_cast<size_t>(idx)];
+      if (n.tb[comp].present)
+      {
+        if (n.tb[comp].cbf)
         {
-          anyCbf = anyCbf || effectiveCbf(c, comp);
+          return true;
+        }
+        continue;
+      }
+      if (n.isSplit)
+      {
+        for (int16_t c : n.childIdx)
+        {
+          if (c >= 0)
+          {
+            assert(static_cast<size_t>(c) < nodes.size());
+            assert(sp < stack.size());
+            stack[sp++] = c;
+          }
         }
       }
-      return anyCbf;
+      else
+      {
+        assert(comp != COMPONENT_Y && n.parentIdx >= 0);
+        assert(static_cast<size_t>(n.parentIdx) < nodes.size());
+        const RQTNode& parent = nodes[static_cast<size_t>(n.parentIdx)];
+        assert(parent.tb[comp].present);
+        if (parent.tb[comp].cbf)
+        {
+          return true;
+        }
+      }
     }
-    assert(comp != COMPONENT_Y && node.parentIdx >= 0);
-    return effectiveCbf(node.parentIdx, comp);
+    return false;
   }
 };
 

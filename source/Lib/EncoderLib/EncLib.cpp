@@ -173,6 +173,23 @@ NalUnitType resolveAllIntraNalType(Int poc, Int intraPeriod, Int decodingRefresh
   return NAL_UNIT_CODED_SLICE_TRAIL_R;
 }
 
+struct ModeFlagPolicy
+{
+  UInt effectiveTuMaxDepthIntra     = 1u;
+  bool useRdoq                      = false;
+  bool useRdoqTs                    = false;
+  bool allowPictureLevelSaoDisable  = false;
+};
+
+ModeFlagPolicy resolveModeFlagPolicy(const EncCfg& cfg)
+{
+  if (cfg.mode == EncMode::Fast)
+  {
+    return { 1u, false, false, false };
+  }
+  return { cfg.quadtreeTUMaxDepthIntra, cfg.useRDOQ, cfg.useRDOQTS, true };
+}
+
 void populateSequenceAndPictureParams(const EncCfg&   cfg,
                                       VPSParams&      vps,
                                       SequenceParams& sps,
@@ -217,8 +234,8 @@ void populateSequenceAndPictureParams(const EncCfg&   cfg,
   sps.log2DiffMaxMinCodingBlockSize = cfg.maxPartitionDepth - 1u;
   sps.quadtreeTULog2MinSize         = cfg.quadtreeTULog2MinSize;
   sps.quadtreeTULog2MaxSize         = cfg.quadtreeTULog2MaxSize;
-  sps.quadtreeTUMaxDepthInter       = cfg.quadtreeTUMaxDepthInter;
-  sps.quadtreeTUMaxDepthIntra       = (cfg.mode == EncMode::Fast) ? 1u : cfg.quadtreeTUMaxDepthIntra;
+  sps.quadtreeTUMaxDepthInter = cfg.quadtreeTUMaxDepthInter;
+  sps.quadtreeTUMaxDepthIntra = resolveModeFlagPolicy(cfg).effectiveTuMaxDepthIntra;
   sps.useAMP                        = cfg.useAMP;
   sps.numShortTermRefPicSets        = 2u;
   sps.spsTemporalMVPEnabled         = (cfg.tmvpModeId == 1);
@@ -647,7 +664,8 @@ bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
       }
     }
   }
-  if (cfg.mode == EncMode::Fast && cfg.useSAO && cfg.testSAODisableAtPictureLevel)
+  const ModeFlagPolicy policy = resolveModeFlagPolicy(cfg);
+  if (cfg.useSAO && cfg.testSAODisableAtPictureLevel && !policy.allowPictureLevelSaoDisable)
   {
     errMsg = "TestSAODisableAtPictureLevel=1 with SAO=1 requires 2-pass picture-level SAO and is unsupported in --mode=fast; use --mode=exact or set --TestSAODisableAtPictureLevel=0";
     return false;
@@ -676,11 +694,10 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
 
   populateSequenceAndPictureParams(cfg, m_impl->vps, m_impl->sps, m_impl->pps);
 
-  const bool useRdoq   = (cfg.mode == EncMode::Fast) ? false : cfg.useRDOQ;
-  const bool useRdoqTs = (cfg.mode == EncMode::Fast) ? false : cfg.useRDOQTS;
+  const ModeFlagPolicy policy = resolveModeFlagPolicy(cfg);
   m_impl->trQuant.init(1u << cfg.quadtreeTULog2MaxSize,
-                       useRdoq,
-                       useRdoqTs,
+                       policy.useRdoq,
+                       policy.useRdoqTs,
                        false,
                        cfg.useTransformSkipFast);
   m_impl->trQuant.setUseScalingList(false);

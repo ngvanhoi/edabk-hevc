@@ -23,6 +23,7 @@
 #include "EncoderLib/BinEncoder.h"
 #include "EncoderLib/CABACWriter.h"
 #include "EncoderLib/EncLib.h"
+#include "EncoderLib/FlatEncCu.h"
 #include "EncoderLib/NALWriter.h"
 #include "EncoderLib/StaticRateEstimator.h"
 #include "EncoderLib/VLCWriter.h"
@@ -37,11 +38,74 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define EDABK_HAS_ASAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+#define EDABK_HAS_ASAN 1
+#endif
+
+#ifndef EDABK_HAS_ASAN
+namespace
+{
+thread_local uint64_t g_testAllocCount  = 0;
+thread_local bool     g_testTrackAllocs = false;
+} // namespace
+
+#if defined(__GNUC__)
+#define EDABK_NOINLINE __attribute__((noinline))
+#else
+#define EDABK_NOINLINE
+#endif
+
+EDABK_NOINLINE void* operator new(std::size_t sz)
+{
+  if (g_testTrackAllocs)
+  {
+    ++g_testAllocCount;
+  }
+  void* p = std::malloc(sz ? sz : 1u);
+  if (!p)
+  {
+    throw std::bad_alloc();
+  }
+  return p;
+}
+
+EDABK_NOINLINE void* operator new[](std::size_t sz)
+{
+  return ::operator new(sz);
+}
+
+EDABK_NOINLINE void operator delete(void* p) noexcept
+{
+  std::free(p);
+}
+
+EDABK_NOINLINE void operator delete[](void* p) noexcept
+{
+  std::free(p);
+}
+
+EDABK_NOINLINE void operator delete(void* p, std::size_t) noexcept
+{
+  std::free(p);
+}
+
+EDABK_NOINLINE void operator delete[](void* p, std::size_t) noexcept
+{
+  std::free(p);
+}
+#endif
 
 static_assert(!std::is_copy_constructible_v<Quant>, "Quant must be non-copyable");
 static_assert(!std::is_copy_assignable_v<Quant>, "Quant must be non-copy-assignable");
@@ -2182,6 +2246,179 @@ void testCtuStreamingAllConfigs()
   }
 }
 
+void testFastModeZeroPerCtuHeapAlloc()
+{
+  // Part 1: Direct per-CTU FlatEncCu + PCS publish/traverse + CABACWriter::codeIntraCtu must do 0 heap allocs.
+  auto runDirectCtuCase = [](UInt log2DiffMaxMinCu, UInt tuLog2Max, Int qp)
+  {
+    SequenceParams sps;
+    sps.picWidth                      = 64;
+    sps.picHeight                     = 64;
+    sps.ctuWidth                      = 64u;
+    sps.ctuHeight                     = 64u;
+    sps.bitDepths.recon[CHANNEL_TYPE_LUMA]   = 8;
+    sps.bitDepths.recon[CHANNEL_TYPE_CHROMA] = 8;
+    sps.log2DiffMaxMinCodingBlockSize = log2DiffMaxMinCu;
+    sps.maxTotalCUDepth               = 4u;
+    sps.quadtreeTULog2MinSize         = 2u;
+    sps.quadtreeTULog2MaxSize         = tuLog2Max;
+    sps.quadtreeTUMaxDepthIntra       = 1u;
+    sps.useSAO                        = false;
+    sps.useStrongIntraSmoothing       = true;
+
+    PictureParams pps;
+    pps.signDataHidingEnabled         = true;
+    pps.useTransformSkip              = true;
+    pps.log2MaxTransformSkipBlockSize = 2u;
+
+    Slice slice;
+    slice.sps                          = sps;
+    slice.pps                          = pps;
+    slice.sliceType                    = I_SLICE;
+    slice.sliceQp                      = qp;
+    slice.sliceSegmentCurEndCtuTsAddr  = 1u;
+
+    Picture pic;
+    pic.createStreaming(sps, pps);
+    pic.slices.assign(1u, slice);
+    pic.ctuSliceIdx.assign(pic.numCtus, 0u);
+
+    TrQuant trQuant;
+    trQuant.init(1u << tuLog2Max, false, false, false, true);
+    trQuant.setUseScalingList(false);
+    trQuant.setFlatScalingList(sps.maxLog2TrDynamicRange, sps.bitDepths);
+
+    StaticRateTable rateTable;
+    rateTable.initForIntraQp(qp);
+
+    FlatEncCu       flatEncCu(trQuant, rateTable, false);
+    BinEncoder      binEncoder;
+    OutputBitstream bs;
+    bs.getFIFO().reserve(65536u);
+    CABACWriter writer(binEncoder);
+
+    std::vector<Pel> orgY(64u * 64u);
+    std::vector<Pel> orgU(32u * 32u, Pel(120));
+    std::vector<Pel> orgV(32u * 32u, Pel(140));
+    for (UInt y = 0; y < 64u; ++y)
+    {
+      for (UInt x = 0; x < 64u; ++x)
+      {
+        orgY[y * 64u + x] = static_cast<Pel>(((((x >> 2) + (y >> 2)) & 1u) != 0u) ? (220 - (x & 3u) * 7u) : (24 + (y & 3u) * 5u));
+      }
+    }
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> orgFrame = {
+      CPelBuf(orgY.data(), 64, 64u, 64u),
+      CPelBuf(orgU.data(), 32, 32u, 32u),
+      CPelBuf(orgV.data(), 32, 32u, 32u),
+    };
+
+    // Warmup BinEncoder/CABACWriter once before measuring.
+    writer.initBitstream(&bs);
+    writer.initCtxModels(slice);
+    writer.start();
+
+    uint64_t allocCount = 0;
+#ifndef EDABK_HAS_ASAN
+    g_testAllocCount  = 0;
+    g_testTrackAllocs = true;
+#endif
+    flatEncCu.compressCtuStreaming(pic, 0u, slice, orgFrame, IntraStreamRefs{});
+    uint32_t leafCount = 0u;
+    pic.pcs.traverseCtuLeaves(0u, [&](const CodingUnit& cu, bool) {
+      TEST_CHECK(cu.ctuRsAddr == 0u);
+      ++leafCount;
+    });
+    writer.codeIntraCtu(pic, 0u, slice);
+    writer.codeTerminatingBit(1u);
+    writer.codeSliceFinish();
+    bs.writeByteAlignment();
+#ifndef EDABK_HAS_ASAN
+    g_testTrackAllocs = false;
+    allocCount        = g_testAllocCount;
+#endif
+    TEST_CHECK(leafCount > 0u);
+    TEST_CHECK(allocCount == 0u);
+    TEST_CHECK(bs.getNumberOfWrittenBits() > 0u);
+  };
+
+  runDirectCtuCase(3u, 5u, 32);
+  runDirectCtuCase(0u, 2u, 0); // MaxPartitionDepth=1 + tuLog2Max=2 forces all 341 RQT nodes at QP=0
+
+  // Part 2: End-to-end EncLib::encodePicture scaling invariance (more CTUs must trigger 0 extra heap allocs).
+  auto measureFrame2Allocs = [](Int w, Int h, bool tiles2x2) -> uint64_t
+  {
+    EncCfg cfg;
+    cfg.mode                      = EncMode::Fast;
+    cfg.sourceWidth               = w;
+    cfg.sourceHeight              = h;
+    cfg.framesToBeEncoded         = 2;
+    cfg.qp                        = 22;
+    cfg.useSAO                    = true;
+    cfg.saoLcuBoundary            = true;
+    cfg.reWriteParamSetsFlag      = false;
+    if (tiles2x2)
+    {
+      cfg.tileUniformSpacing      = true;
+      cfg.numTileColumnsMinus1    = 1;
+      cfg.numTileRowsMinus1       = 1;
+      cfg.lfCrossTileBoundaryFlag = true;
+    }
+
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+
+    const UInt       cw = static_cast<UInt>(w) >> 1;
+    const UInt       ch = static_cast<UInt>(h) >> 1;
+    std::vector<Pel> yBuf(static_cast<size_t>(w) * static_cast<size_t>(h));
+    std::vector<Pel> uBuf(static_cast<size_t>(cw) * ch, Pel(112));
+    std::vector<Pel> vBuf(static_cast<size_t>(cw) * ch, Pel(148));
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = 0; x < w; ++x)
+      {
+        yBuf[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+          static_cast<Pel>(((((x >> 3) ^ (y >> 3)) & 1) ? 210 : 30) + ((x * 3 + y * 5) & 15));
+      }
+    }
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+
+    std::vector<NalUnitPacket> au;
+    au.reserve(4u);
+    Picture       rec;
+    EncFrameStats stats;
+    enc.encodePicture(0, org, au, rec, &stats);
+    au.clear();
+
+    uint64_t allocs = 0;
+#ifndef EDABK_HAS_ASAN
+    g_testAllocCount  = 0;
+    g_testTrackAllocs = true;
+#endif
+    enc.encodePicture(1, org, au, rec, &stats);
+#ifndef EDABK_HAS_ASAN
+    g_testTrackAllocs = false;
+    allocs            = g_testAllocCount;
+#endif
+    TEST_CHECK(!au.empty() && stats.bits > 0u);
+    enc.destroy();
+    return allocs;
+  };
+
+  const uint64_t allocs1Ctu   = measureFrame2Allocs(64, 64, false);
+  const uint64_t allocs16Ctus = measureFrame2Allocs(256, 256, false);
+  TEST_CHECK(allocs16Ctus == allocs1Ctu);
+
+  const uint64_t allocs32CtusTile = measureFrame2Allocs(512, 256, true);
+  const uint64_t allocs64CtusTile = measureFrame2Allocs(512, 512, true);
+  TEST_CHECK(allocs64CtusTile == allocs32CtusTile);
+}
+
 } // namespace
 
 int main()
@@ -2204,6 +2441,7 @@ int main()
   testFastModeNxNRqtFrameReuseAndEmptyInput();
   testSaoOffsetSubBlockEquivalence();
   testCtuStreamingAllConfigs();
+  testFastModeZeroPerCtuHeapAlloc();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }

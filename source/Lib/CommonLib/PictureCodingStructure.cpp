@@ -81,6 +81,47 @@ void PictureCodingStructure::initStreaming(uint32_t picWidth,
   m_gridRows      = std::min<uint32_t>(m_gridHeight, 2u * (ctuSize >> 2));
 
   m_cuSlots.assign(static_cast<size_t>(m_widthInCtus) * m_cuSlotRows * m_slotsPerCtu, CodingUnit{});
+  auto rqtNodesForSize = [](uint32_t startSize, uint32_t targetSize) -> size_t {
+    if (startSize <= targetSize)
+    {
+      return 1u;
+    }
+    uint32_t levels = 0u;
+    uint32_t s      = startSize;
+    while (s > targetSize)
+    {
+      s >>= 1u;
+      ++levels;
+    }
+    return ((size_t(1) << (2u * (levels + 1u))) - 1u) / 3u;
+  };
+  const uint32_t tuMaxSize = 1u << m_tuLog2MaxSize;
+  const size_t   nxnNodes =
+    (m_minCuSize >= 8u) ? rqtNodesForSize(m_minCuSize, std::min(m_minCuSize >> 1u, tuMaxSize)) : 1u;
+  for (uint32_t rowIdx = 0u; rowIdx < m_cuSlotRows; ++rowIdx)
+  {
+    for (uint32_t ctuCol = 0u; ctuCol < m_widthInCtus; ++ctuCol)
+    {
+      for (uint32_t slotY = 0u; slotY < m_slotsPerCtuDim; ++slotY)
+      {
+        const uint32_t localY = slotY * m_minCuSize;
+        for (uint32_t slotX = 0u; slotX < m_slotsPerCtuDim; ++slotX)
+        {
+          const uint32_t localX    = slotX * m_minCuSize;
+          uint32_t       maxCuSize = m_ctuSize;
+          while (maxCuSize > m_minCuSize &&
+                 (((localX & (maxCuSize - 1u)) != 0u) || ((localY & (maxCuSize - 1u)) != 0u)))
+          {
+            maxCuSize >>= 1u;
+          }
+          const size_t maxNodes = std::max(rqtNodesForSize(maxCuSize, std::min(maxCuSize, tuMaxSize)), nxnNodes);
+          const size_t slotId   = (static_cast<size_t>(rowIdx) * m_widthInCtus + ctuCol) * m_slotsPerCtu +
+                                  static_cast<size_t>(slotY) * m_slotsPerCtuDim + slotX;
+          m_cuSlots[slotId].rqt.nodes.reserve(maxNodes);
+        }
+      }
+    }
+  }
   m_slotActive.assign(static_cast<size_t>(m_widthInCtus) * m_cuSlotRows * m_slotsPerCtu, 0u);
   m_activeCuGrid.assign(static_cast<size_t>(m_gridWidth) * m_gridRows, INVALID_CU_ID);
 
@@ -193,7 +234,23 @@ void PictureCodingStructure::publishCuLeaf(const CodingUnit& cu)
   assert(static_cast<uint32_t>(cu.lumaArea.x) + cu.lumaArea.width <= m_picWidth);
   assert(static_cast<uint32_t>(cu.lumaArea.y) + cu.lumaArea.height <= m_picHeight);
 
-  m_cuSlots[expectedId]    = cu;
+  CodingUnit& dst         = m_cuSlots[expectedId];
+  if (m_streamingMode)
+  {
+    assert(cu.rqt.nodes.size() <= dst.rqt.nodes.capacity());
+  }
+  dst.cuId                = cu.cuId;
+  dst.ctuRsAddr           = cu.ctuRsAddr;
+  dst.sliceStartCtuTsAddr = cu.sliceStartCtuTsAddr;
+  dst.tileIdx             = cu.tileIdx;
+  dst.lumaArea            = cu.lumaArea;
+  dst.cuDepth             = cu.cuDepth;
+  dst.partSize            = cu.partSize;
+  dst.qp                  = cu.qp;
+  dst.chromaIntraMode     = cu.chromaIntraMode;
+  dst.numPUs              = cu.numPUs;
+  dst.pus                 = cu.pus;
+  dst.rqt.nodes.assign(cu.rqt.nodes.begin(), cu.rqt.nodes.end());
   m_slotActive[expectedId] = 1u;
 
   const uint32_t gx0 = static_cast<uint32_t>(cu.lumaArea.x) >> 2;
@@ -279,52 +336,4 @@ CCoeffBuf PictureCodingStructure::tbCoeffs(ComponentID comp, const TransformBloc
   return CCoeffBuf(m_coeffArena[comp].data() + slot.coeffOffset,
                    static_cast<ptrdiff_t>(slot.tbSize.width),
                    slot.tbSize);
-}
-
-void PictureCodingStructure::traverseCtuQuadtree(uint32_t ctuRsAddr,
-                                                 const SplitVisitor& onSplit,
-                                                 const LeafVisitor& onLeaf) const
-{
-  const Position orig = ctuOrigin(ctuRsAddr);
-  traverseQuadtreeNode(Area(orig.x, orig.y, m_ctuSize, m_ctuSize), 0u, onSplit, onLeaf);
-}
-
-void PictureCodingStructure::traverseQuadtreeNode(const Area& nodeArea,
-                                                  uint8_t depth,
-                                                  const SplitVisitor& onSplit,
-                                                  const LeafVisitor& onLeaf) const
-{
-  if (static_cast<uint32_t>(nodeArea.x) >= m_picWidth ||
-      static_cast<uint32_t>(nodeArea.y) >= m_picHeight)
-  {
-    return;
-  }
-
-  const bool inBounds = (static_cast<uint32_t>(nodeArea.x) + nodeArea.width <= m_picWidth) &&
-                        (static_cast<uint32_t>(nodeArea.y) + nodeArea.height <= m_picHeight);
-  const bool splitSignaled = inBounds && (depth < m_log2DiffMaxMinCu);
-
-  const CodingUnit* cu = cuAtLuma(nodeArea.pos());
-  assert(cu != nullptr);
-
-  if (!inBounds || cu->cuDepth > depth)
-  {
-    if (onSplit)
-    {
-      onSplit(nodeArea, depth, splitSignaled);
-    }
-    const uint32_t half = nodeArea.width >> 1;
-    assert(half >= m_minCuSize);
-    traverseQuadtreeNode(Area(nodeArea.x, nodeArea.y, half, half), static_cast<uint8_t>(depth + 1u), onSplit, onLeaf);
-    traverseQuadtreeNode(Area(nodeArea.x + static_cast<int32_t>(half), nodeArea.y, half, half), static_cast<uint8_t>(depth + 1u), onSplit, onLeaf);
-    traverseQuadtreeNode(Area(nodeArea.x, nodeArea.y + static_cast<int32_t>(half), half, half), static_cast<uint8_t>(depth + 1u), onSplit, onLeaf);
-    traverseQuadtreeNode(Area(nodeArea.x + static_cast<int32_t>(half), nodeArea.y + static_cast<int32_t>(half), half, half), static_cast<uint8_t>(depth + 1u), onSplit, onLeaf);
-    return;
-  }
-
-  assert(cu->cuDepth == depth && cu->lumaArea == nodeArea);
-  if (onLeaf)
-  {
-    onLeaf(*cu, splitSignaled);
-  }
 }
