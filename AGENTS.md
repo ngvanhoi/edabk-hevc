@@ -23,10 +23,10 @@ Mã lõi viết bằng C++17 scalar thuần, không dùng SIMD hay intrinsic đ�
 | Bộ lọc vòng lặp | `CommonLib/{DeblockingFilter,DeblockingPicture,SampleAdaptiveOffset}` | Lọc cạnh Deblocking 2 lượt và kernel lọc SAO scalar thuần. |
 | Mã hóa Entropy và NAL | `EncoderLib/{BinEncoder,CABACWriter,StaticRateEstimator,VLCWriter,NALWriter}` | `BinEncoder`/`CABACWriter` ghi bitstream và RDO (`exact`), `StaticRateEstimator` Q15 không CABAC (`fast`), đóng gói Annex-B. |
 | Tìm kiếm CU/PU/TU | `EncoderLib/{EncCu,IntraSearch,FlatEncCu}` | RDO đệ quy (`exact`) và vòng lặp phẳng không cấp phát động, không `float`, không CABAC kèm Min & Cheung 2015 (`fast`, qua `CtuCompressor`). |
-| Điều phối và SAO Encoder | `EncoderLib/{EncSampleAdaptiveOffset,EncSlice,EncGOP,EncLib}` | RDO SAO (`exact` và `processPictureFast` Q16), điều phối CTU/Slice/GOP và API `EncLib` (`validateEncCfg`). |
+| Điều phối và SAO Encoder | `EncoderLib/{EncSampleAdaptiveOffset,EncSlice,EncGOP,EncLib}` | RDO SAO (`exact` và `processPictureFixedPoint` Q16), điều phối CTU/Slice/GOP và API `EncLib` (`validateEncCfg`). |
 | Ứng dụng và Unit Tests | `source/App/{EncApp,ModelTests}` | CLI `EncApp` (`--mode=exact|fast`, `.cfg`, `YuvIO`) và bộ unit test C++17 `ModelTests`. |
 
-Luồng All-Intra gồm 4 bước: (1) `EncApp` nạp `.cfg`/CLI và YUV, `EncLib::init` kiểm tra bằng `validateEncCfg`; (2) `EncSlice` nén CTU qua `CtuCompressor` (`EncCu` cho `exact`, `FlatEncCu` cho `fast` không dùng `CabacRdState` hay `countCtuBits`); (3) `EncGOP` chạy Deblocking rồi SAO (`runInLoopFilters` hoặc `runInLoopFiltersFast`); (4) `EncSlice` xuất bitstream thật (duy nhất 1 lượt CABAC ở `fast`) và đóng gói Annex-B.
+Luồng All-Intra gồm 4 bước: (1) `EncApp` nạp `.cfg`/CLI và YUV, `EncLib::init` kiểm tra bằng `validateEncCfg`; (2) `EncSlice` nén CTU qua `CtuCompressor` (`EncCu` cho `exact`, `FlatEncCu` cho `fast` không dùng `CabacRdState` hay `countCtuBits`); (3) `EncGOP` chạy Deblocking rồi SAO (`runInLoopFilters` hoặc `runInLoopFiltersFixedPoint`); (4) `EncSlice` xuất bitstream thật (duy nhất 1 lượt CABAC ở `fast`) và đóng gói Annex-B.
 
 ## 3. Quy ước đặt tên
 

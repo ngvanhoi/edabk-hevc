@@ -7,7 +7,7 @@
 ## Kiểm chứng PR C++ (`VER-01`, bỏ qua nếu chỉ sửa Docs hoặc RTL)
 - [ ] Release `ctest` (`ModelTests` và `CliIoRegression`) PASS 100%
 - [ ] Debug ASan/UBSan (`QP = 0` và `QP = 51`) PASS 100%
-- [ ] `--mode=exact` qua `verify_standalone_all_intra.py` (6/6) và `verify_hm_matrix.py` (218/218)
+- [ ] `--mode=exact` qua `verify_standalone_all_intra.py` (6/6) và `verify_hm_matrix.py` (100% ca hợp lệ)
 - [ ] `--mode=fast` giải mã bằng HM 20.0 `TAppDecoderStatic` khớp 100% từng byte `rec.yuv`
 - [ ] Tuân thủ `HW-01` và `HW-02` (không cấp phát động trong vòng xử lý CTU, không đệ quy, không `float`/`double`, không gọi CABAC trong vòng RDO/SAO)
 - [ ] Báo cáo đo đạc lưu tại `docs/reports/` (nếu thay đổi thuật toán hoặc hiệu năng)

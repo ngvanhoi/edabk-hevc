@@ -78,7 +78,7 @@ Hiệu quả nén được đo trên bộ dữ liệu chuẩn gồm 4 clip tự 
 | Hạng mục | Nền tảng / Cấu hình | Mục tiêu | Ghi chú đối chiếu |
 |---|---|---|---|
 | Tốc độ và RAM Golden Model CPU | `Gen 1`, C++ scalar 1T (không SIMD để giữ ánh xạ 1-1 sang phần cứng) | Tốc độ gấp khoảng `3x` đến `4x` so với `exact`; Peak RAM `<= Peak RAM (--mode=exact)` và `<= 60%` Peak RAM của `x265-slow` (1T) ở cùng độ phân giải | Ngưỡng tương đối độc lập với máy đo. |
-| Thông lượng FPGA All-Intra | ZCU104 (`230K` LUT, `1,728` DSP, `312` BRAM; khai thác `<= 70-75%`, trừ `10-15%` lệch tải giữa các Tile) | Hybrid (`250 MHz`, 2-4 Tiles): `4K @ 60-120 FPS`<br>Full RTL (`300 MHz`, 2-4 Tiles): `4K @ 100-200 FPS` (`120-200 FPS` với 4 Tiles)<br>UltraScale+ lớn: `4K @ 240-400 FPS` | Gấp `2x` đến `3.3x` (ZCU104, 4 Tiles Full RTL) và `4x` đến `6x` (UltraScale+ lớn) so với IP soft-FPGA 4K60 thương mại. |
+| Thông lượng FPGA All-Intra | ZCU104 (`230K` LUT, `1,728` DSP, `312` BRAM; sử dụng `<= 70-75%`, trừ `10-15%` lệch tải giữa các Tile) | Hybrid (`250 MHz`, 2-4 Tiles): `4K @ 60-120 FPS`<br>Full RTL (`300 MHz`, 2-4 Tiles): `4K @ 100-200 FPS` (`120-200 FPS` với 4 Tiles)<br>UltraScale+ lớn: `4K @ 240-400 FPS` | Gấp `2x` đến `3.3x` (ZCU104, 4 Tiles Full RTL) và `4x` đến `6x` (UltraScale+ lớn) so với IP soft-FPGA 4K60 thương mại. |
 | Thông lượng FPGA Full Inter | `Gen 3` và `Gen 4` (có Search Window Cache) | ZCU104 (1-2 nhân Tile): `4K @ 60-120 FPS`<br>UltraScale+ lớn: `4K @ 120+ FPS` | Xử lý thời gian thực 4K đầy đủ Inter P/B. |
 | Độ trễ và công suất | ZCU104 (1-pass CTU streaming) | Độ trễ từ đầu vào tới đầu ra `< 1 ms`; công suất khoảng `10-15 W` | Thấp hơn GPU rời (`15-30 ms`, `150-300 W`) từ `15x` đến `30x` về độ trễ và cao hơn về `FPS/Watt`. |
 
@@ -118,7 +118,7 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 | Thành phần / Nút thắt | Ràng buộc và hướng xử lý |
 |---|---|
 | 1-pass CTU Streaming | Xử lý lệch pha biên `DBF(-4, -4)` và `SAO(-5, -5)` qua Line Buffer (BRAM/URAM), bỏ đọc/ghi khung ảnh tái tạo qua DDR ở chế độ All-Intra. |
-| Giới hạn chu kỳ/CTU | Để đạt `<= 2,500 chu kỳ/CTU` ở pha phần cứng All-Intra, thiết kế cần giới hạn `max TU/CTU <= 600-1,000` (cắt `TransformSkip` hoặc siết `4x4 NxN`) hoặc bố trí `2-4` lane Transform-Quant song song. Mọi thay đổi rút gọn thuật toán (nếu áp dụng) phải được chốt ngay trong Golden Model C++ trước khi chuyển sang RTL để giữ khớp bit-exact. |
+| Giới hạn chu kỳ/CTU | Để đạt `<= 2,500 chu kỳ/CTU` ở pha phần cứng All-Intra, thiết kế cần giới hạn `max TU/CTU <= 600-1,000` (cắt `TransformSkip` hoặc giới hạn `4x4 NxN`) hoặc bố trí `2-4` lane Transform-Quant song song. Mọi thay đổi rút gọn thuật toán (nếu áp dụng) phải được cập nhật ngay trong Golden Model C++ trước khi chuyển sang RTL để giữ khớp bit-exact. |
 | Vòng phản hồi Intra (`4x4 SIZE_NxN`) | Hạn chế độ dài vòng lặp phụ thuộc điểm ảnh tái tạo trái/trên; nếu dùng điểm ảnh gốc cho tầng RMD để phá vòng lặp, cần đồng bộ trước ở Golden Model. |
 | Áp lực cổng BRAM (`ARRAY_PARTITION`) | Thu hẹp kiểu lưu trữ bộ đệm CTU theo `HW-02`; ưu tiên URAM cho Line Buffer và Search Window Cache. |
 | Đạt timing CABAC (`250-300 MHz`, `II = 1`) | Viết RTL tay (SystemVerilog) cho khối CABAC để tránh giới hạn vòng renormalization của HLS. |
@@ -132,13 +132,13 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 |---|---|---|
 | `VER-01.1` | Hồi quy Build và CLI | Release `ctest` (`ModelTests` và `CliIoRegression`) PASS 100%. |
 | `VER-01.2` | An toàn bộ nhớ và số học | Debug ASan/UBSan (`halt_on_error=1:detect_leaks=1`) PASS 100%, gồm ca biên `QP = 0` và `QP = 51`. |
-| `VER-01.3` | Giữ nguyên `--mode=exact` | Đối chiếu HM 20.0 đạt `6/6` ở `verify_standalone_all_intra.py` và `218/218` ở `verify_hm_matrix.py`. |
+| `VER-01.3` | Giữ nguyên `--mode=exact` | Đối chiếu HM 20.0 đạt `6/6` ở `verify_standalone_all_intra.py` và 100% ca hợp lệ ở `verify_hm_matrix.py`. |
 | `VER-01.4` | Tuân thủ chuẩn `--mode=fast` | 100% ca chuẩn (`quick_9f` và `screen_content_9f` trên 4 QP) giải mã bằng HM 20.0 `TAppDecoderStatic` khớp từng byte `rec.yuv`. Khi đóng mỗi thế hệ (`Gen 1` đến `Gen 4`), phải chạy xác nhận thêm trên tập `full_90f` (90 frame/clip). |
 | `VER-01.5` | Báo cáo đo đạc | Ghi đủ `FPS`, `RAM`, `BD-Y`, `BD-YUV`, `avg/max TU/CTU`, `RDOQ/CTU`, `CABAC_est/CTU`, `estBit/CTU` (kèm đối chứng `x265` hoặc GPU cùng cấu hình khi có thiết bị) vào `docs/reports/`. |
 
 ### `VER-02`: Điều kiện chuyển sang phần cứng
 
-| Mã điều kiện | Điều kiện khóa trước khi triển khai RTL/Hybrid | Tiêu chí đạt |
+| Mã điều kiện | Điều kiện tiên quyết trước khi triển khai RTL/Hybrid | Tiêu chí đạt |
 |---|---|---|
 | `VER-02.1` | Chốt Golden Model C++ | Cố định thuật toán, độ rộng bit và vượt qua trọn bộ `VER-01` trên tập `full_90f`. |
 | `VER-02.2` | Hoàn thiện đặc tả giao diện `ARM-PL/DDR` | Hoàn thiện bản đồ thanh ghi điều khiển, định dạng descriptor Y/Cb/Cr, quy tắc stride/alignment, trạng thái phiên làm việc và xử lý lỗi/thử lại frame. |
