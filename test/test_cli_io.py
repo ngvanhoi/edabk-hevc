@@ -624,19 +624,19 @@ def main() -> int:
                 verify_hm=True,
             )
 
-        for idx, (desc, extra, w, h, frames, qp_val, yf) in enumerate([
-            ("--mode=fast TransformSkip=1 TransformSkipFast=0 HM exact", ["--mode=fast", "--TransformSkip=1", "--TransformSkipFast=0"], 64, 64, 1, 22, yuv_chk_64),
-            ("--mode=fast TransformSkip=0 HM exact",                     ["--mode=fast", "--TransformSkip=0"], 64, 64, 1, 32, yuv_64_1f),
-            ("--mode=fast SignHideFlag=0 HM exact",                      ["--mode=fast", "--SignHideFlag=0"], 64, 64, 1, 27, yuv_64_1f),
-            ("--mode=fast StrongIntraSmoothing=0 HM exact",              ["--mode=fast", "--StrongIntraSmoothing=0"], 64, 64, 1, 32, yuv_64_1f),
-            ("--mode=fast SAOLcuBoundary=1 SAO=1 HM exact",              ["--mode=fast", "--SAO=1", "--SAOLcuBoundary=1"], 128, 128, 1, 32, yuv_128),
-            ("--mode=fast TestSAODisableAtPictureLevel=1 SAO=1 HM exact",["--mode=fast", "--SAO=1", "--TestSAODisableAtPictureLevel=1"], 128, 128, 1, 32, yuv_128),
-            ("--mode=fast LoopFilterDisable=1 HM exact",                 ["--mode=fast", "--LoopFilterDisable=1"], 128, 128, 1, 32, yuv_128),
-            ("--mode=fast QP=0 checkerboard HM exact",                   ["--mode=fast"], 64, 64, 1, 0, yuv_chk_64),
-            ("--mode=fast QP=51 checkerboard HM exact",                  ["--mode=fast"], 64, 64, 1, 51, yuv_chk_64),
-            ("--mode=fast 3-frame reuse SAO=1 HM exact",                 ["--mode=fast", "--SAO=1"], 64, 64, 3, 32, yuv_64_3f),
+        for idx, (desc, extra, ok, w, h, frames, qp_val, yf) in enumerate([
+            ("--mode=fast TransformSkip=1 TransformSkipFast=0 HM exact",           ["--mode=fast", "--TransformSkip=1", "--TransformSkipFast=0"],             True,  64,  64, 1, 22, yuv_chk_64),
+            ("--mode=fast TransformSkip=0 HM exact",                               ["--mode=fast", "--TransformSkip=0"],                                 True,  64,  64, 1, 32, yuv_64_1f),
+            ("--mode=fast SignHideFlag=0 HM exact",                                ["--mode=fast", "--SignHideFlag=0"],                                  True,  64,  64, 1, 27, yuv_64_1f),
+            ("--mode=fast StrongIntraSmoothing=0 HM exact",                        ["--mode=fast", "--StrongIntraSmoothing=0"],                          True,  64,  64, 1, 32, yuv_64_1f),
+            ("--mode=fast SAOLcuBoundary=1 SAO=1 HM exact",                        ["--mode=fast", "--SAO=1", "--SAOLcuBoundary=1"],                     True, 128, 128, 1, 32, yuv_128),
+            ("--mode=fast TestSAODisableAtPictureLevel=1 SAO=1 rejected cleanly",  ["--mode=fast", "--SAO=1", "--TestSAODisableAtPictureLevel=1"],       False, 128, 128, 1, 32, yuv_128),
+            ("--mode=fast LoopFilterDisable=1 HM exact",                           ["--mode=fast", "--LoopFilterDisable=1"],                             True, 128, 128, 1, 32, yuv_128),
+            ("--mode=fast QP=0 checkerboard HM exact",                             ["--mode=fast"],                                                      True,  64,  64, 1,  0, yuv_chk_64),
+            ("--mode=fast QP=51 checkerboard HM exact",                            ["--mode=fast"],                                                      True,  64,  64, 1, 51, yuv_chk_64),
+            ("--mode=fast 3-frame reuse SAO=1 HM exact",                           ["--mode=fast", "--SAO=1"],                                           True,  64,  64, 3, 32, yuv_64_3f),
         ], start=7):
-            run_std_case(f"FAST-{idx:02d}", "FAST", desc, extra, expect_rc_zero=True, w=w, h=h, frames=frames, qp=qp_val, in_file=yf, verify_hm=True)
+            run_std_case(f"FAST-{idx:02d}", "FAST", desc, extra, expect_rc_zero=ok, w=w, h=h, frames=frames, qp=qp_val, in_file=yf, verify_hm=ok)
 
         passed_count = sum(1 for r in results if r["passed"])
         failed = [r for r in results if not r["passed"]]

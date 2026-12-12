@@ -630,6 +630,11 @@ bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
       }
     }
   }
+  if (cfg.mode == EncMode::Fast && cfg.useSAO && cfg.testSAODisableAtPictureLevel)
+  {
+    errMsg = "TestSAODisableAtPictureLevel=1 with SAO=1 requires 2-pass picture-level SAO and is unsupported in --mode=fast; use --mode=exact or set --TestSAODisableAtPictureLevel=0";
+    return false;
+  }
   return true;
 }
 

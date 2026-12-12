@@ -1862,6 +1862,19 @@ void testCtuStreamingAllConfigs()
         TEST_CHECK(rec.orgPlanes[COMPONENT_Y].data.empty());
         TEST_CHECK(rec.recBuf(COMPONENT_Y).width == static_cast<UInt>(rec.picWidth));
         TEST_CHECK(rec.recBuf(COMPONENT_Y).height == static_cast<UInt>(rec.picHeight));
+        if (tc.sliceMode == 0)
+        {
+          if (tc.wpp)
+          {
+            const UInt hCtus = static_cast<UInt>((tc.h + 63) / 64);
+            TEST_CHECK(rec.slice(0).substreamSizes.size() == (hCtus - 1u));
+          }
+          else if (tc.tileColsM1 > 0 || tc.tileRowsM1 > 0)
+          {
+            const UInt nTiles = static_cast<UInt>(tc.tileColsM1 + 1) * static_cast<UInt>(tc.tileRowsM1 + 1);
+            TEST_CHECK(rec.slice(0).substreamSizes.size() == (nTiles - 1u));
+          }
+        }
         for (const auto& pkt : au)
         {
           flatBs.insert(flatBs.end(), pkt.nalUnitData.begin(), pkt.nalUnitData.end());
@@ -1967,6 +1980,54 @@ void testCtuStreamingAllConfigs()
         TEST_CHECK(std::memcmp(a.row(y), b.row(y), static_cast<size_t>(a.width) * sizeof(Pel)) == 0);
       }
     }
+  }
+
+  // TestSAODisableAtPictureLevel=1 + SAO=1 must fail fast on --mode=fast and keep 2-pass behavior on --mode=exact
+  {
+    std::string errMsg;
+    EncCfg      fastBad;
+    fastBad.mode                        = EncMode::Fast;
+    fastBad.sourceWidth                 = 128;
+    fastBad.sourceHeight                = 128;
+    fastBad.useSAO                      = true;
+    fastBad.testSAODisableAtPictureLevel = true;
+    TEST_CHECK(!validateEncCfg(fastBad, errMsg));
+    TEST_CHECK(!errMsg.empty());
+
+    EncLib badEnc;
+    errMsg.clear();
+    TEST_CHECK(!badEnc.init(fastBad, &errMsg));
+    TEST_CHECK(!errMsg.empty());
+
+    EncCfg fastSaoOff = fastBad;
+    fastSaoOff.useSAO = false;
+    TEST_CHECK(validateEncCfg(fastSaoOff, errMsg));
+
+    EncCfg exactCfg;
+    exactCfg.mode                        = EncMode::Exact;
+    exactCfg.sourceWidth                 = 64;
+    exactCfg.sourceHeight                = 64;
+    exactCfg.framesToBeEncoded           = 1;
+    exactCfg.qp                          = 32;
+    exactCfg.useSAO                      = true;
+    exactCfg.testSAODisableAtPictureLevel = true;
+
+    EncLib exactEnc;
+    TEST_CHECK(exactEnc.init(exactCfg, &errMsg));
+    std::vector<Pel>                             flatY(64u * 64u, Pel(128));
+    std::vector<Pel>                             flatC(32u * 32u, Pel(128));
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> flatOrg = {
+      CPelBuf(flatY.data(), 64, 64u, 64u),
+      CPelBuf(flatC.data(), 32, 32u, 32u),
+      CPelBuf(flatC.data(), 32, 32u, 32u),
+    };
+    std::vector<NalUnitPacket> au;
+    Picture                    exactRec;
+    EncFrameStats              stats;
+    exactEnc.encodePicture(0, flatOrg, au, exactRec, &stats);
+    TEST_CHECK(!exactRec.slice(0).getSaoEnabledFlag(CHANNEL_TYPE_LUMA));
+    TEST_CHECK(!exactRec.slice(0).getSaoEnabledFlag(CHANNEL_TYPE_CHROMA));
+    exactEnc.destroy();
   }
 }
 

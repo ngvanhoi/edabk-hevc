@@ -308,7 +308,6 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
   {
     outRecPic.createReconOnly(m_sps, m_pps);
   }
-  outRecPic.slices = pic.slices;
 
   const UInt numComps = getNumberValidComponents(pic.chromaFormat);
   Bool       sliceSaoEnabled[MAX_NUM_COMPONENT]{};
@@ -317,11 +316,6 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
     sliceSaoEnabled[c] = m_cfg.useSAO ? 1 : 0;
   }
   for (Slice& s : pic.slices)
-  {
-    s.setSaoEnabledFlag(CHANNEL_TYPE_LUMA, m_cfg.useSAO);
-    s.setSaoEnabledFlag(CHANNEL_TYPE_CHROMA, m_cfg.useSAO);
-  }
-  for (Slice& s : outRecPic.slices)
   {
     s.setSaoEnabledFlag(CHANNEL_TYPE_LUMA, m_cfg.useSAO);
     s.setSaoEnabledFlag(CHANNEL_TYPE_CHROMA, m_cfg.useSAO);
@@ -1244,4 +1238,6 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
     outTotalBytesInVclNalUnits += slicePkt.nalUnitData.size();
     outAccessUnit.push_back(std::move(slicePkt));
   }
+
+  outRecPic.slices = pic.slices;
 }
