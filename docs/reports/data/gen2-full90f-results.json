@@ -1,0 +1,1645 @@
+{
+  "dataset_set": "full_90f",
+  "commit_sha": "f4afb8b26d907017098f0d91ac63134c00cd61e1",
+  "modes": [
+    "fast"
+  ],
+  "tile_configs": [
+    "1x1",
+    "2x1-lf0",
+    "2x2-lf0"
+  ],
+  "qps": [
+    22,
+    27,
+    32,
+    37
+  ],
+  "clips": {
+    "FourPeople_720p60": {
+      "width": 1280,
+      "height": 720,
+      "fps": 60,
+      "frames": 90,
+      "configs": {
+        "edabk-exact (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 359.34,
+            "fps": 0.25,
+            "peak_mib": 54.0,
+            "bytes": 5619396,
+            "bitrate_kbps": 29970.11,
+            "y_psnr_db": 43.832,
+            "yuv_psnr_db": 44.729
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 321.86,
+            "fps": 0.28,
+            "peak_mib": 53.0,
+            "bytes": 3454133,
+            "bitrate_kbps": 18422.04,
+            "y_psnr_db": 41.27,
+            "yuv_psnr_db": 42.246
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 292.01,
+            "fps": 0.31,
+            "peak_mib": 52.4,
+            "bytes": 2133523,
+            "bitrate_kbps": 11378.79,
+            "y_psnr_db": 38.405,
+            "yuv_psnr_db": 39.6
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 265.14,
+            "fps": 0.34,
+            "peak_mib": 51.7,
+            "bytes": 1301285,
+            "bitrate_kbps": 6940.19,
+            "y_psnr_db": 35.297,
+            "yuv_psnr_db": 36.914
+          }
+        ],
+        "x265-ultrafast (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 9.03,
+            "fps": 9.97,
+            "peak_mib": 121.8,
+            "bytes": 7106721,
+            "bitrate_kbps": 37902.51,
+            "y_psnr_db": 43.535,
+            "yuv_psnr_db": 44.561
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 7.79,
+            "fps": 11.55,
+            "peak_mib": 121.7,
+            "bytes": 4390194,
+            "bitrate_kbps": 23414.37,
+            "y_psnr_db": 40.779,
+            "yuv_psnr_db": 41.995
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 6.98,
+            "fps": 12.89,
+            "peak_mib": 121.6,
+            "bytes": 2741029,
+            "bitrate_kbps": 14618.82,
+            "y_psnr_db": 37.77,
+            "yuv_psnr_db": 39.27
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 6.38,
+            "fps": 14.11,
+            "peak_mib": 121.5,
+            "bytes": 1703999,
+            "bitrate_kbps": 9087.99,
+            "y_psnr_db": 34.74,
+            "yuv_psnr_db": 36.598
+          }
+        ],
+        "x265-medium (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 37.07,
+            "fps": 2.43,
+            "peak_mib": 123.6,
+            "bytes": 6300240,
+            "bitrate_kbps": 33601.28,
+            "y_psnr_db": 43.931,
+            "yuv_psnr_db": 44.836
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 29.4,
+            "fps": 3.06,
+            "peak_mib": 123.2,
+            "bytes": 3868232,
+            "bitrate_kbps": 20630.57,
+            "y_psnr_db": 41.337,
+            "yuv_psnr_db": 42.33
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 26.08,
+            "fps": 3.45,
+            "peak_mib": 121.2,
+            "bytes": 2458731,
+            "bitrate_kbps": 13113.23,
+            "y_psnr_db": 38.48,
+            "yuv_psnr_db": 39.677
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 23.25,
+            "fps": 3.87,
+            "peak_mib": 121.5,
+            "bytes": 1587356,
+            "bitrate_kbps": 8465.9,
+            "y_psnr_db": 35.439,
+            "yuv_psnr_db": 36.986
+          }
+        ],
+        "x265-slow (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 60.1,
+            "fps": 1.5,
+            "peak_mib": 123.4,
+            "bytes": 5695177,
+            "bitrate_kbps": 30374.28,
+            "y_psnr_db": 43.68,
+            "yuv_psnr_db": 44.572
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 46.78,
+            "fps": 1.92,
+            "peak_mib": 121.6,
+            "bytes": 3569430,
+            "bitrate_kbps": 19036.96,
+            "y_psnr_db": 41.067,
+            "yuv_psnr_db": 42.037
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 38.84,
+            "fps": 2.32,
+            "peak_mib": 122.7,
+            "bytes": 2260978,
+            "bitrate_kbps": 12058.55,
+            "y_psnr_db": 38.132,
+            "yuv_psnr_db": 39.295
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 33.09,
+            "fps": 2.72,
+            "peak_mib": 121.5,
+            "bytes": 1440892,
+            "bitrate_kbps": 7684.76,
+            "y_psnr_db": 34.953,
+            "yuv_psnr_db": 36.505
+          }
+        ],
+        "x265-medium (MT)": [
+          {
+            "qp": 32,
+            "elapsed_s": 10.35,
+            "fps": 8.7,
+            "peak_mib": 143.0,
+            "bytes": 2463476,
+            "bitrate_kbps": 13138.54,
+            "y_psnr_db": 38.48,
+            "yuv_psnr_db": 39.681
+          }
+        ],
+        "edabk-fast (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 96.75,
+            "fps": 0.93,
+            "peak_mib": 15.0,
+            "bytes": 5788442,
+            "bitrate_kbps": 30871.69,
+            "y_psnr_db": 43.724,
+            "yuv_psnr_db": 44.67
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 76.93,
+            "fps": 1.17,
+            "peak_mib": 15.0,
+            "bytes": 3567423,
+            "bitrate_kbps": 19026.26,
+            "y_psnr_db": 41.168,
+            "yuv_psnr_db": 42.225
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 65.1,
+            "fps": 1.38,
+            "peak_mib": 15.1,
+            "bytes": 2194438,
+            "bitrate_kbps": 11703.67,
+            "y_psnr_db": 38.276,
+            "yuv_psnr_db": 39.58,
+            "hw_stats": {
+              "ctus": 21600,
+              "tu_calls": 22159496,
+              "tu_calls_per_ctu": 1025.9,
+              "max_tu_calls_per_ctu": 2040,
+              "rdoq_calls": 10645348,
+              "rdoq_calls_per_ctu": 492.84,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 55.19,
+            "fps": 1.63,
+            "peak_mib": 14.9,
+            "bytes": 1327740,
+            "bitrate_kbps": 7081.28,
+            "y_psnr_db": 35.164,
+            "yuv_psnr_db": 36.877
+          }
+        ],
+        "edabk-fast-t2x1-lf0 (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 94.57,
+            "fps": 0.95,
+            "peak_mib": 15.1,
+            "bytes": 5800235,
+            "bitrate_kbps": 30934.59,
+            "y_psnr_db": 43.724,
+            "yuv_psnr_db": 44.669
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 77.03,
+            "fps": 1.17,
+            "peak_mib": 15.1,
+            "bytes": 3577470,
+            "bitrate_kbps": 19079.84,
+            "y_psnr_db": 41.166,
+            "yuv_psnr_db": 42.224
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 65.33,
+            "fps": 1.38,
+            "peak_mib": 14.8,
+            "bytes": 2202778,
+            "bitrate_kbps": 11748.15,
+            "y_psnr_db": 38.274,
+            "yuv_psnr_db": 39.575,
+            "hw_stats": {
+              "ctus": 21600,
+              "tu_calls": 22210943,
+              "tu_calls_per_ctu": 1028.28,
+              "max_tu_calls_per_ctu": 2040,
+              "rdoq_calls": 10676234,
+              "rdoq_calls_per_ctu": 494.27,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 55.68,
+            "fps": 1.62,
+            "peak_mib": 15.0,
+            "bytes": 1334083,
+            "bitrate_kbps": 7115.11,
+            "y_psnr_db": 35.156,
+            "yuv_psnr_db": 36.867
+          }
+        ],
+        "edabk-fast-t2x2-lf0 (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 94.22,
+            "fps": 0.96,
+            "peak_mib": 15.2,
+            "bytes": 5824685,
+            "bitrate_kbps": 31064.99,
+            "y_psnr_db": 43.721,
+            "yuv_psnr_db": 44.667
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 78.65,
+            "fps": 1.14,
+            "peak_mib": 15.0,
+            "bytes": 3597285,
+            "bitrate_kbps": 19185.52,
+            "y_psnr_db": 41.16,
+            "yuv_psnr_db": 42.217
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 65.24,
+            "fps": 1.38,
+            "peak_mib": 15.0,
+            "bytes": 2218680,
+            "bitrate_kbps": 11832.96,
+            "y_psnr_db": 38.264,
+            "yuv_psnr_db": 39.566,
+            "hw_stats": {
+              "ctus": 21600,
+              "tu_calls": 22233209,
+              "tu_calls_per_ctu": 1029.32,
+              "max_tu_calls_per_ctu": 2040,
+              "rdoq_calls": 10723465,
+              "rdoq_calls_per_ctu": 496.46,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 55.56,
+            "fps": 1.62,
+            "peak_mib": 14.9,
+            "bytes": 1346010,
+            "bitrate_kbps": 7178.72,
+            "y_psnr_db": 35.139,
+            "yuv_psnr_db": 36.85
+          }
+        ]
+      },
+      "bdrate_vs_edabk": {
+        "x265-ultrafast (1T)": {
+          "bd_rate_y_pct": 39.87,
+          "bd_rate_yuv_pct": 34.69
+        },
+        "x265-medium (1T)": {
+          "bd_rate_y_pct": 13.02,
+          "bd_rate_yuv_pct": 12.79
+        },
+        "x265-slow (1T)": {
+          "bd_rate_y_pct": 9.32,
+          "bd_rate_yuv_pct": 9.96
+        },
+        "edabk-fast (1T)": {
+          "bd_rate_y_pct": 5.0,
+          "bd_rate_yuv_pct": 3.46
+        },
+        "edabk-fast-t2x1-lf0 (1T)": {
+          "bd_rate_y_pct": 5.4,
+          "bd_rate_yuv_pct": 3.88
+        },
+        "edabk-fast-t2x2-lf0 (1T)": {
+          "bd_rate_y_pct": 6.24,
+          "bd_rate_yuv_pct": 4.71
+        }
+      },
+      "reused_configs": [
+        "edabk-exact (1T)",
+        "x265-medium (1T)",
+        "x265-medium (MT)",
+        "x265-slow (1T)",
+        "x265-ultrafast (1T)"
+      ]
+    },
+    "KristenAndSara_720p60": {
+      "width": 1280,
+      "height": 720,
+      "fps": 60,
+      "frames": 90,
+      "configs": {
+        "edabk-exact (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 228.43,
+            "fps": 0.39,
+            "peak_mib": 53.6,
+            "bytes": 4188083,
+            "bitrate_kbps": 22336.44,
+            "y_psnr_db": 44.463,
+            "yuv_psnr_db": 45.331
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 201.41,
+            "fps": 0.45,
+            "peak_mib": 52.7,
+            "bytes": 2513548,
+            "bitrate_kbps": 13405.59,
+            "y_psnr_db": 42.115,
+            "yuv_psnr_db": 43.062
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 184.88,
+            "fps": 0.49,
+            "peak_mib": 51.9,
+            "bytes": 1520133,
+            "bitrate_kbps": 8107.38,
+            "y_psnr_db": 39.43,
+            "yuv_psnr_db": 40.572
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 172.79,
+            "fps": 0.52,
+            "peak_mib": 51.1,
+            "bytes": 917690,
+            "bitrate_kbps": 4894.35,
+            "y_psnr_db": 36.516,
+            "yuv_psnr_db": 38.018
+          }
+        ],
+        "x265-ultrafast (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 6.22,
+            "fps": 14.47,
+            "peak_mib": 122.1,
+            "bytes": 5612813,
+            "bitrate_kbps": 29935.0,
+            "y_psnr_db": 44.095,
+            "yuv_psnr_db": 45.063
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 5.35,
+            "fps": 16.82,
+            "peak_mib": 121.6,
+            "bytes": 3425782,
+            "bitrate_kbps": 18270.84,
+            "y_psnr_db": 41.557,
+            "yuv_psnr_db": 42.693
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 4.86,
+            "fps": 18.52,
+            "peak_mib": 119.9,
+            "bytes": 2138393,
+            "bitrate_kbps": 11404.76,
+            "y_psnr_db": 38.754,
+            "yuv_psnr_db": 40.127
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 4.52,
+            "fps": 19.91,
+            "peak_mib": 120.1,
+            "bytes": 1353385,
+            "bitrate_kbps": 7218.05,
+            "y_psnr_db": 35.878,
+            "yuv_psnr_db": 37.582
+          }
+        ],
+        "x265-medium (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 24.41,
+            "fps": 3.69,
+            "peak_mib": 121.7,
+            "bytes": 4796853,
+            "bitrate_kbps": 25583.22,
+            "y_psnr_db": 44.567,
+            "yuv_psnr_db": 45.434
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 20.59,
+            "fps": 4.37,
+            "peak_mib": 123.1,
+            "bytes": 2897696,
+            "bitrate_kbps": 15454.38,
+            "y_psnr_db": 42.203,
+            "yuv_psnr_db": 43.156
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 18.08,
+            "fps": 4.98,
+            "peak_mib": 121.7,
+            "bytes": 1830973,
+            "bitrate_kbps": 9765.19,
+            "y_psnr_db": 39.528,
+            "yuv_psnr_db": 40.643
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 16.24,
+            "fps": 5.54,
+            "peak_mib": 121.3,
+            "bytes": 1191962,
+            "bitrate_kbps": 6357.13,
+            "y_psnr_db": 36.664,
+            "yuv_psnr_db": 38.078
+          }
+        ],
+        "x265-slow (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 38.97,
+            "fps": 2.31,
+            "peak_mib": 121.9,
+            "bytes": 4296765,
+            "bitrate_kbps": 22916.08,
+            "y_psnr_db": 44.331,
+            "yuv_psnr_db": 45.195
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 30.29,
+            "fps": 2.97,
+            "peak_mib": 121.2,
+            "bytes": 2651995,
+            "bitrate_kbps": 14143.97,
+            "y_psnr_db": 41.934,
+            "yuv_psnr_db": 42.862
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 25.11,
+            "fps": 3.58,
+            "peak_mib": 122.9,
+            "bytes": 1674860,
+            "bitrate_kbps": 8932.59,
+            "y_psnr_db": 39.187,
+            "yuv_psnr_db": 40.273
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 21.47,
+            "fps": 4.19,
+            "peak_mib": 122.8,
+            "bytes": 1081361,
+            "bitrate_kbps": 5767.26,
+            "y_psnr_db": 36.188,
+            "yuv_psnr_db": 37.591
+          }
+        ],
+        "x265-medium (MT)": [
+          {
+            "qp": 32,
+            "elapsed_s": 7.12,
+            "fps": 12.64,
+            "peak_mib": 144.0,
+            "bytes": 1836658,
+            "bitrate_kbps": 9795.51,
+            "y_psnr_db": 39.526,
+            "yuv_psnr_db": 40.644
+          }
+        ],
+        "edabk-fast (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 93.1,
+            "fps": 0.97,
+            "peak_mib": 15.0,
+            "bytes": 4300662,
+            "bitrate_kbps": 22936.86,
+            "y_psnr_db": 44.365,
+            "yuv_psnr_db": 45.26
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 73.84,
+            "fps": 1.22,
+            "peak_mib": 15.0,
+            "bytes": 2598755,
+            "bitrate_kbps": 13860.03,
+            "y_psnr_db": 42.033,
+            "yuv_psnr_db": 43.027
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 61.58,
+            "fps": 1.46,
+            "peak_mib": 15.0,
+            "bytes": 1571500,
+            "bitrate_kbps": 8381.33,
+            "y_psnr_db": 39.345,
+            "yuv_psnr_db": 40.546,
+            "hw_stats": {
+              "ctus": 21600,
+              "tu_calls": 17081373,
+              "tu_calls_per_ctu": 790.8,
+              "max_tu_calls_per_ctu": 2032,
+              "rdoq_calls": 8005370,
+              "rdoq_calls_per_ctu": 370.62,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 51.7,
+            "fps": 1.74,
+            "peak_mib": 14.8,
+            "bytes": 948810,
+            "bitrate_kbps": 5060.32,
+            "y_psnr_db": 36.434,
+            "yuv_psnr_db": 37.983
+          }
+        ],
+        "edabk-fast-t2x1-lf0 (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 93.38,
+            "fps": 0.96,
+            "peak_mib": 15.2,
+            "bytes": 4323087,
+            "bitrate_kbps": 23056.46,
+            "y_psnr_db": 44.362,
+            "yuv_psnr_db": 45.256
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 74.29,
+            "fps": 1.21,
+            "peak_mib": 15.1,
+            "bytes": 2615835,
+            "bitrate_kbps": 13951.12,
+            "y_psnr_db": 42.029,
+            "yuv_psnr_db": 43.019
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 62.23,
+            "fps": 1.45,
+            "peak_mib": 15.1,
+            "bytes": 1586066,
+            "bitrate_kbps": 8459.02,
+            "y_psnr_db": 39.346,
+            "yuv_psnr_db": 40.541,
+            "hw_stats": {
+              "ctus": 21600,
+              "tu_calls": 17135830,
+              "tu_calls_per_ctu": 793.33,
+              "max_tu_calls_per_ctu": 2036,
+              "rdoq_calls": 8045331,
+              "rdoq_calls_per_ctu": 372.47,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 51.7,
+            "fps": 1.74,
+            "peak_mib": 14.9,
+            "bytes": 960480,
+            "bitrate_kbps": 5122.56,
+            "y_psnr_db": 36.429,
+            "yuv_psnr_db": 37.972
+          }
+        ],
+        "edabk-fast-t2x2-lf0 (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 93.46,
+            "fps": 0.96,
+            "peak_mib": 14.9,
+            "bytes": 4345711,
+            "bitrate_kbps": 23177.13,
+            "y_psnr_db": 44.363,
+            "yuv_psnr_db": 45.256
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 74.11,
+            "fps": 1.21,
+            "peak_mib": 15.0,
+            "bytes": 2633765,
+            "bitrate_kbps": 14046.75,
+            "y_psnr_db": 42.027,
+            "yuv_psnr_db": 43.016
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 62.12,
+            "fps": 1.45,
+            "peak_mib": 15.0,
+            "bytes": 1601757,
+            "bitrate_kbps": 8542.7,
+            "y_psnr_db": 39.341,
+            "yuv_psnr_db": 40.533,
+            "hw_stats": {
+              "ctus": 21600,
+              "tu_calls": 17226425,
+              "tu_calls_per_ctu": 797.52,
+              "max_tu_calls_per_ctu": 2036,
+              "rdoq_calls": 8099398,
+              "rdoq_calls_per_ctu": 374.97,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 52.06,
+            "fps": 1.73,
+            "peak_mib": 14.9,
+            "bytes": 972021,
+            "bitrate_kbps": 5184.11,
+            "y_psnr_db": 36.421,
+            "yuv_psnr_db": 37.96
+          }
+        ]
+      },
+      "bdrate_vs_edabk": {
+        "x265-ultrafast (1T)": {
+          "bd_rate_y_pct": 54.8,
+          "bd_rate_yuv_pct": 50.27
+        },
+        "x265-medium (1T)": {
+          "bd_rate_y_pct": 16.99,
+          "bd_rate_yuv_pct": 17.13
+        },
+        "x265-slow (1T)": {
+          "bd_rate_y_pct": 12.89,
+          "bd_rate_yuv_pct": 13.84
+        },
+        "edabk-fast (1T)": {
+          "bd_rate_y_pct": 5.0,
+          "bd_rate_yuv_pct": 4.09
+        },
+        "edabk-fast-t2x1-lf0 (1T)": {
+          "bd_rate_y_pct": 5.91,
+          "bd_rate_yuv_pct": 5.09
+        },
+        "edabk-fast-t2x2-lf0 (1T)": {
+          "bd_rate_y_pct": 6.9,
+          "bd_rate_yuv_pct": 6.11
+        }
+      },
+      "reused_configs": [
+        "edabk-exact (1T)",
+        "x265-medium (1T)",
+        "x265-medium (MT)",
+        "x265-slow (1T)",
+        "x265-ultrafast (1T)"
+      ]
+    },
+    "PedestrianArea_1080p25": {
+      "width": 1920,
+      "height": 1080,
+      "fps": 25,
+      "frames": 90,
+      "configs": {
+        "edabk-exact (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 783.38,
+            "fps": 0.11,
+            "peak_mib": 117.1,
+            "bytes": 8517066,
+            "bitrate_kbps": 18926.81,
+            "y_psnr_db": 43.036,
+            "yuv_psnr_db": 44.181
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 657.76,
+            "fps": 0.14,
+            "peak_mib": 114.7,
+            "bytes": 4312398,
+            "bitrate_kbps": 9583.11,
+            "y_psnr_db": 41.186,
+            "yuv_psnr_db": 42.237
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 611.56,
+            "fps": 0.15,
+            "peak_mib": 112.0,
+            "bytes": 2358468,
+            "bitrate_kbps": 5241.04,
+            "y_psnr_db": 39.248,
+            "yuv_psnr_db": 40.342
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 577.44,
+            "fps": 0.16,
+            "peak_mib": 108.2,
+            "bytes": 1348763,
+            "bitrate_kbps": 2997.25,
+            "y_psnr_db": 37.076,
+            "yuv_psnr_db": 38.399
+          }
+        ],
+        "x265-ultrafast (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 19.56,
+            "fps": 4.6,
+            "peak_mib": 203.7,
+            "bytes": 11175725,
+            "bitrate_kbps": 24834.94,
+            "y_psnr_db": 43.133,
+            "yuv_psnr_db": 44.308
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 16.08,
+            "fps": 5.6,
+            "peak_mib": 202.3,
+            "bytes": 5320798,
+            "bitrate_kbps": 11824.0,
+            "y_psnr_db": 41.09,
+            "yuv_psnr_db": 42.249
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 14.51,
+            "fps": 6.2,
+            "peak_mib": 199.1,
+            "bytes": 2925525,
+            "bitrate_kbps": 6501.17,
+            "y_psnr_db": 39.12,
+            "yuv_psnr_db": 40.326
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 13.35,
+            "fps": 6.74,
+            "peak_mib": 198.8,
+            "bytes": 1733014,
+            "bitrate_kbps": 3851.14,
+            "y_psnr_db": 37.039,
+            "yuv_psnr_db": 38.388
+          }
+        ],
+        "x265-medium (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 77.93,
+            "fps": 1.15,
+            "peak_mib": 203.5,
+            "bytes": 10547150,
+            "bitrate_kbps": 23438.11,
+            "y_psnr_db": 43.317,
+            "yuv_psnr_db": 44.437
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 61.83,
+            "fps": 1.46,
+            "peak_mib": 202.6,
+            "bytes": 5025959,
+            "bitrate_kbps": 11168.8,
+            "y_psnr_db": 41.326,
+            "yuv_psnr_db": 42.396
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 54.34,
+            "fps": 1.66,
+            "peak_mib": 199.6,
+            "bytes": 2809207,
+            "bitrate_kbps": 6242.68,
+            "y_psnr_db": 39.389,
+            "yuv_psnr_db": 40.483
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 48.54,
+            "fps": 1.85,
+            "peak_mib": 199.1,
+            "bytes": 1687435,
+            "bitrate_kbps": 3749.86,
+            "y_psnr_db": 37.245,
+            "yuv_psnr_db": 38.501
+          }
+        ],
+        "x265-slow (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 135.04,
+            "fps": 0.67,
+            "peak_mib": 203.2,
+            "bytes": 8331033,
+            "bitrate_kbps": 18513.41,
+            "y_psnr_db": 42.905,
+            "yuv_psnr_db": 44.041
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 92.44,
+            "fps": 0.97,
+            "peak_mib": 202.9,
+            "bytes": 4333101,
+            "bitrate_kbps": 9629.11,
+            "y_psnr_db": 41.038,
+            "yuv_psnr_db": 42.075
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 75.13,
+            "fps": 1.2,
+            "peak_mib": 202.2,
+            "bytes": 2450658,
+            "bitrate_kbps": 5445.91,
+            "y_psnr_db": 39.062,
+            "yuv_psnr_db": 40.103
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 64.38,
+            "fps": 1.4,
+            "peak_mib": 199.3,
+            "bytes": 1479020,
+            "bitrate_kbps": 3286.71,
+            "y_psnr_db": 36.841,
+            "yuv_psnr_db": 38.065
+          }
+        ],
+        "x265-medium (MT)": [
+          {
+            "qp": 32,
+            "elapsed_s": 23.07,
+            "fps": 3.9,
+            "peak_mib": 229.1,
+            "bytes": 2818708,
+            "bitrate_kbps": 6263.8,
+            "y_psnr_db": 39.388,
+            "yuv_psnr_db": 40.484
+          }
+        ],
+        "edabk-fast (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 248.08,
+            "fps": 0.36,
+            "peak_mib": 24.8,
+            "bytes": 8600929,
+            "bitrate_kbps": 19113.18,
+            "y_psnr_db": 42.929,
+            "yuv_psnr_db": 44.112
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 181.39,
+            "fps": 0.5,
+            "peak_mib": 24.6,
+            "bytes": 4408612,
+            "bitrate_kbps": 9796.92,
+            "y_psnr_db": 41.094,
+            "yuv_psnr_db": 42.201
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 141.44,
+            "fps": 0.64,
+            "peak_mib": 24.6,
+            "bytes": 2418383,
+            "bitrate_kbps": 5374.18,
+            "y_psnr_db": 39.16,
+            "yuv_psnr_db": 40.318,
+            "hw_stats": {
+              "ctus": 45900,
+              "tu_calls": 44180197,
+              "tu_calls_per_ctu": 962.53,
+              "max_tu_calls_per_ctu": 2016,
+              "rdoq_calls": 17009067,
+              "rdoq_calls_per_ctu": 370.57,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 113.68,
+            "fps": 0.79,
+            "peak_mib": 24.6,
+            "bytes": 1381808,
+            "bitrate_kbps": 3070.68,
+            "y_psnr_db": 36.999,
+            "yuv_psnr_db": 38.364
+          }
+        ],
+        "edabk-fast-t2x1-lf0 (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 247.02,
+            "fps": 0.36,
+            "peak_mib": 24.8,
+            "bytes": 8610663,
+            "bitrate_kbps": 19134.81,
+            "y_psnr_db": 42.928,
+            "yuv_psnr_db": 44.112
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 181.35,
+            "fps": 0.5,
+            "peak_mib": 24.7,
+            "bytes": 4417316,
+            "bitrate_kbps": 9816.26,
+            "y_psnr_db": 41.094,
+            "yuv_psnr_db": 42.2
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 141.32,
+            "fps": 0.64,
+            "peak_mib": 24.5,
+            "bytes": 2424944,
+            "bitrate_kbps": 5388.76,
+            "y_psnr_db": 39.159,
+            "yuv_psnr_db": 40.318,
+            "hw_stats": {
+              "ctus": 45900,
+              "tu_calls": 44256216,
+              "tu_calls_per_ctu": 964.19,
+              "max_tu_calls_per_ctu": 2016,
+              "rdoq_calls": 17035498,
+              "rdoq_calls_per_ctu": 371.14,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 113.78,
+            "fps": 0.79,
+            "peak_mib": 24.6,
+            "bytes": 1387907,
+            "bitrate_kbps": 3084.24,
+            "y_psnr_db": 36.999,
+            "yuv_psnr_db": 38.363
+          }
+        ],
+        "edabk-fast-t2x2-lf0 (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 248.29,
+            "fps": 0.36,
+            "peak_mib": 24.7,
+            "bytes": 8632934,
+            "bitrate_kbps": 19184.3,
+            "y_psnr_db": 42.928,
+            "yuv_psnr_db": 44.112
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 181.61,
+            "fps": 0.5,
+            "peak_mib": 24.6,
+            "bytes": 4437075,
+            "bitrate_kbps": 9860.17,
+            "y_psnr_db": 41.093,
+            "yuv_psnr_db": 42.199
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 141.67,
+            "fps": 0.64,
+            "peak_mib": 24.5,
+            "bytes": 2442127,
+            "bitrate_kbps": 5426.95,
+            "y_psnr_db": 39.156,
+            "yuv_psnr_db": 40.314,
+            "hw_stats": {
+              "ctus": 45900,
+              "tu_calls": 44422054,
+              "tu_calls_per_ctu": 967.8,
+              "max_tu_calls_per_ctu": 2016,
+              "rdoq_calls": 17145131,
+              "rdoq_calls_per_ctu": 373.53,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 114.15,
+            "fps": 0.79,
+            "peak_mib": 24.5,
+            "bytes": 1401158,
+            "bitrate_kbps": 3113.68,
+            "y_psnr_db": 36.992,
+            "yuv_psnr_db": 38.357
+          }
+        ]
+      },
+      "bdrate_vs_edabk": {
+        "x265-ultrafast (1T)": {
+          "bd_rate_y_pct": 28.03,
+          "bd_rate_yuv_pct": 24.53
+        },
+        "x265-medium (1T)": {
+          "bd_rate_y_pct": 13.65,
+          "bd_rate_yuv_pct": 13.51
+        },
+        "x265-slow (1T)": {
+          "bd_rate_y_pct": 7.95,
+          "bd_rate_yuv_pct": 8.92
+        },
+        "edabk-fast (1T)": {
+          "bd_rate_y_pct": 5.16,
+          "bd_rate_yuv_pct": 3.41
+        },
+        "edabk-fast-t2x1-lf0 (1T)": {
+          "bd_rate_y_pct": 5.44,
+          "bd_rate_yuv_pct": 3.68
+        },
+        "edabk-fast-t2x2-lf0 (1T)": {
+          "bd_rate_y_pct": 6.14,
+          "bd_rate_yuv_pct": 4.36
+        }
+      },
+      "reused_configs": [
+        "edabk-exact (1T)",
+        "x265-medium (1T)",
+        "x265-medium (MT)",
+        "x265-slow (1T)",
+        "x265-ultrafast (1T)"
+      ]
+    },
+    "Tractor_1080p25": {
+      "width": 1920,
+      "height": 1080,
+      "fps": 25,
+      "frames": 90,
+      "configs": {
+        "edabk-exact (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 713.61,
+            "fps": 0.13,
+            "peak_mib": 117.8,
+            "bytes": 17000194,
+            "bitrate_kbps": 37778.21,
+            "y_psnr_db": 43.118,
+            "yuv_psnr_db": 43.46
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 578.25,
+            "fps": 0.16,
+            "peak_mib": 117.0,
+            "bytes": 9663771,
+            "bitrate_kbps": 21475.05,
+            "y_psnr_db": 40.543,
+            "yuv_psnr_db": 40.765
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 502.53,
+            "fps": 0.18,
+            "peak_mib": 115.9,
+            "bytes": 5619933,
+            "bitrate_kbps": 12488.74,
+            "y_psnr_db": 37.856,
+            "yuv_psnr_db": 38.171
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 454.56,
+            "fps": 0.2,
+            "peak_mib": 114.1,
+            "bytes": 3270531,
+            "bitrate_kbps": 7267.85,
+            "y_psnr_db": 35.055,
+            "yuv_psnr_db": 35.664
+          }
+        ],
+        "x265-ultrafast (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 19.32,
+            "fps": 4.66,
+            "peak_mib": 203.0,
+            "bytes": 19735664,
+            "bitrate_kbps": 43857.03,
+            "y_psnr_db": 43.06,
+            "yuv_psnr_db": 43.448
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 16.39,
+            "fps": 5.49,
+            "peak_mib": 202.4,
+            "bytes": 11173589,
+            "bitrate_kbps": 24830.2,
+            "y_psnr_db": 40.45,
+            "yuv_psnr_db": 40.744
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 14.8,
+            "fps": 6.08,
+            "peak_mib": 202.6,
+            "bytes": 6524314,
+            "bitrate_kbps": 14498.48,
+            "y_psnr_db": 37.75,
+            "yuv_psnr_db": 38.152
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 13.62,
+            "fps": 6.61,
+            "peak_mib": 199.2,
+            "bytes": 3885316,
+            "bitrate_kbps": 8634.04,
+            "y_psnr_db": 35.026,
+            "yuv_psnr_db": 35.678
+          }
+        ],
+        "x265-medium (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 80.14,
+            "fps": 1.12,
+            "peak_mib": 203.9,
+            "bytes": 19178217,
+            "bitrate_kbps": 42618.26,
+            "y_psnr_db": 43.305,
+            "yuv_psnr_db": 43.661
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 66.79,
+            "fps": 1.35,
+            "peak_mib": 202.9,
+            "bytes": 10821855,
+            "bitrate_kbps": 24048.57,
+            "y_psnr_db": 40.699,
+            "yuv_psnr_db": 40.947
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 57.28,
+            "fps": 1.57,
+            "peak_mib": 202.4,
+            "bytes": 6344254,
+            "bitrate_kbps": 14098.34,
+            "y_psnr_db": 38.016,
+            "yuv_psnr_db": 38.348
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 49.98,
+            "fps": 1.8,
+            "peak_mib": 199.6,
+            "bytes": 3805073,
+            "bitrate_kbps": 8455.72,
+            "y_psnr_db": 35.246,
+            "yuv_psnr_db": 35.828
+          }
+        ],
+        "x265-slow (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 139.83,
+            "fps": 0.64,
+            "peak_mib": 203.4,
+            "bytes": 16687210,
+            "bitrate_kbps": 37082.69,
+            "y_psnr_db": 42.973,
+            "yuv_psnr_db": 43.304
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 106.39,
+            "fps": 0.85,
+            "peak_mib": 202.8,
+            "bytes": 9566888,
+            "bitrate_kbps": 21259.75,
+            "y_psnr_db": 40.39,
+            "yuv_psnr_db": 40.598
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 85.12,
+            "fps": 1.06,
+            "peak_mib": 202.2,
+            "bytes": 5569122,
+            "bitrate_kbps": 12375.83,
+            "y_psnr_db": 37.654,
+            "yuv_psnr_db": 37.936
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 70.46,
+            "fps": 1.28,
+            "peak_mib": 199.3,
+            "bytes": 3276002,
+            "bitrate_kbps": 7280.0,
+            "y_psnr_db": 34.825,
+            "yuv_psnr_db": 35.368
+          }
+        ],
+        "x265-medium (MT)": [
+          {
+            "qp": 32,
+            "elapsed_s": 24.18,
+            "fps": 3.72,
+            "peak_mib": 232.6,
+            "bytes": 6354470,
+            "bitrate_kbps": 14121.04,
+            "y_psnr_db": 38.016,
+            "yuv_psnr_db": 38.35
+          }
+        ],
+        "edabk-fast (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 228.79,
+            "fps": 0.39,
+            "peak_mib": 25.0,
+            "bytes": 17115746,
+            "bitrate_kbps": 38034.99,
+            "y_psnr_db": 43.05,
+            "yuv_psnr_db": 43.39
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 186.12,
+            "fps": 0.48,
+            "peak_mib": 24.9,
+            "bytes": 9754602,
+            "bitrate_kbps": 21676.89,
+            "y_psnr_db": 40.485,
+            "yuv_psnr_db": 40.699
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 157.02,
+            "fps": 0.57,
+            "peak_mib": 24.8,
+            "bytes": 5670326,
+            "bitrate_kbps": 12600.72,
+            "y_psnr_db": 37.811,
+            "yuv_psnr_db": 38.102,
+            "hw_stats": {
+              "ctus": 45900,
+              "tu_calls": 73101740,
+              "tu_calls_per_ctu": 1592.63,
+              "max_tu_calls_per_ctu": 2036,
+              "rdoq_calls": 41285392,
+              "rdoq_calls_per_ctu": 899.46,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 132.78,
+            "fps": 0.68,
+            "peak_mib": 24.6,
+            "bytes": 3284906,
+            "bitrate_kbps": 7299.79,
+            "y_psnr_db": 35.011,
+            "yuv_psnr_db": 35.578
+          }
+        ],
+        "edabk-fast-t2x1-lf0 (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 227.69,
+            "fps": 0.4,
+            "peak_mib": 25.1,
+            "bytes": 17142795,
+            "bitrate_kbps": 38095.1,
+            "y_psnr_db": 43.049,
+            "yuv_psnr_db": 43.389
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 184.61,
+            "fps": 0.49,
+            "peak_mib": 24.9,
+            "bytes": 9776849,
+            "bitrate_kbps": 21726.33,
+            "y_psnr_db": 40.484,
+            "yuv_psnr_db": 40.697
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 157.04,
+            "fps": 0.57,
+            "peak_mib": 24.8,
+            "bytes": 5689566,
+            "bitrate_kbps": 12643.48,
+            "y_psnr_db": 37.81,
+            "yuv_psnr_db": 38.1,
+            "hw_stats": {
+              "ctus": 45900,
+              "tu_calls": 73161556,
+              "tu_calls_per_ctu": 1593.93,
+              "max_tu_calls_per_ctu": 2028,
+              "rdoq_calls": 41340673,
+              "rdoq_calls_per_ctu": 900.67,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 132.79,
+            "fps": 0.68,
+            "peak_mib": 24.6,
+            "bytes": 3300801,
+            "bitrate_kbps": 7335.11,
+            "y_psnr_db": 35.006,
+            "yuv_psnr_db": 35.575
+          }
+        ],
+        "edabk-fast-t2x2-lf0 (1T)": [
+          {
+            "qp": 22,
+            "elapsed_s": 226.71,
+            "fps": 0.4,
+            "peak_mib": 25.2,
+            "bytes": 17171766,
+            "bitrate_kbps": 38159.48,
+            "y_psnr_db": 43.049,
+            "yuv_psnr_db": 43.389
+          },
+          {
+            "qp": 27,
+            "elapsed_s": 183.03,
+            "fps": 0.49,
+            "peak_mib": 24.9,
+            "bytes": 9802873,
+            "bitrate_kbps": 21784.16,
+            "y_psnr_db": 40.483,
+            "yuv_psnr_db": 40.697
+          },
+          {
+            "qp": 32,
+            "elapsed_s": 156.74,
+            "fps": 0.57,
+            "peak_mib": 24.8,
+            "bytes": 5709938,
+            "bitrate_kbps": 12688.75,
+            "y_psnr_db": 37.808,
+            "yuv_psnr_db": 38.098,
+            "hw_stats": {
+              "ctus": 45900,
+              "tu_calls": 73220175,
+              "tu_calls_per_ctu": 1595.21,
+              "max_tu_calls_per_ctu": 2032,
+              "rdoq_calls": 41400928,
+              "rdoq_calls_per_ctu": 901.98,
+              "cabac_est_calls": 0,
+              "cabac_est_calls_per_ctu": 0.0,
+              "cabac_estbit_calls": 0,
+              "cabac_estbit_calls_per_ctu": 0.0
+            }
+          },
+          {
+            "qp": 37,
+            "elapsed_s": 132.31,
+            "fps": 0.68,
+            "peak_mib": 24.7,
+            "bytes": 3317264,
+            "bitrate_kbps": 7371.7,
+            "y_psnr_db": 35.001,
+            "yuv_psnr_db": 35.569
+          }
+        ]
+      },
+      "bdrate_vs_edabk": {
+        "x265-ultrafast (1T)": {
+          "bd_rate_y_pct": 18.3,
+          "bd_rate_yuv_pct": 16.59
+        },
+        "x265-medium (1T)": {
+          "bd_rate_y_pct": 9.24,
+          "bd_rate_yuv_pct": 8.73
+        },
+        "x265-slow (1T)": {
+          "bd_rate_y_pct": 2.74,
+          "bd_rate_yuv_pct": 3.38
+        },
+        "edabk-fast (1T)": {
+          "bd_rate_y_pct": 1.92,
+          "bd_rate_yuv_pct": 2.34
+        },
+        "edabk-fast-t2x1-lf0 (1T)": {
+          "bd_rate_y_pct": 2.25,
+          "bd_rate_yuv_pct": 2.67
+        },
+        "edabk-fast-t2x2-lf0 (1T)": {
+          "bd_rate_y_pct": 2.62,
+          "bd_rate_yuv_pct": 3.03
+        }
+      },
+      "reused_configs": [
+        "edabk-exact (1T)",
+        "x265-medium (1T)",
+        "x265-medium (MT)",
+        "x265-slow (1T)",
+        "x265-ultrafast (1T)"
+      ]
+    }
+  },
+  "summary": {
+    "avg_bdrate_vs_edabk": {
+      "x265-ultrafast (1T)": {
+        "avg_bd_rate_y_pct": 35.25,
+        "avg_bd_rate_yuv_pct": 31.52
+      },
+      "x265-medium (1T)": {
+        "avg_bd_rate_y_pct": 13.22,
+        "avg_bd_rate_yuv_pct": 13.04
+      },
+      "x265-slow (1T)": {
+        "avg_bd_rate_y_pct": 8.22,
+        "avg_bd_rate_yuv_pct": 9.03
+      },
+      "edabk-fast (1T)": {
+        "avg_bd_rate_y_pct": 4.27,
+        "avg_bd_rate_yuv_pct": 3.33
+      },
+      "edabk-fast-t2x1-lf0 (1T)": {
+        "avg_bd_rate_y_pct": 4.75,
+        "avg_bd_rate_yuv_pct": 3.83
+      },
+      "edabk-fast-t2x2-lf0 (1T)": {
+        "avg_bd_rate_y_pct": 5.47,
+        "avg_bd_rate_yuv_pct": 4.55
+      }
+    }
+  },
+  "runner_env": {
+    "FourPeople_720p60": [
+      "commit_sha=f4afb8b26d907017098f0d91ac63134c00cd61e1",
+      "runner_os=Linux runnervm5g69j 7.0.0-1020-azure #21-Ubuntu SMP PREEMPT Tue Oct 27 22:34:38 UTC 2026 x86_64 GNU/Linux",
+      "Architecture:                            x86_64",
+      "CPU(s):                                  4",
+      "On-line CPU(s) list:                     0-3",
+      "Model name:                              AMD EPYC 9V74 80-Core Processor",
+      "Thread(s) per core:                      2",
+      "Core(s) per socket:                      2",
+      "Socket(s):                               1",
+      "NUMA node0 CPU(s):                       0-3",
+      "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+      "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "built with gcc 15 (Ubuntu 15.2.0-13ubuntu3)"
+    ],
+    "KristenAndSara_720p60": [
+      "commit_sha=f4afb8b26d907017098f0d91ac63134c00cd61e1",
+      "runner_os=Linux runnervm5g69j 7.0.0-1020-azure #21-Ubuntu SMP PREEMPT Tue Oct 27 22:34:38 UTC 2026 x86_64 GNU/Linux",
+      "Architecture:                            x86_64",
+      "CPU(s):                                  4",
+      "On-line CPU(s) list:                     0-3",
+      "Model name:                              INTEL(R) XEON(R) PLATINUM 8573C",
+      "Thread(s) per core:                      2",
+      "Core(s) per socket:                      2",
+      "Socket(s):                               1",
+      "CPU(s) scaling MHz:                      130%",
+      "NUMA node0 CPU(s):                       0-3",
+      "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+      "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "built with gcc 15 (Ubuntu 15.2.0-13ubuntu3)"
+    ],
+    "PedestrianArea_1080p25": [
+      "commit_sha=f4afb8b26d907017098f0d91ac63134c00cd61e1",
+      "runner_os=Linux runnervm5g69j 7.0.0-1020-azure #21-Ubuntu SMP PREEMPT Tue Oct 27 22:34:38 UTC 2026 x86_64 GNU/Linux",
+      "Architecture:                            x86_64",
+      "CPU(s):                                  4",
+      "On-line CPU(s) list:                     0-3",
+      "Model name:                              INTEL(R) XEON(R) PLATINUM 8573C",
+      "Thread(s) per core:                      2",
+      "Core(s) per socket:                      2",
+      "Socket(s):                               1",
+      "CPU(s) scaling MHz:                      128%",
+      "NUMA node0 CPU(s):                       0-3",
+      "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+      "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "built with gcc 15 (Ubuntu 15.2.0-13ubuntu3)"
+    ],
+    "Tractor_1080p25": [
+      "commit_sha=f4afb8b26d907017098f0d91ac63134c00cd61e1",
+      "runner_os=Linux runnervm5g69j 7.0.0-1020-azure #21-Ubuntu SMP PREEMPT Tue Oct 27 22:34:38 UTC 2026 x86_64 GNU/Linux",
+      "Architecture:                            x86_64",
+      "CPU(s):                                  4",
+      "On-line CPU(s) list:                     0-3",
+      "Model name:                              Intel(R) Xeon(R) 6973P-C",
+      "Thread(s) per core:                      2",
+      "Core(s) per socket:                      2",
+      "Socket(s):                               1",
+      "CPU(s) scaling MHz:                      162%",
+      "NUMA node0 CPU(s):                       0-3",
+      "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+      "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "built with gcc 15 (Ubuntu 15.2.0-13ubuntu3)"
+    ]
+  }
+}
