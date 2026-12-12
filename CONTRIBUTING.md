@@ -40,7 +40,7 @@ Quy trình bàn giao theo 3 mốc đồng bộ (áp dụng cho giai đoạn FPGA
 |---|---|---|
 | Sync 1 | Khóa tag `gen1-golden-model` | `@ngvanhoi` đóng `Gen 1` sau xác nhận `full_90f`; `@nbaduc311` lấy tag này làm chuẩn mô phỏng QuestaSim / Vivado cho các khối RTL độc lập (CABAC, 2D Transform và Quant/Dequant). |
 | Sync 2 | Khóa tag `gen2-all-intra-ip` và xong các khối RTL lõi | `@ngvanhoi` bàn giao tag `gen2-all-intra-ip` (hoàn tất `M2`); `@nbaduc311` dùng tag này để chốt đặc tả `ARM-PL/DDR`, trích xuất bộ golden test vector 6 khối, và ghép cùng CABAC RTL, Transform/Quant RTL thành 1 nhân Tile. |
-| Sync 3 | Hoàn thành 1 nhân Tile qua `TAppDecoderStatic` và P&R | Hai bên rà soát chung diện tích/tần số 1 nhân (2 hoặc 4 nhân Tile trên ZCU104) và bản đồ thanh ghi cuối; `@nbaduc311` tiếp tục tích hợp ARM PS Driver, DMA và nghiệm thu trên board thật. |
+| Sync 3 | Hoàn thành 1 nhân Tile qua `TAppDecoderStatic` và P&R | Hai bên rà soát chung diện tích/tần số 1 nhân (2 hoặc 4 nhân Tile trên ZCU104) và bản đồ thanh ghi cuối; `@nbaduc311` tiếp tục tích hợp ARM PS Driver, DMA và kiểm thử trên board thật. |
 
 ## 4. Tiêu chuẩn commit và quy định PR
 

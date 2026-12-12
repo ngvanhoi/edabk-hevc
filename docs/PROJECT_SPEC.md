@@ -124,7 +124,7 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 | Đạt timing CABAC (`250-300 MHz`, `II = 1`) | Viết RTL tay (SystemVerilog) cho khối CABAC để tránh giới hạn vòng renormalization của HLS. |
 | Băng thông DDR4 ở Inter (`Gen 3` và `Gen 4`) | Dùng Search Window Cache trên URAM/BRAM để tái sử dụng vùng tìm kiếm giữa các CTU liền kề. |
 
-## 5. Yêu cầu kiểm chứng và nghiệm thu (`VER`)
+## 5. Yêu cầu kiểm chứng và đánh giá (`VER`)
 
 ### `VER-01`: Tiêu chí kiểm chứng phần mềm
 
@@ -138,8 +138,8 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 
 ### `VER-02`: Điều kiện chuyển sang phần cứng
 
-| Mã điều kiện | Điều kiện khóa trước khi triển khai RTL/Hybrid | Yêu cầu nghiệm thu |
+| Mã điều kiện | Điều kiện khóa trước khi triển khai RTL/Hybrid | Tiêu chí đạt |
 |---|---|---|
 | `VER-02.1` | Chốt Golden Model C++ | Cố định thuật toán, độ rộng bit và vượt qua trọn bộ `VER-01` trên tập `full_90f`. |
-| `VER-02.2` | Khóa đặc tả giao diện `ARM-PL/DDR` | Hoàn thiện bản đồ thanh ghi điều khiển, định dạng descriptor Y/Cb/Cr, quy tắc stride/alignment, trạng thái phiên làm việc và xử lý lỗi/thử lại frame. |
+| `VER-02.2` | Hoàn thiện đặc tả giao diện `ARM-PL/DDR` | Hoàn thiện bản đồ thanh ghi điều khiển, định dạng descriptor Y/Cb/Cr, quy tắc stride/alignment, trạng thái phiên làm việc và xử lý lỗi/thử lại frame. |
 | `VER-02.3` | Mô phỏng đối chiếu từng khối (cosim) | Xuất bộ golden test vector từ Golden Model C++ theo từng tầng (`PreAnalysis -> RMD -> Intra/Inter -> TQ -> DBF -> SAO -> CABAC`) và xác minh khớp từng bit/byte trên QuestaSim / Vivado kết hợp `TAppDecoderStatic`. |
