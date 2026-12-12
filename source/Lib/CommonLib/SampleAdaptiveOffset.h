@@ -82,6 +82,16 @@ public:
                    PelBuf                  res,
                    const SaoBoundaryAvail& avail);
 
+  static void offsetSubBlock(Int                     channelBitDepth,
+                             Int                     typeIdx,
+                             const Int*              offset,
+                             CPelBuf                 srcWindow,
+                             Position                srcWindowOrig,
+                             PelBuf                  dstPlane,
+                             const Area&             ctuCompArea,
+                             const Area&             subCompArea,
+                             const SaoBoundaryAvail& avail);
+
   Int getMergeList(const Picture& pic,
                    Int            ctuRsAddr,
                    SAOBlkParam*   blkParams,

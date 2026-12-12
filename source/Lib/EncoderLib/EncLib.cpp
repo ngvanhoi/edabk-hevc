@@ -13,6 +13,7 @@
 #include "CommonLib/ParameterSets.h"
 #include "CommonLib/RdCost.h"
 #include "CommonLib/TrQuant.h"
+#include "CtuStreamPipeline.h"
 #include "EncCu.h"
 #include "EncGOP.h"
 #include "EncSampleAdaptiveOffset.h"
@@ -121,18 +122,9 @@ void copyFrameToOrgPlanes(const std::array<CPelBuf, MAX_NUM_COMPONENT>& src, Pic
 
 void copyRecPlanesToOutput(const Picture& src, Picture& dst)
 {
-  const SequenceParams& sps = src.slice(0).sps;
-  const PictureParams&  pps = src.slice(0).pps;
-  const bool sameShape = (dst.picWidth == src.picWidth &&
-                          dst.picHeight == src.picHeight &&
-                          dst.chromaFormat == src.chromaFormat &&
-                          dst.numCtus == src.numCtus &&
-                          !dst.recPlanes[COMPONENT_Y].data.empty());
-  if (!sameShape)
-  {
-    dst.create(sps, pps);
-  }
-  dst.slices = src.slices;
+  dst.prepareReconOutputFrom(src);
+  dst.slices      = src.slices;
+  dst.ctuSliceIdx = src.ctuSliceIdx;
   const Int numComps = static_cast<Int>(getNumberValidComponents(src.chromaFormat));
   for (Int c = 0; c < numComps; ++c)
   {
@@ -357,6 +349,7 @@ struct EncLib::Impl
   Int                      staticRateTableQp = -1;
   std::unique_ptr<EncCu>     encCu;
   std::unique_ptr<FlatEncCu> flatEncCu;
+  std::unique_ptr<CtuStreamPipeline> ctuStreamPipeline;
   EncSampleAdaptiveOffset sao;
   EncSlice                encSlice;
   EncGOP                  encGop;
@@ -628,6 +621,11 @@ bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
       }
     }
   }
+  if (cfg.mode == EncMode::Fast && cfg.useSAO && cfg.testSAODisableAtPictureLevel)
+  {
+    errMsg = "TestSAODisableAtPictureLevel=1 with SAO=1 requires 2-pass picture-level SAO and is unsupported in --mode=fast; use --mode=exact or set --TestSAODisableAtPictureLevel=0";
+    return false;
+  }
   return true;
 }
 
@@ -666,6 +664,9 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
   {
     m_impl->flatEncCu = std::make_unique<FlatEncCu>(m_impl->trQuant, m_impl->staticRateTable, true);
     m_impl->staticRateTableQp = -1;
+    m_impl->ctuStreamPipeline = std::make_unique<CtuStreamPipeline>();
+    m_impl->ctuStreamPipeline->init(m_impl->sps, m_impl->pps, cfg);
+    m_impl->pic.createStreaming(m_impl->sps, m_impl->pps);
   }
   else
   {
@@ -676,13 +677,13 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
                                             m_impl->sps.maxTotalCUDepth,
                                             cfg.fastUDIUseMPM,
                                             0u);
-  }
-  m_impl->pic.create(m_impl->sps, m_impl->pps);
+    m_impl->pic.create(m_impl->sps, m_impl->pps);
 
-  if (cfg.useSAO)
-  {
-    m_impl->sao.create(cfg.sourceWidth, cfg.sourceHeight, CHROMA_420, cfg.maxCUWidth, cfg.maxCUHeight, 0, 0);
-    m_impl->sao.createEncData(cfg.saoLcuBoundary);
+    if (cfg.useSAO)
+    {
+      m_impl->sao.create(cfg.sourceWidth, cfg.sourceHeight, CHROMA_420, cfg.maxCUWidth, cfg.maxCUHeight, 0, 0);
+      m_impl->sao.createEncData(cfg.saoLcuBoundary);
+    }
   }
 
   m_impl->lastIDR     = 0;
@@ -698,6 +699,7 @@ void EncLib::destroy()
   }
   m_impl->sao.destroyEncData();
   m_impl->sao.destroy();
+  m_impl->ctuStreamPipeline.reset();
   m_impl->pic.destroy();
   m_impl->encCu.reset();
   m_impl->flatEncCu.reset();
@@ -722,7 +724,6 @@ void EncLib::encodePicture(Int                                           poc,
 
   Picture& pic = m_impl->pic;
   pic.resetForNewFrame(m_impl->sps, m_impl->pps);
-  copyFrameToOrgPlanes(orgFrame, pic);
 
   Slice templateSlice                  = pic.slice(0);
   templateSlice.poc                    = poc;
@@ -793,42 +794,6 @@ void EncLib::encodePicture(Int                                           poc,
     startTs = endTs;
   }
 
-  CtuCompressor* compressor = (cfg.mode == EncMode::Fast)
-                                ? static_cast<CtuCompressor*>(m_impl->flatEncCu.get())
-                                : static_cast<CtuCompressor*>(m_impl->encCu.get());
-  assert(compressor != nullptr);
-  for (size_t sIdx = 0; sIdx < pic.slices.size(); ++sIdx)
-  {
-    m_impl->encSlice.compressSlice(pic, sIdx, *compressor, m_impl->cabacRd);
-  }
-  if (cfg.useSAO && cfg.saoLcuBoundary)
-  {
-    m_impl->encGop.runPreDbfSaoStats(pic, m_impl->sao);
-  }
-
-  Bool sliceSaoEnabled[MAX_NUM_COMPONENT] = { false, false, false };
-  if (cfg.mode == EncMode::Fast)
-  {
-    m_impl->encGop.runInLoopFiltersFixedPoint(pic,
-                                        m_impl->sao,
-                                        cfg.useSAO,
-                                        cfg.saoLcuBoundary,
-                                        cfg.testSAODisableAtPictureLevel,
-                                        m_impl->staticRateTable,
-                                        sliceSaoEnabled);
-  }
-  else
-  {
-    m_impl->encGop.runInLoopFilters(pic,
-                                    m_impl->sao,
-                                    cfg.useSAO,
-                                    cfg.saoLcuBoundary,
-                                    cfg.testSAODisableAtPictureLevel,
-                                    cfg.saoEncodingRate,
-                                    cfg.saoEncodingRateChroma,
-                                    sliceSaoEnabled);
-  }
-
   const bool writePS = (poc == 0) || (cfg.reWriteParamSetsFlag && pic.slice(0).isIRAP());
   if (writePS)
   {
@@ -848,52 +813,98 @@ void EncLib::encodePicture(Int                                           poc,
     outAccessUnit.push_back(writeNaluContent(NAL_UNIT_PPS, psBs.getByteStream()));
   }
 
-  const Int numSubstreamCols = m_impl->pps.numTileColumnsMinus1 + 1;
-  const Int numSubstreamRows = m_impl->pps.entropyCodingSyncEnabled
-                                 ? static_cast<Int>(pic.heightInCtus)
-                                 : (m_impl->pps.numTileRowsMinus1 + 1);
-  std::vector<OutputBitstream> substreams(static_cast<size_t>(numSubstreamCols) * static_cast<size_t>(numSubstreamRows));
-
-  std::size_t totalBinsInNalUnits   = 0u;
+  std::size_t totalBinsInNalUnits     = 0u;
   std::size_t totalBytesInVclNalUnits = 0u;
 
-  for (size_t sIdx = 0; sIdx < pic.slices.size(); ++sIdx)
+  if (cfg.mode == EncMode::Fast)
   {
-    for (OutputBitstream& sb : substreams)
-    {
-      sb.clear();
-    }
+    assert(m_impl->ctuStreamPipeline != nullptr);
+    assert(m_impl->flatEncCu != nullptr);
+    m_impl->ctuStreamPipeline->encodeFrame(pic,
+                                           orgFrame,
+                                           *m_impl->flatEncCu,
+                                           m_impl->encSlice,
+                                           m_impl->binEncoder,
+                                           m_impl->staticRateTable,
+                                           outAccessUnit,
+                                           outRecPic,
+                                           totalBinsInNalUnits,
+                                           totalBytesInVclNalUnits);
 
-    UInt numBinsCoded = 0u;
-    m_impl->encGop.encodeSliceBitstream(pic, sIdx, m_impl->encSlice, m_impl->binEncoder, substreams.data(), numBinsCoded);
-    totalBinsInNalUnits += numBinsCoded;
-
-    const Slice&    curSlice = pic.slice(sIdx);
-    OutputBitstream sliceBs;
-    VLCWriter       vlc(&sliceBs);
-    vlc.codeSliceHeader(curSlice);
-    vlc.writeByteAlignment();
-
-    const UInt firstSubstream = pic.substreamForCtuAddr(curSlice.sliceSegmentCurStartCtuTsAddr, false, curSlice);
-    const size_t numSubstreamsToCode = curSlice.substreamSizes.size() + 1u;
-    for (size_t i = 0; i < numSubstreamsToCode; ++i)
-    {
-      const OutputBitstream& sub = substreams[static_cast<size_t>(firstSubstream) + i];
-      sliceBs.appendBytes(sub.getFIFO().data(), sub.getByteStreamLength());
-    }
-
-    NalUnitPacket slicePkt = writeNaluContent(curSlice.nalUnitType, sliceBs.getByteStream(), curSlice.tLayer, 0u);
-    totalBytesInVclNalUnits += slicePkt.nalUnitData.size();
-    outAccessUnit.push_back(std::move(slicePkt));
+    applyCabacZeroWordPadding(pic.slice(0).sps,
+                              totalBinsInNalUnits,
+                              totalBytesInVclNalUnits,
+                              outAccessUnit.back().nalUnitData,
+                              cfg.cabacZeroWordPaddingEnabled);
   }
+  else
+  {
+    copyFrameToOrgPlanes(orgFrame, pic);
 
-  applyCabacZeroWordPadding(pic.slice(0).sps,
-                            totalBinsInNalUnits,
-                            totalBytesInVclNalUnits,
-                            outAccessUnit.back().nalUnitData,
-                            cfg.cabacZeroWordPaddingEnabled);
+    assert(m_impl->encCu != nullptr);
+    for (size_t sIdx = 0; sIdx < pic.slices.size(); ++sIdx)
+    {
+      m_impl->encSlice.compressSlice(pic, sIdx, *m_impl->encCu, m_impl->cabacRd);
+    }
+    if (cfg.useSAO && cfg.saoLcuBoundary)
+    {
+      m_impl->encGop.runPreDbfSaoStats(pic, m_impl->sao);
+    }
 
-  copyRecPlanesToOutput(pic, outRecPic);
+    Bool sliceSaoEnabled[MAX_NUM_COMPONENT] = { false, false, false };
+    m_impl->encGop.runInLoopFilters(pic,
+                                    m_impl->sao,
+                                    cfg.useSAO,
+                                    cfg.saoLcuBoundary,
+                                    cfg.testSAODisableAtPictureLevel,
+                                    cfg.saoEncodingRate,
+                                    cfg.saoEncodingRateChroma,
+                                    sliceSaoEnabled);
+
+    const Int numSubstreamCols = m_impl->pps.numTileColumnsMinus1 + 1;
+    const Int numSubstreamRows = m_impl->pps.entropyCodingSyncEnabled
+                                   ? static_cast<Int>(pic.heightInCtus)
+                                   : (m_impl->pps.numTileRowsMinus1 + 1);
+    std::vector<OutputBitstream> substreams(static_cast<size_t>(numSubstreamCols) * static_cast<size_t>(numSubstreamRows));
+
+    for (size_t sIdx = 0; sIdx < pic.slices.size(); ++sIdx)
+    {
+      for (OutputBitstream& sb : substreams)
+      {
+        sb.clear();
+      }
+
+      UInt numBinsCoded = 0u;
+      m_impl->encGop.encodeSliceBitstream(pic, sIdx, m_impl->encSlice, m_impl->binEncoder, substreams.data(), numBinsCoded);
+      totalBinsInNalUnits += numBinsCoded;
+
+      const Slice&    curSlice = pic.slice(sIdx);
+      OutputBitstream sliceBs;
+      VLCWriter       vlc(&sliceBs);
+      vlc.codeSliceHeader(curSlice);
+      vlc.writeByteAlignment();
+
+      const UInt   firstSubstream      = pic.substreamForCtuAddr(curSlice.sliceSegmentCurStartCtuTsAddr, false, curSlice);
+      const size_t numSubstreamsToCode = curSlice.substreamSizes.size() + 1u;
+      for (size_t i = 0; i < numSubstreamsToCode; ++i)
+      {
+        const OutputBitstream& sub = substreams[static_cast<size_t>(firstSubstream) + i];
+        sliceBs.appendBytes(sub.getFIFO().data(), sub.getByteStreamLength());
+      }
+
+      NalUnitPacket slicePkt = writeNaluContent(curSlice.nalUnitType, sliceBs.getByteStream(), curSlice.tLayer, 0u);
+      totalBytesInVclNalUnits += slicePkt.nalUnitData.size();
+      outAccessUnit.push_back(std::move(slicePkt));
+    }
+
+    applyCabacZeroWordPadding(pic.slice(0).sps,
+                              totalBinsInNalUnits,
+                              totalBytesInVclNalUnits,
+                              outAccessUnit.back().nalUnitData,
+                              cfg.cabacZeroWordPaddingEnabled);
+
+    copyRecPlanesToOutput(pic, outRecPic);
+  }
 
   if (outStats != nullptr)
   {

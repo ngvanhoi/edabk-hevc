@@ -3,6 +3,7 @@ set( LIB_NAME EncoderLib )
 set( SRC_FILES
   BinEncoder.cpp
   CABACWriter.cpp
+  CtuStreamPipeline.cpp
   EncCu.cpp
   EncGOP.cpp
   EncLib.cpp
@@ -18,6 +19,7 @@ set( SRC_FILES
 set( INC_FILES
   BinEncoder.h
   CABACWriter.h
+  CtuStreamPipeline.h
   EncCu.h
   EncGOP.h
   EncLib.h

@@ -60,11 +60,31 @@ public:
                       Double        saoEncodingRateChroma,
                       bool          isPreDBFSamplesUsed);
 
-  void processPictureFixedPoint(Picture&               pic,
-                          Bool                   sliceEnabled[MAX_NUM_COMPONENT],
-                          const StaticRateTable& rateTable,
-                          bool                   testSAODisableAtPictureLevel,
-                          bool                   isPreDBFSamplesUsed);
+  static void collectCtuStatsStreaming(ChromaFormat                                   chromaFmt,
+                                       const BitDepths&                               depths,
+                                       bool                                           usePreDbfStrip,
+                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>&  orgCtu,
+                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>&  postDbfWindow,
+                                       const std::array<Position, MAX_NUM_COMPONENT>& postDbfOrig,
+                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>&  preDbfCtu,
+                                       const Area&                                    ctuLumaArea,
+                                       const SaoBoundaryAvail&                        postDbfAvail,
+                                       bool                                           deferRight,
+                                       bool                                           deferBelow,
+                                       CtuSaoStats&                                   outStats);
+
+  static void decideSingleCtuFixedPoint(ChromaFormat           chromaFmt,
+                                        const BitDepths&       depths,
+                                        const Bool             sliceEnabled[MAX_NUM_COMPONENT],
+                                        const CtuSaoStats&     ctuStats,
+                                        const StaticRateTable& rateTable,
+                                        int64_t                lambdaYQ16,
+                                        int64_t                lambdaCQ16,
+                                        uint32_t               chromaWeightQ12,
+                                        const SAOBlkParam*     leftReconParam,
+                                        const SAOBlkParam*     aboveReconParam,
+                                        SAOBlkParam&           outCodedParam,
+                                        SAOBlkParam&           outReconParam);
 
 private:
   void getStatistics(std::vector<CtuSaoStats>& blkStats,
@@ -136,59 +156,6 @@ private:
                              Int64&  bestDist,
                              Double& bestCost,
                              Int     offsetTh);
-
-  void deriveOffsetsFixedPoint(ComponentID        compIdx,
-                         Int                channelBitDepth,
-                         Int                typeIdc,
-                         int64_t            lambdaQ16,
-                         const SaoStatData& statData,
-                         Int*               quantOffsets,
-                         Int&               typeAuxInfo) const;
-
-  static Int estIterOffsetFixedPoint(Int     typeIdx,
-                               int64_t lambdaQ16,
-                               Int     offsetInput,
-                               Int64   count,
-                               Int64   diffSum,
-                               Int     shift,
-                               Int     bitIncrease,
-                               Int64&  bestDist,
-                               int64_t& bestCostQ16,
-                               Int     offsetTh);
-
-  void deriveModeNewFixedPoint(const BitDepths&                bitDepths,
-                         Int                             ctuRsAddr,
-                         SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
-                         const Bool*                     sliceEnabled,
-                         const std::vector<CtuSaoStats>& blkStats,
-                         const StaticRateTable&          rateTable,
-                         int64_t                         lambdaYQ16,
-                         int64_t                         lambdaCQ16,
-                         uint32_t                        chromaWeightQ12,
-                         SAOBlkParam&                    modeParam,
-                         int64_t&                        modeNormCostQ16) const;
-
-  void deriveModeMergeFixedPoint(const BitDepths&                bitDepths,
-                           Int                             ctuRsAddr,
-                           SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
-                           const Bool*                     sliceEnabled,
-                           const std::vector<CtuSaoStats>& blkStats,
-                           const StaticRateTable&          rateTable,
-                           int64_t                         lambdaYQ16,
-                           uint32_t                        chromaWeightQ12,
-                           SAOBlkParam&                    modeParam,
-                           int64_t&                        modeNormCostQ16) const;
-
-  void decideBlkParamsFixedPoint(Picture&                        pic,
-                           Bool*                           sliceEnabled,
-                           const std::vector<CtuSaoStats>& blkStats,
-                           const StaticRateTable&          rateTable,
-                           int64_t                         lambdaYQ16,
-                           int64_t                         lambdaCQ16,
-                           uint32_t                        chromaWeightQ12,
-                           SAOBlkParam*                    reconParams,
-                           SAOBlkParam*                    codedParams,
-                           bool                            testSAODisableAtPictureLevel);
 
   BitEstimator                                       m_goOnState;
   std::array<BitEstimator, NUM_SAO_CABAC_LABELS>     m_rdStates;

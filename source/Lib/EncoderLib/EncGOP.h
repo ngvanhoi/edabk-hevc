@@ -14,7 +14,6 @@ class EncSampleAdaptiveOffset;
 class EncSlice;
 class OutputBitstream;
 class Picture;
-struct StaticRateTable;
 
 class EncGOP
 {
@@ -37,14 +36,6 @@ public:
                         Double                   saoEncodingRate,
                         Double                   saoEncodingRateChroma,
                         Bool                     sliceEnabled[MAX_NUM_COMPONENT]) const;
-
-  void runInLoopFiltersFixedPoint(Picture&                 pic,
-                            EncSampleAdaptiveOffset& sao,
-                            bool                     useSAO,
-                            bool                     saoCtuBoundary,
-                            bool                     testSAODisableAtPictureLevel,
-                            const StaticRateTable&   rateTable,
-                            Bool                     sliceEnabled[MAX_NUM_COMPONENT]) const;
 
   void encodeSliceBitstream(Picture&         pic,
                             size_t           sliceIdx,

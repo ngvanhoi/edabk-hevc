@@ -23,6 +23,12 @@ public:
                    uint32_t log2DiffMaxMinCodingBlockSize = 3,
                    uint32_t quadtreeTULog2MaxSize = 5,
                    uint32_t quadtreeTULog2MinSize = 2);
+  void initStreaming(uint32_t picWidth,
+                     uint32_t picHeight,
+                     uint32_t ctuSize = 64,
+                     uint32_t log2DiffMaxMinCodingBlockSize = 3,
+                     uint32_t quadtreeTULog2MaxSize = 5,
+                     uint32_t quadtreeTULog2MinSize = 2);
   void resetForNewFrame();
 
   uint32_t picWidth() const { return m_picWidth; }
@@ -74,6 +80,9 @@ private:
   uint32_t m_log2DiffMaxMinCu = 3;
   uint32_t m_tuLog2MaxSize    = 5;
   uint32_t m_tuLog2MinSize    = 2;
+  bool     m_streamingMode    = false;
+  uint32_t m_cuSlotRows       = 0;
+  uint32_t m_gridRows         = 0;
 
   std::vector<CodingUnit>                   m_cuSlots;
   std::vector<uint8_t>                      m_slotActive;

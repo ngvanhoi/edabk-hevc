@@ -460,6 +460,140 @@ void SampleAdaptiveOffset::offsetBlock(Int                     channelBitDepth,
   }
 }
 
+void SampleAdaptiveOffset::offsetSubBlock(Int                     channelBitDepth,
+                                          Int                     typeIdx,
+                                          const Int*              offset,
+                                          CPelBuf                 srcWindow,
+                                          Position                srcWindowOrig,
+                                          PelBuf                  dstPlane,
+                                          const Area&             ctuCompArea,
+                                          const Area&             subCompArea,
+                                          const SaoBoundaryAvail& avail)
+{
+  const Area clipped = subCompArea.clipTo(static_cast<uint32_t>(ctuCompArea.x) + ctuCompArea.width,
+                                          static_cast<uint32_t>(ctuCompArea.y) + ctuCompArea.height);
+  if (clipped.empty())
+  {
+    return;
+  }
+  assert(clipped.x >= ctuCompArea.x && clipped.y >= ctuCompArea.y);
+
+  const Int maxSampleValueIncl = (1 << channelBitDepth) - 1;
+  const Int ctuW               = static_cast<Int>(ctuCompArea.width);
+  const Int ctuH               = static_cast<Int>(ctuCompArea.height);
+  const Int winOffsetX         = ctuCompArea.x - srcWindowOrig.x;
+  const Int winOffsetY         = ctuCompArea.y - srcWindowOrig.y;
+
+  const Int relX0 = clipped.x - ctuCompArea.x;
+  const Int relY0 = clipped.y - ctuCompArea.y;
+  const Int relX1 = relX0 + static_cast<Int>(clipped.width);
+  const Int relY1 = relY0 + static_cast<Int>(clipped.height);
+
+  const Int startX = avail.left ? 0 : 1;
+  const Int endX   = avail.right ? ctuW : (ctuW - 1);
+  const Int startY = avail.above ? 0 : 1;
+  const Int endY   = avail.below ? ctuH : (ctuH - 1);
+
+  for (Int ly = relY0; ly < relY1; ++ly)
+  {
+    const Int  gy     = ctuCompArea.y + ly;
+    const Int  wy     = ly + winOffsetY;
+    const Pel* srcRow = srcWindow.buf + static_cast<ptrdiff_t>(wy) * srcWindow.stride + winOffsetX;
+    const Pel* srcAbv = srcRow - srcWindow.stride;
+    const Pel* srcBlw = srcRow + srcWindow.stride;
+    Pel*       dstRow = dstPlane.row(static_cast<uint32_t>(gy)) + ctuCompArea.x;
+
+    for (Int lx = relX0; lx < relX1; ++lx)
+    {
+      const Pel curPel = srcRow[lx];
+      bool      apply  = false;
+      Int       delta  = 0;
+
+      switch (typeIdx)
+      {
+      case SAO_TYPE_EO_0:
+        if (lx >= startX && lx < endX)
+        {
+          const Int edgeType = saoSgn(curPel - srcRow[lx - 1]) + saoSgn(curPel - srcRow[lx + 1]);
+          delta              = offset[2 + edgeType];
+          apply              = true;
+        }
+        break;
+      case SAO_TYPE_EO_90:
+        if (ly >= startY && ly < endY)
+        {
+          const Int edgeType = saoSgn(curPel - srcAbv[lx]) + saoSgn(curPel - srcBlw[lx]);
+          delta              = offset[2 + edgeType];
+          apply              = true;
+        }
+        break;
+      case SAO_TYPE_EO_135:
+      {
+        if (ly == 0)
+        {
+          const Int firstX0 = avail.aboveLeft ? 0 : 1;
+          const Int firstX1 = avail.above ? endX : 1;
+          apply             = (lx >= firstX0 && lx < firstX1);
+        }
+        else if (ly == ctuH - 1)
+        {
+          const Int lastX0 = avail.below ? startX : (ctuW - 1);
+          const Int lastX1 = avail.belowRight ? ctuW : (ctuW - 1);
+          apply            = (lx >= lastX0 && lx < lastX1);
+        }
+        else
+        {
+          apply = (lx >= startX && lx < endX);
+        }
+        if (apply)
+        {
+          const Int edgeType = saoSgn(curPel - srcAbv[lx - 1]) + saoSgn(curPel - srcBlw[lx + 1]);
+          delta              = offset[2 + edgeType];
+        }
+        break;
+      }
+      case SAO_TYPE_EO_45:
+      {
+        if (ly == 0)
+        {
+          const Int firstX0 = avail.above ? startX : (ctuW - 1);
+          const Int firstX1 = avail.aboveRight ? ctuW : (ctuW - 1);
+          apply             = (lx >= firstX0 && lx < firstX1);
+        }
+        else if (ly == ctuH - 1)
+        {
+          const Int lastX0 = avail.belowLeft ? 0 : 1;
+          const Int lastX1 = avail.below ? endX : 1;
+          apply            = (lx >= lastX0 && lx < lastX1);
+        }
+        else
+        {
+          apply = (lx >= startX && lx < endX);
+        }
+        if (apply)
+        {
+          const Int edgeType = saoSgn(curPel - srcAbv[lx + 1]) + saoSgn(curPel - srcBlw[lx - 1]);
+          delta              = offset[2 + edgeType];
+        }
+        break;
+      }
+      case SAO_TYPE_BO:
+      {
+        const Int shiftBits = channelBitDepth - NUM_SAO_BO_CLASSES_LOG2;
+        delta               = offset[curPel >> shiftBits];
+        apply               = true;
+        break;
+      }
+      default:
+        assert(false && "Unsupported SAO type");
+        break;
+      }
+
+      dstRow[lx] = apply ? static_cast<Pel>(Clip3<Int>(0, maxSampleValueIncl, curPel + delta)) : curPel;
+    }
+  }
+}
+
 void SampleAdaptiveOffset::offsetCTU(Int                                                 ctuRsAddr,
                                      const std::array<SaoPaddedPlane, MAX_NUM_COMPONENT>& srcPlanes,
                                      Picture&                                            pic,

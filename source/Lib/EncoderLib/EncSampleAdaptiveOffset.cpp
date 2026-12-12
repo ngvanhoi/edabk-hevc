@@ -58,6 +58,707 @@ inline int64_t saoFracBitsCostQ16(uint32_t fracBitsQ15, int64_t lambdaQ16)
 
 constexpr int64_t kMaxSaoFixedPointCost = std::numeric_limits<int64_t>::max() / 4;
 
+inline Int saoOffsetStepLog2(Int channelBitDepth)
+{
+  return (channelBitDepth > SampleAdaptiveOffset::MaxSaoTruncatedBitDepth)
+           ? (channelBitDepth - SampleAdaptiveOffset::MaxSaoTruncatedBitDepth)
+           : 0;
+}
+
+void invertQuantOffsetsStatic(Int        channelBitDepth,
+                              Int        typeIdc,
+                              Int        typeAuxInfo,
+                              Int*       dstOffsets,
+                              const Int* srcOffsets)
+{
+  Int codedOffset[MAX_NUM_SAO_CLASSES];
+  std::memcpy(codedOffset, srcOffsets, sizeof(Int) * MAX_NUM_SAO_CLASSES);
+  std::memset(dstOffsets, 0, sizeof(Int) * MAX_NUM_SAO_CLASSES);
+
+  const Int step = 1 << saoOffsetStepLog2(channelBitDepth);
+  if (typeIdc == SAO_TYPE_START_BO)
+  {
+    for (Int i = 0; i < 4; ++i)
+    {
+      const Int band   = (typeAuxInfo + i) % NUM_SAO_BO_CLASSES;
+      dstOffsets[band] = codedOffset[band] * step;
+    }
+  }
+  else
+  {
+    for (Int i = 0; i < NUM_SAO_EO_CLASSES; ++i)
+    {
+      dstOffsets[i] = codedOffset[i] * step;
+    }
+    assert(dstOffsets[SAO_CLASS_EO_PLAIN] == 0);
+  }
+}
+
+Int64 getSaoDistortionStatic(Int                typeIdc,
+                             Int                typeAuxInfo,
+                             const Int*         invQuantOffset,
+                             const SaoStatData& statData)
+{
+  Int64 dist = 0;
+  switch (typeIdc)
+  {
+  case SAO_TYPE_EO_0:
+  case SAO_TYPE_EO_90:
+  case SAO_TYPE_EO_135:
+  case SAO_TYPE_EO_45:
+    for (Int offsetIdx = 0; offsetIdx < NUM_SAO_EO_CLASSES; ++offsetIdx)
+    {
+      const Int offset = invQuantOffset[offsetIdx];
+      dist += statData.count[offsetIdx] * offset * offset - statData.diff[offsetIdx] * offset * 2;
+    }
+    break;
+  case SAO_TYPE_BO:
+    for (Int offsetIdx = typeAuxInfo; offsetIdx < typeAuxInfo + 4; ++offsetIdx)
+    {
+      const Int bandIdx = offsetIdx % NUM_SAO_BO_CLASSES;
+      const Int offset  = invQuantOffset[bandIdx];
+      dist += statData.count[bandIdx] * offset * offset - statData.diff[bandIdx] * offset * 2;
+    }
+    break;
+  default:
+    assert(false && "Unsupported SAO type");
+    break;
+  }
+  return dist;
+}
+
+inline void getSaoSkipLines(ComponentID compIdx, bool isPreDBFSamplesUsed, Int skipR[NUM_SAO_NEW_TYPES], Int skipB[NUM_SAO_NEW_TYPES])
+{
+  const bool isLum = isLuma(compIdx);
+  for (Int typeIdc = 0; typeIdc < NUM_SAO_NEW_TYPES; ++typeIdc)
+  {
+    skipR[typeIdc] = isLum ? 5 : 3;
+    skipB[typeIdc] = isLum ? 4 : 2;
+    if (isPreDBFSamplesUsed)
+    {
+      switch (typeIdc)
+      {
+      case SAO_TYPE_EO_0:
+        skipR[typeIdc] = isLum ? 5 : 3;
+        skipB[typeIdc] = isLum ? 3 : 1;
+        break;
+      case SAO_TYPE_EO_90:
+        skipR[typeIdc] = isLum ? 4 : 2;
+        skipB[typeIdc] = isLum ? 4 : 2;
+        break;
+      case SAO_TYPE_EO_135:
+      case SAO_TYPE_EO_45:
+        skipR[typeIdc] = isLum ? 5 : 3;
+        skipB[typeIdc] = isLum ? 4 : 2;
+        break;
+      case SAO_TYPE_BO:
+        skipR[typeIdc] = isLum ? 4 : 2;
+        skipB[typeIdc] = isLum ? 3 : 1;
+        break;
+      default:
+        assert(false && "Unsupported SAO type");
+        break;
+      }
+    }
+  }
+}
+
+void accumulatePostDbfStatsCtu(ComponentID             compIdx,
+                               Int                     channelBitDepth,
+                               Int                     width,
+                               Int                     height,
+                               const Pel*              srcLine0,
+                               ptrdiff_t               srcStride,
+                               const Pel*              orgLine0,
+                               ptrdiff_t               orgStride,
+                               const SaoBoundaryAvail& avail,
+                               bool                    deferRight,
+                               bool                    deferBelow,
+                               const Int               skipLinesR[NUM_SAO_NEW_TYPES],
+                               const Int               skipLinesB[NUM_SAO_NEW_TYPES],
+                               std::array<SaoStatData, NUM_SAO_NEW_TYPES>& outStats,
+                               std::array<SChar, MAX_CU_SIZE + 4>&         signUpLine,
+                               std::array<SChar, MAX_CU_SIZE + 4>&         signDownLine)
+{
+  for (Int typeIdx = 0; typeIdx < NUM_SAO_NEW_TYPES; ++typeIdx)
+  {
+    SaoStatData& statsData = outStats[typeIdx];
+    statsData.reset();
+
+    const Pel* srcLine = srcLine0;
+    const Pel* orgLine = orgLine0;
+    const Int  sR      = deferRight ? skipLinesR[typeIdx] : 1;
+    const Int  sB      = deferBelow ? skipLinesB[typeIdx] : 1;
+
+    switch (typeIdx)
+    {
+    case SAO_TYPE_EO_0:
+    {
+      Int64*    diff   = statsData.diff.data() + 2;
+      Int64*    count  = statsData.count.data() + 2;
+      const Int startX = avail.left ? 0 : 1;
+      const Int endX   = deferRight ? (width - sR) : (avail.right ? width : (width - 1));
+      const Int endY   = deferBelow ? (height - sB) : height;
+      for (Int y = 0; y < endY; ++y)
+      {
+        SChar signLeft = static_cast<SChar>(saoStatSgn(srcLine[startX] - srcLine[startX - 1]));
+        for (Int x = startX; x < endX; ++x)
+        {
+          const SChar signRight = static_cast<SChar>(saoStatSgn(srcLine[x] - srcLine[x + 1]));
+          const Int   edgeType  = signRight + signLeft;
+          signLeft              = static_cast<SChar>(-signRight);
+          diff[edgeType] += (orgLine[x] - srcLine[x]);
+          count[edgeType]++;
+        }
+        srcLine += srcStride;
+        orgLine += orgStride;
+      }
+      break;
+    }
+    case SAO_TYPE_EO_90:
+    {
+      Int64*    diff   = statsData.diff.data() + 2;
+      Int64*    count  = statsData.count.data() + 2;
+      const Int startX = 0;
+      const Int endX   = deferRight ? (width - sR) : width;
+      const Int startY = avail.above ? 0 : 1;
+      const Int endY   = deferBelow ? (height - sB) : (avail.below ? height : (height - 1));
+      if (!avail.above)
+      {
+        srcLine += srcStride;
+        orgLine += orgStride;
+      }
+      const Pel* srcAbove = srcLine - srcStride;
+      for (Int x = startX; x < endX; ++x)
+      {
+        signUpLine[static_cast<size_t>(x)] = static_cast<SChar>(saoStatSgn(srcLine[x] - srcAbove[x]));
+      }
+      for (Int y = startY; y < endY; ++y)
+      {
+        const Pel* srcBelow = srcLine + srcStride;
+        for (Int x = startX; x < endX; ++x)
+        {
+          const SChar signDown = static_cast<SChar>(saoStatSgn(srcLine[x] - srcBelow[x]));
+          const Int   edgeType = signDown + signUpLine[static_cast<size_t>(x)];
+          signUpLine[static_cast<size_t>(x)] = static_cast<SChar>(-signDown);
+          diff[edgeType] += (orgLine[x] - srcLine[x]);
+          count[edgeType]++;
+        }
+        srcLine += srcStride;
+        orgLine += orgStride;
+      }
+      break;
+    }
+    case SAO_TYPE_EO_135:
+    {
+      Int64*    diff   = statsData.diff.data() + 2;
+      Int64*    count  = statsData.count.data() + 2;
+      const Int startX = avail.left ? 0 : 1;
+      const Int endX   = deferRight ? (width - sR) : (avail.right ? width : (width - 1));
+      const Int endY   = deferBelow ? (height - sB) : (avail.below ? height : (height - 1));
+
+      const Pel* srcBelow = srcLine + srcStride;
+      for (Int x = startX; x < endX + 1; ++x)
+      {
+        signUpLine[static_cast<size_t>(x)] = static_cast<SChar>(saoStatSgn(srcBelow[x] - srcLine[x - 1]));
+      }
+      const Pel* srcAbove        = srcLine - srcStride;
+      const Int  firstLineStartX = avail.aboveLeft ? 0 : 1;
+      const Int  firstLineEndX   = avail.above ? endX : 1;
+      for (Int x = firstLineStartX; x < firstLineEndX; ++x)
+      {
+        const Int edgeType = saoStatSgn(srcLine[x] - srcAbove[x - 1]) - signUpLine[static_cast<size_t>(x + 1)];
+        diff[edgeType] += (orgLine[x] - srcLine[x]);
+        count[edgeType]++;
+      }
+      srcLine += srcStride;
+      orgLine += orgStride;
+      for (Int y = 1; y < endY; ++y)
+      {
+        srcBelow = srcLine + srcStride;
+        for (Int x = startX; x < endX; ++x)
+        {
+          const SChar signDown = static_cast<SChar>(saoStatSgn(srcLine[x] - srcBelow[x + 1]));
+          const Int   edgeType = signDown + signUpLine[static_cast<size_t>(x)];
+          diff[edgeType] += (orgLine[x] - srcLine[x]);
+          count[edgeType]++;
+          signDownLine[static_cast<size_t>(x + 1)] = static_cast<SChar>(-signDown);
+        }
+        signDownLine[static_cast<size_t>(startX)] =
+          static_cast<SChar>(saoStatSgn(srcBelow[startX] - srcLine[startX - 1]));
+        std::swap(signUpLine, signDownLine);
+        srcLine += srcStride;
+        orgLine += orgStride;
+      }
+      break;
+    }
+    case SAO_TYPE_EO_45:
+    {
+      Int64*     diff   = statsData.diff.data() + 2;
+      Int64*     count  = statsData.count.data() + 2;
+      SChar*     upPtr  = signUpLine.data() + 1;
+      const Int  startX = avail.left ? 0 : 1;
+      const Int  endX   = deferRight ? (width - sR) : (avail.right ? width : (width - 1));
+      const Int  endY   = deferBelow ? (height - sB) : (avail.below ? height : (height - 1));
+
+      const Pel* srcBelow = srcLine + srcStride;
+      for (Int x = startX - 1; x < endX; ++x)
+      {
+        upPtr[x] = static_cast<SChar>(saoStatSgn(srcBelow[x] - srcLine[x + 1]));
+      }
+      const Pel* srcAbove        = srcLine - srcStride;
+      const Int  firstLineStartX = avail.above ? startX : endX;
+      const Int  firstLineEndX   = (!deferRight && avail.aboveRight) ? width : endX;
+      for (Int x = firstLineStartX; x < firstLineEndX; ++x)
+      {
+        const Int edgeType = saoStatSgn(srcLine[x] - srcAbove[x + 1]) - upPtr[x - 1];
+        diff[edgeType] += (orgLine[x] - srcLine[x]);
+        count[edgeType]++;
+      }
+      srcLine += srcStride;
+      orgLine += orgStride;
+      for (Int y = 1; y < endY; ++y)
+      {
+        srcBelow = srcLine + srcStride;
+        for (Int x = startX; x < endX; ++x)
+        {
+          const SChar signDown = static_cast<SChar>(saoStatSgn(srcLine[x] - srcBelow[x - 1]));
+          const Int   edgeType = signDown + upPtr[x];
+          diff[edgeType] += (orgLine[x] - srcLine[x]);
+          count[edgeType]++;
+          upPtr[x - 1] = static_cast<SChar>(-signDown);
+        }
+        upPtr[endX - 1] = static_cast<SChar>(saoStatSgn(srcBelow[endX - 1] - srcLine[endX]));
+        srcLine += srcStride;
+        orgLine += orgStride;
+      }
+      break;
+    }
+    case SAO_TYPE_BO:
+    {
+      Int64*    diff      = statsData.diff.data();
+      Int64*    count     = statsData.count.data();
+      const Int endX      = deferRight ? (width - sR) : width;
+      const Int endY      = deferBelow ? (height - sB) : height;
+      const Int shiftBits = channelBitDepth - NUM_SAO_BO_CLASSES_LOG2;
+      for (Int y = 0; y < endY; ++y)
+      {
+        for (Int x = 0; x < endX; ++x)
+        {
+          const Int bandIdx = srcLine[x] >> shiftBits;
+          diff[bandIdx] += (orgLine[x] - srcLine[x]);
+          count[bandIdx]++;
+        }
+        srcLine += srcStride;
+        orgLine += orgStride;
+      }
+      break;
+    }
+    default:
+      assert(false && "Unsupported SAO type");
+      break;
+    }
+    (void)compIdx;
+  }
+}
+
+void accumulatePreDbfStripCtu(Int                                         channelBitDepth,
+                              Int                                         width,
+                              Int                                         height,
+                              const Pel*                                  preLine0,
+                              ptrdiff_t                                   preStride,
+                              const Pel*                                  orgLine0,
+                              ptrdiff_t                                   orgStride,
+                              bool                                        deferRight,
+                              bool                                        deferBelow,
+                              const Int                                   skipLinesR[NUM_SAO_NEW_TYPES],
+                              const Int                                   skipLinesB[NUM_SAO_NEW_TYPES],
+                              std::array<SaoStatData, NUM_SAO_NEW_TYPES>& outStats)
+{
+  const Int shiftBits = channelBitDepth - NUM_SAO_BO_CLASSES_LOG2;
+  for (Int typeIdx = 0; typeIdx < NUM_SAO_NEW_TYPES; ++typeIdx)
+  {
+    const Int sR        = deferRight ? skipLinesR[typeIdx] : 0;
+    const Int sB        = deferBelow ? skipLinesB[typeIdx] : 0;
+    const Int coreEndX  = width - sR;
+    const Int coreEndY  = height - sB;
+    SaoStatData& stats  = outStats[typeIdx];
+    Int64*       eoDiff = stats.diff.data() + 2;
+    Int64*       eoCnt  = stats.count.data() + 2;
+
+    for (Int y = 0; y < height; ++y)
+    {
+      const bool inRightStrip  = deferRight && (y < coreEndY);
+      const bool inBottomStrip = deferBelow && (y >= coreEndY);
+      if (!inRightStrip && !inBottomStrip)
+      {
+        continue;
+      }
+      const Int xBegin = inBottomStrip ? 0 : coreEndX;
+      const Pel* pCur  = preLine0 + static_cast<ptrdiff_t>(y) * preStride;
+      const Pel* pOrg  = orgLine0 + static_cast<ptrdiff_t>(y) * orgStride;
+
+      for (Int x = xBegin; x < width; ++x)
+      {
+        switch (typeIdx)
+        {
+        case SAO_TYPE_EO_0:
+          if (x > 0 && x + 1 < width)
+          {
+            const Int et = saoStatSgn(pCur[x] - pCur[x - 1]) + saoStatSgn(pCur[x] - pCur[x + 1]);
+            eoDiff[et] += (pOrg[x] - pCur[x]);
+            eoCnt[et]++;
+          }
+          break;
+        case SAO_TYPE_EO_90:
+          if (y > 0 && y + 1 < height)
+          {
+            const Pel* pAbv = pCur - preStride;
+            const Pel* pBlw = pCur + preStride;
+            const Int  et   = saoStatSgn(pCur[x] - pAbv[x]) + saoStatSgn(pCur[x] - pBlw[x]);
+            eoDiff[et] += (pOrg[x] - pCur[x]);
+            eoCnt[et]++;
+          }
+          break;
+        case SAO_TYPE_EO_135:
+          if (x > 0 && y > 0 && x + 1 < width && y + 1 < height)
+          {
+            const Pel* pAbv = pCur - preStride;
+            const Pel* pBlw = pCur + preStride;
+            const Int  et   = saoStatSgn(pCur[x] - pAbv[x - 1]) + saoStatSgn(pCur[x] - pBlw[x + 1]);
+            eoDiff[et] += (pOrg[x] - pCur[x]);
+            eoCnt[et]++;
+          }
+          break;
+        case SAO_TYPE_EO_45:
+          if (x > 0 && y > 0 && x + 1 < width && y + 1 < height)
+          {
+            const Pel* pAbv = pCur - preStride;
+            const Pel* pBlw = pCur + preStride;
+            const Int  et   = saoStatSgn(pCur[x] - pAbv[x + 1]) + saoStatSgn(pCur[x] - pBlw[x - 1]);
+            eoDiff[et] += (pOrg[x] - pCur[x]);
+            eoCnt[et]++;
+          }
+          break;
+        case SAO_TYPE_BO:
+        {
+          const Int bandIdx = pCur[x] >> shiftBits;
+          stats.diff[bandIdx] += (pOrg[x] - pCur[x]);
+          stats.count[bandIdx]++;
+          break;
+        }
+        default:
+          break;
+        }
+      }
+    }
+  }
+}
+
+void deriveOffsetsStaticFixedPoint(Int                channelBitDepth,
+                                   Int                typeIdc,
+                                   int64_t            lambdaQ16,
+                                   const SaoStatData& statData,
+                                   Int*               quantOffsets,
+                                   Int&               typeAuxInfo)
+{
+  const Int offsetTh   = SampleAdaptiveOffset::getMaxOffsetQVal(channelBitDepth);
+  const Int stepLog2   = saoOffsetStepLog2(channelBitDepth);
+  std::memset(quantOffsets, 0, sizeof(Int) * MAX_NUM_SAO_CLASSES);
+
+  const Int numClasses = (typeIdc == SAO_TYPE_BO) ? static_cast<Int>(NUM_SAO_BO_CLASSES)
+                                                  : static_cast<Int>(NUM_SAO_EO_CLASSES);
+  for (Int classIdx = 0; classIdx < numClasses; ++classIdx)
+  {
+    if ((typeIdc != SAO_TYPE_BO) && (classIdx == SAO_CLASS_EO_PLAIN))
+    {
+      continue;
+    }
+    if (statData.count[classIdx] == 0)
+    {
+      continue;
+    }
+
+    const Int64 num        = statData.diff[classIdx] * (Int64(1) << (channelBitDepth - 8));
+    const Int64 den        = statData.count[classIdx] << stepLog2;
+    quantOffsets[classIdx] = Clip3(-offsetTh, offsetTh, roundDivInt64(num, den));
+  }
+
+  auto iterOffset = [&](Int offsetInput, Int64 count, Int64 diffSum, Int64& bestDist, int64_t& bestCostQ16) -> Int
+  {
+    Int     iter     = offsetInput;
+    Int     outOff   = 0;
+    int64_t minCost  = lambdaQ16;
+    while (iter != 0)
+    {
+      Int64 rate = (typeIdc == SAO_TYPE_BO) ? (std::abs(iter) + 2) : (std::abs(iter) + 1);
+      if (std::abs(iter) == offsetTh)
+      {
+        --rate;
+      }
+      const Int     tempOff  = iter * (1 << stepLog2);
+      const Int64   tempDist = count * tempOff * tempOff - diffSum * tempOff * 2;
+      const int64_t tempCost = static_cast<int64_t>(tempDist) * 65536 + lambdaQ16 * static_cast<int64_t>(rate);
+      if (tempCost < minCost)
+      {
+        minCost   = tempCost;
+        outOff    = iter;
+        bestDist  = tempDist;
+        bestCostQ16 = tempCost;
+      }
+      iter = (iter > 0) ? (iter - 1) : (iter + 1);
+    }
+    return outOff;
+  };
+
+  switch (typeIdc)
+  {
+  case SAO_TYPE_EO_0:
+  case SAO_TYPE_EO_90:
+  case SAO_TYPE_EO_135:
+  case SAO_TYPE_EO_45:
+  {
+    Int64   classDist = 0;
+    int64_t classCost = 0;
+    for (Int classIdx = 0; classIdx < NUM_SAO_EO_CLASSES; ++classIdx)
+    {
+      if ((classIdx == SAO_CLASS_EO_FULL_VALLEY && quantOffsets[classIdx] < 0) ||
+          (classIdx == SAO_CLASS_EO_HALF_VALLEY && quantOffsets[classIdx] < 0) ||
+          (classIdx == SAO_CLASS_EO_HALF_PEAK && quantOffsets[classIdx] > 0) ||
+          (classIdx == SAO_CLASS_EO_FULL_PEAK && quantOffsets[classIdx] > 0))
+      {
+        quantOffsets[classIdx] = 0;
+      }
+      if (quantOffsets[classIdx] != 0)
+      {
+        quantOffsets[classIdx] = iterOffset(quantOffsets[classIdx], statData.count[classIdx], statData.diff[classIdx],
+                                            classDist, classCost);
+      }
+    }
+    typeAuxInfo = 0;
+    break;
+  }
+  case SAO_TYPE_BO:
+  {
+    Int64   distBO[NUM_SAO_BO_CLASSES]{};
+    int64_t costBO[NUM_SAO_BO_CLASSES]{};
+    for (Int classIdx = 0; classIdx < NUM_SAO_BO_CLASSES; ++classIdx)
+    {
+      costBO[classIdx] = lambdaQ16;
+      if (quantOffsets[classIdx] != 0)
+      {
+        quantOffsets[classIdx] = iterOffset(quantOffsets[classIdx], statData.count[classIdx], statData.diff[classIdx],
+                                            distBO[classIdx], costBO[classIdx]);
+      }
+    }
+    int64_t minCost = kMaxSaoFixedPointCost;
+    for (Int band = 0; band < NUM_SAO_BO_CLASSES - 4 + 1; ++band)
+    {
+      const int64_t cost = costBO[band] + costBO[band + 1] + costBO[band + 2] + costBO[band + 3];
+      if (cost < minCost)
+      {
+        minCost     = cost;
+        typeAuxInfo = band;
+      }
+    }
+    Int clearQuantOffset[NUM_SAO_BO_CLASSES]{};
+    for (Int i = 0; i < 4; ++i)
+    {
+      const Int band         = (typeAuxInfo + i) % NUM_SAO_BO_CLASSES;
+      clearQuantOffset[band] = quantOffsets[band];
+    }
+    std::memcpy(quantOffsets, clearQuantOffset, sizeof(Int) * NUM_SAO_BO_CLASSES);
+    break;
+  }
+  default:
+    assert(false && "Unsupported SAO type");
+    break;
+  }
+}
+
+void deriveModeNewStaticFixedPoint(ChromaFormat                      chromaFmt,
+                                   const BitDepths&                  bitDepths,
+                                   SAOBlkParam*                      mergeList[NUM_SAO_MERGE_TYPES],
+                                   const Bool*                       sliceEnabled,
+                                   const EncSampleAdaptiveOffset::CtuSaoStats& ctuStats,
+                                   const StaticRateTable&            rateTable,
+                                   int64_t                           lambdaYQ16,
+                                   int64_t                           lambdaCQ16,
+                                   uint32_t                          chromaWeightQ12,
+                                   SAOBlkParam&                      modeParam,
+                                   int64_t&                          modeNormCostQ16)
+{
+  const UInt numberOfComponents = getNumberValidComponents(chromaFmt);
+  const bool leftAvail          = (mergeList[SAO_MERGE_LEFT] != nullptr);
+  const bool aboveAvail         = (mergeList[SAO_MERGE_ABOVE] != nullptr);
+
+  Int64     dist[MAX_NUM_COMPONENT]{};
+  Int64     modeDist[MAX_NUM_COMPONENT]{};
+  SAOOffset testOffset[MAX_NUM_COMPONENT];
+  Int       invQuantOffset[MAX_NUM_SAO_CLASSES]{};
+
+  modeParam[COMPONENT_Y].modeIdc = SAO_MODE_OFF;
+
+  {
+    const ComponentID compIdx  = COMPONENT_Y;
+    const Int         bitDepth = bitDepths.recon[CHANNEL_TYPE_LUMA];
+    modeParam[compIdx].modeIdc = SAO_MODE_OFF;
+    modeDist[compIdx]          = 0;
+    const uint32_t offFracBits =
+      StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, compIdx, modeParam[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
+    int64_t minCostQ16 = saoFracBitsCostQ16(offFracBits, lambdaYQ16);
+
+    if (sliceEnabled[compIdx] != 0)
+    {
+      for (Int typeIdc = 0; typeIdc < NUM_SAO_NEW_TYPES; ++typeIdc)
+      {
+        testOffset[compIdx].modeIdc = SAO_MODE_NEW;
+        testOffset[compIdx].typeIdc = typeIdc;
+
+        deriveOffsetsStaticFixedPoint(bitDepth, typeIdc, lambdaYQ16, ctuStats[compIdx][typeIdc],
+                                      testOffset[compIdx].offset, testOffset[compIdx].typeAuxInfo);
+        invertQuantOffsetsStatic(bitDepth, typeIdc, testOffset[compIdx].typeAuxInfo,
+                                 invQuantOffset, testOffset[compIdx].offset);
+        dist[compIdx] = getSaoDistortionStatic(typeIdc, testOffset[compIdx].typeAuxInfo,
+                                               invQuantOffset, ctuStats[compIdx][typeIdc]);
+
+        const uint32_t rateQ15 =
+          StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, compIdx, testOffset[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
+        const int64_t costQ16 = static_cast<int64_t>(dist[compIdx]) * 65536 + saoFracBitsCostQ16(rateQ15, lambdaYQ16);
+        if (costQ16 < minCostQ16)
+        {
+          minCostQ16         = costQ16;
+          modeDist[compIdx]  = dist[compIdx];
+          modeParam[compIdx] = testOffset[compIdx];
+        }
+      }
+    }
+  }
+
+  {
+    const Int chromaBitDepth = bitDepths.recon[CHANNEL_TYPE_CHROMA];
+    int64_t   costQ16        = 0;
+    for (UInt componentIndex = COMPONENT_Cb; componentIndex < numberOfComponents; ++componentIndex)
+    {
+      const ComponentID component  = ComponentID(componentIndex);
+      modeParam[component].modeIdc = SAO_MODE_OFF;
+      modeDist[component]          = 0;
+      const uint32_t fracBits =
+        StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, component, modeParam[component],
+                                                       sliceEnabled[component] != 0, chromaBitDepth);
+      costQ16 += saoFracBitsCostQ16(fracBits, lambdaCQ16);
+    }
+
+    int64_t minCostQ16 = costQ16;
+    for (Int typeIdc = 0; typeIdc < NUM_SAO_NEW_TYPES; ++typeIdc)
+    {
+      costQ16 = 0;
+      for (UInt componentIndex = COMPONENT_Cb; componentIndex < numberOfComponents; ++componentIndex)
+      {
+        const ComponentID component = ComponentID(componentIndex);
+        if (sliceEnabled[component] == 0)
+        {
+          testOffset[component].modeIdc = SAO_MODE_OFF;
+          dist[component]               = 0;
+          continue;
+        }
+        testOffset[component].modeIdc = SAO_MODE_NEW;
+        testOffset[component].typeIdc = typeIdc;
+
+        deriveOffsetsStaticFixedPoint(chromaBitDepth, typeIdc, lambdaCQ16, ctuStats[component][typeIdc],
+                                      testOffset[component].offset, testOffset[component].typeAuxInfo);
+        invertQuantOffsetsStatic(chromaBitDepth, typeIdc, testOffset[component].typeAuxInfo,
+                                 invQuantOffset, testOffset[component].offset);
+        dist[component] = getSaoDistortionStatic(typeIdc, testOffset[component].typeAuxInfo,
+                                                 invQuantOffset, ctuStats[component][typeIdc]);
+
+        const uint32_t fracBits =
+          StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, component, testOffset[component],
+                                                         sliceEnabled[component] != 0, chromaBitDepth);
+        costQ16 += static_cast<int64_t>(dist[component]) * 65536 + saoFracBitsCostQ16(fracBits, lambdaCQ16);
+      }
+
+      if (costQ16 < minCostQ16)
+      {
+        minCostQ16 = costQ16;
+        for (UInt componentIndex = COMPONENT_Cb; componentIndex < numberOfComponents; ++componentIndex)
+        {
+          modeDist[componentIndex]  = dist[componentIndex];
+          modeParam[componentIndex] = testOffset[componentIndex];
+        }
+      }
+    }
+  }
+
+  const int64_t  chromaDistSum = static_cast<int64_t>(modeDist[COMPONENT_Cb] + modeDist[COMPONENT_Cr]);
+  const int64_t  normDistQ16   = static_cast<int64_t>(modeDist[COMPONENT_Y]) * 65536 +
+                                 chromaDistSum * static_cast<int64_t>(chromaWeightQ12) * 16;
+  const uint32_t blkFracBits =
+    StaticRateEstimator::estimateSaoBlkParamFracBits(rateTable, modeParam, bitDepths, sliceEnabled, leftAvail, aboveAvail, false);
+  modeNormCostQ16 = normDistQ16 + saoFracBitsCostQ16(blkFracBits, lambdaYQ16);
+}
+
+void deriveModeMergeStaticFixedPoint(ChromaFormat                      chromaFmt,
+                                     const BitDepths&                  bitDepths,
+                                     SAOBlkParam*                      mergeList[NUM_SAO_MERGE_TYPES],
+                                     const Bool*                       sliceEnabled,
+                                     const EncSampleAdaptiveOffset::CtuSaoStats& ctuStats,
+                                     const StaticRateTable&            rateTable,
+                                     int64_t                           lambdaYQ16,
+                                     uint32_t                          chromaWeightQ12,
+                                     SAOBlkParam&                      modeParam,
+                                     int64_t&                          modeNormCostQ16)
+{
+  modeNormCostQ16              = kMaxSaoFixedPointCost;
+  const Int  numberOfComponents = static_cast<Int>(getNumberValidComponents(chromaFmt));
+  const bool leftAvail          = (mergeList[SAO_MERGE_LEFT] != nullptr);
+  const bool aboveAvail         = (mergeList[SAO_MERGE_ABOVE] != nullptr);
+  SAOBlkParam testBlkParam;
+
+  for (Int mergeType = 0; mergeType < NUM_SAO_MERGE_TYPES; ++mergeType)
+  {
+    if (mergeList[mergeType] == nullptr)
+    {
+      continue;
+    }
+
+    testBlkParam        = *mergeList[mergeType];
+    int64_t normDistQ16 = 0;
+    for (Int compIdx = 0; compIdx < numberOfComponents; ++compIdx)
+    {
+      testBlkParam[compIdx].modeIdc = SAO_MODE_MERGE;
+      testBlkParam[compIdx].typeIdc = mergeType;
+
+      const SAOOffset& mergedOffsetParam = (*mergeList[mergeType])[compIdx];
+      if (mergedOffsetParam.modeIdc != SAO_MODE_OFF)
+      {
+        const Int64 d = getSaoDistortionStatic(mergedOffsetParam.typeIdc,
+                                               mergedOffsetParam.typeAuxInfo,
+                                               mergedOffsetParam.offset,
+                                               ctuStats[compIdx][mergedOffsetParam.typeIdc]);
+        if (compIdx == COMPONENT_Y)
+        {
+          normDistQ16 += static_cast<int64_t>(d) * 65536;
+        }
+        else
+        {
+          normDistQ16 += static_cast<int64_t>(d) * static_cast<int64_t>(chromaWeightQ12) * 16;
+        }
+      }
+    }
+
+    const uint32_t fracBits = StaticRateEstimator::estimateSaoBlkParamFracBits(
+      rateTable, testBlkParam, bitDepths, sliceEnabled, leftAvail, aboveAvail, false);
+    const int64_t costQ16 = normDistQ16 + saoFracBitsCostQ16(fracBits, lambdaYQ16);
+
+    if (costQ16 < modeNormCostQ16)
+    {
+      modeNormCostQ16 = costQ16;
+      modeParam       = testBlkParam;
+    }
+  }
+}
+
 } // namespace
 
 void SaoStatData::reset()
@@ -1165,490 +1866,149 @@ void EncSampleAdaptiveOffset::getBlkStats(ComponentID             compIdx,
   }
 }
 
-Int EncSampleAdaptiveOffset::estIterOffsetFixedPoint(Int      typeIdx,
-                                                int64_t  lambdaQ16,
-                                                Int      offsetInput,
-                                                Int64    count,
-                                                Int64    diffSum,
-                                                Int      shift,
-                                                Int      bitIncrease,
-                                                Int64&   bestDist,
-                                                int64_t& bestCostQ16,
-                                                Int      offsetTh)
+void EncSampleAdaptiveOffset::collectCtuStatsStreaming(ChromaFormat                                   chromaFmt,
+                                                       const BitDepths&                               depths,
+                                                       bool                                           usePreDbfStrip,
+                                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>&  orgCtu,
+                                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>&  postDbfWindow,
+                                                       const std::array<Position, MAX_NUM_COMPONENT>& postDbfOrig,
+                                                       const std::array<CPelBuf, MAX_NUM_COMPONENT>&  preDbfCtu,
+                                                       const Area&                                    ctuLumaArea,
+                                                       const SaoBoundaryAvail&                        postDbfAvail,
+                                                       bool                                           deferRight,
+                                                       bool                                           deferBelow,
+                                                       CtuSaoStats&                                   outStats)
 {
-  Int     iterOffset   = offsetInput;
-  Int     offsetOutput = 0;
-  int64_t tempMinCost  = lambdaQ16;
+  const Int numComps = static_cast<Int>(getNumberValidComponents(chromaFmt));
+  std::array<SChar, MAX_CU_SIZE + 4> signUpLine{};
+  std::array<SChar, MAX_CU_SIZE + 4> signDownLine{};
 
-  while (iterOffset != 0)
+  for (Int compIdx = 0; compIdx < numComps; ++compIdx)
   {
-    Int64 tempRate = (typeIdx == SAO_TYPE_BO) ? (std::abs(iterOffset) + 2) : (std::abs(iterOffset) + 1);
-    if (std::abs(iterOffset) == offsetTh)
-    {
-      --tempRate;
-    }
-
-    const Int     tempOffset = iterOffset * (1 << bitIncrease);
-    const Int64   tempDist   = estSaoDist(count, tempOffset, diffSum, shift);
-    const int64_t tempCost   = static_cast<int64_t>(tempDist) * 65536 + lambdaQ16 * static_cast<int64_t>(tempRate);
-    if (tempCost < tempMinCost)
-    {
-      tempMinCost  = tempCost;
-      offsetOutput = iterOffset;
-      bestDist     = tempDist;
-      bestCostQ16  = tempCost;
-    }
-    iterOffset = (iterOffset > 0) ? (iterOffset - 1) : (iterOffset + 1);
-  }
-  return offsetOutput;
-}
-
-void EncSampleAdaptiveOffset::deriveOffsetsFixedPoint(ComponentID        compIdx,
-                                                  Int                channelBitDepth,
-                                                  Int                typeIdc,
-                                                  int64_t            lambdaQ16,
-                                                  const SaoStatData& statData,
-                                                  Int*               quantOffsets,
-                                                  Int&               typeAuxInfo) const
-{
-  const Int shift    = 0;
-  const Int offsetTh = getMaxOffsetQVal(channelBitDepth);
-
-  std::memset(quantOffsets, 0, sizeof(Int) * MAX_NUM_SAO_CLASSES);
-
-  const Int numClasses = (typeIdc == SAO_TYPE_BO) ? static_cast<Int>(NUM_SAO_BO_CLASSES)
-                                                  : static_cast<Int>(NUM_SAO_EO_CLASSES);
-  for (Int classIdx = 0; classIdx < numClasses; ++classIdx)
-  {
-    if ((typeIdc != SAO_TYPE_BO) && (classIdx == SAO_CLASS_EO_PLAIN))
-    {
-      continue;
-    }
-    if (statData.count[classIdx] == 0)
+    const ComponentID comp = ComponentID(compIdx);
+    const Area        ctuCompArea = lumaToComponent420(ctuLumaArea, comp);
+    const Int         w    = static_cast<Int>(ctuCompArea.width);
+    const Int         h    = static_cast<Int>(ctuCompArea.height);
+    if (w <= 0 || h <= 0)
     {
       continue;
     }
 
-    const Int64 num = statData.diff[classIdx] * (Int64(1) << (channelBitDepth - 8));
-    const Int64 den = statData.count[classIdx] << m_offsetStepLog2[compIdx];
-    quantOffsets[classIdx] = Clip3(-offsetTh, offsetTh, roundDivInt64(num, den));
-  }
+    const Int relX = ctuCompArea.x - postDbfOrig[compIdx].x;
+    const Int relY = ctuCompArea.y - postDbfOrig[compIdx].y;
+    const Pel* postPtr =
+      postDbfWindow[compIdx].buf + static_cast<ptrdiff_t>(relY) * postDbfWindow[compIdx].stride + relX;
 
-  switch (typeIdc)
-  {
-  case SAO_TYPE_EO_0:
-  case SAO_TYPE_EO_90:
-  case SAO_TYPE_EO_135:
-  case SAO_TYPE_EO_45:
-  {
-    Int64   classDist = 0;
-    int64_t classCost = 0;
-    for (Int classIdx = 0; classIdx < NUM_SAO_EO_CLASSES; ++classIdx)
-    {
-      if ((classIdx == SAO_CLASS_EO_FULL_VALLEY && quantOffsets[classIdx] < 0) ||
-          (classIdx == SAO_CLASS_EO_HALF_VALLEY && quantOffsets[classIdx] < 0) ||
-          (classIdx == SAO_CLASS_EO_HALF_PEAK && quantOffsets[classIdx] > 0) ||
-          (classIdx == SAO_CLASS_EO_FULL_PEAK && quantOffsets[classIdx] > 0))
-      {
-        quantOffsets[classIdx] = 0;
-      }
+    Int skipR[NUM_SAO_NEW_TYPES]{};
+    Int skipB[NUM_SAO_NEW_TYPES]{};
+    getSaoSkipLines(comp, usePreDbfStrip, skipR, skipB);
 
-      if (quantOffsets[classIdx] != 0)
-      {
-        quantOffsets[classIdx] = estIterOffsetFixedPoint(typeIdc,
-                                                    lambdaQ16,
-                                                    quantOffsets[classIdx],
-                                                    statData.count[classIdx],
-                                                    statData.diff[classIdx],
-                                                    shift,
-                                                    static_cast<Int>(m_offsetStepLog2[compIdx]),
-                                                    classDist,
-                                                    classCost,
-                                                    offsetTh);
-      }
-    }
-    typeAuxInfo = 0;
-    break;
-  }
-  case SAO_TYPE_BO:
-  {
-    Int64   distBOClasses[NUM_SAO_BO_CLASSES]{};
-    int64_t costBOClasses[NUM_SAO_BO_CLASSES]{};
-    for (Int classIdx = 0; classIdx < NUM_SAO_BO_CLASSES; ++classIdx)
-    {
-      costBOClasses[classIdx] = lambdaQ16;
-      if (quantOffsets[classIdx] != 0)
-      {
-        quantOffsets[classIdx] = estIterOffsetFixedPoint(typeIdc,
-                                                    lambdaQ16,
-                                                    quantOffsets[classIdx],
-                                                    statData.count[classIdx],
-                                                    statData.diff[classIdx],
-                                                    shift,
-                                                    static_cast<Int>(m_offsetStepLog2[compIdx]),
-                                                    distBOClasses[classIdx],
-                                                    costBOClasses[classIdx],
-                                                    offsetTh);
-      }
-    }
+    const Int bitDepth = depths.recon[toChannelType(comp)];
+    accumulatePostDbfStatsCtu(comp,
+                              bitDepth,
+                              w,
+                              h,
+                              postPtr,
+                              postDbfWindow[compIdx].stride,
+                              orgCtu[compIdx].buf,
+                              orgCtu[compIdx].stride,
+                              postDbfAvail,
+                              deferRight,
+                              deferBelow,
+                              skipR,
+                              skipB,
+                              outStats[compIdx],
+                              signUpLine,
+                              signDownLine);
 
-    int64_t minCost = kMaxSaoFixedPointCost;
-    for (Int band = 0; band < NUM_SAO_BO_CLASSES - 4 + 1; ++band)
+    if (usePreDbfStrip && (deferRight || deferBelow))
     {
-      const int64_t cost =
-        costBOClasses[band] + costBOClasses[band + 1] + costBOClasses[band + 2] + costBOClasses[band + 3];
-      if (cost < minCost)
-      {
-        minCost     = cost;
-        typeAuxInfo = band;
-      }
+      accumulatePreDbfStripCtu(bitDepth,
+                               w,
+                               h,
+                               preDbfCtu[compIdx].buf,
+                               preDbfCtu[compIdx].stride,
+                               orgCtu[compIdx].buf,
+                               orgCtu[compIdx].stride,
+                               deferRight,
+                               deferBelow,
+                               skipR,
+                               skipB,
+                               outStats[compIdx]);
     }
-
-    Int clearQuantOffset[NUM_SAO_BO_CLASSES]{};
-    for (Int i = 0; i < 4; ++i)
-    {
-      const Int band         = (typeAuxInfo + i) % NUM_SAO_BO_CLASSES;
-      clearQuantOffset[band] = quantOffsets[band];
-    }
-    std::memcpy(quantOffsets, clearQuantOffset, sizeof(Int) * NUM_SAO_BO_CLASSES);
-    break;
-  }
-  default:
-    assert(false && "Unsupported SAO type");
-    break;
   }
 }
 
-void EncSampleAdaptiveOffset::deriveModeNewFixedPoint(const BitDepths&                bitDepths,
-                                                 Int                             ctuRsAddr,
-                                                 SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
-                                                 const Bool*                     sliceEnabled,
-                                                 const std::vector<CtuSaoStats>& blkStats,
-                                                 const StaticRateTable&           rateTable,
-                                                 int64_t                         lambdaYQ16,
-                                                 int64_t                         lambdaCQ16,
-                                                 uint32_t                        chromaWeightQ12,
-                                                 SAOBlkParam&                    modeParam,
-                                                 int64_t&                        modeNormCostQ16) const
+void EncSampleAdaptiveOffset::decideSingleCtuFixedPoint(ChromaFormat           chromaFmt,
+                                                        const BitDepths&       depths,
+                                                        const Bool             sliceEnabled[MAX_NUM_COMPONENT],
+                                                        const CtuSaoStats&     ctuStats,
+                                                        const StaticRateTable& rateTable,
+                                                        int64_t                lambdaYQ16,
+                                                        int64_t                lambdaCQ16,
+                                                        uint32_t               chromaWeightQ12,
+                                                        const SAOBlkParam*     leftReconParam,
+                                                        const SAOBlkParam*     aboveReconParam,
+                                                        SAOBlkParam&           outCodedParam,
+                                                        SAOBlkParam&           outReconParam)
 {
-  const UInt numberOfComponents = getNumberValidComponents(m_chromaFormatIDC);
-  const bool leftAvail          = (mergeList[SAO_MERGE_LEFT] != nullptr);
-  const bool aboveAvail         = (mergeList[SAO_MERGE_ABOVE] != nullptr);
-
-  Int64     dist[MAX_NUM_COMPONENT]{};
-  Int64     modeDist[MAX_NUM_COMPONENT]{};
-  SAOOffset testOffset[MAX_NUM_COMPONENT];
-  Int       invQuantOffset[MAX_NUM_SAO_CLASSES]{};
-
-  modeParam[COMPONENT_Y].modeIdc = SAO_MODE_OFF;
-
-  //------ luma --------//
+  const Int numComps       = static_cast<Int>(getNumberValidComponents(chromaFmt));
+  bool      allBlksDisable = true;
+  for (Int c = 0; c < numComps; ++c)
   {
-    const ComponentID compIdx  = COMPONENT_Y;
-    const Int         bitDepth = bitDepths.recon[CHANNEL_TYPE_LUMA];
-    modeParam[compIdx].modeIdc = SAO_MODE_OFF;
-    modeDist[compIdx]          = 0;
-    const uint32_t offFracBits =
-      StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, compIdx, modeParam[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
-    int64_t minCostQ16 = saoFracBitsCostQ16(offFracBits, lambdaYQ16);
-
-    if (sliceEnabled[compIdx] != 0)
+    if (sliceEnabled[c] != 0)
     {
-      for (Int typeIdc = 0; typeIdc < NUM_SAO_NEW_TYPES; ++typeIdc)
-      {
-        testOffset[compIdx].modeIdc = SAO_MODE_NEW;
-        testOffset[compIdx].typeIdc = typeIdc;
-
-        deriveOffsetsFixedPoint(compIdx,
-                           bitDepth,
-                           typeIdc,
-                           lambdaYQ16,
-                           blkStats[static_cast<size_t>(ctuRsAddr)][compIdx][typeIdc],
-                           testOffset[compIdx].offset,
-                           testOffset[compIdx].typeAuxInfo);
-        invertQuantOffsets(compIdx,
-                           typeIdc,
-                           testOffset[compIdx].typeAuxInfo,
-                           invQuantOffset,
-                           testOffset[compIdx].offset);
-        dist[compIdx] = getDistortion(bitDepth,
-                                      testOffset[compIdx].typeIdc,
-                                      testOffset[compIdx].typeAuxInfo,
-                                      invQuantOffset,
-                                      blkStats[static_cast<size_t>(ctuRsAddr)][compIdx][typeIdc]);
-
-        const uint32_t rateQ15 =
-          StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, compIdx, testOffset[compIdx], sliceEnabled[compIdx] != 0, bitDepth);
-        const int64_t costQ16 = static_cast<int64_t>(dist[compIdx]) * 65536 + saoFracBitsCostQ16(rateQ15, lambdaYQ16);
-        if (costQ16 < minCostQ16)
-        {
-          minCostQ16         = costQ16;
-          modeDist[compIdx]  = dist[compIdx];
-          modeParam[compIdx] = testOffset[compIdx];
-        }
-      }
+      allBlksDisable = false;
+      break;
     }
   }
-
-  //------ chroma --------//
+  if (allBlksDisable)
   {
-    const Int chromaBitDepth = bitDepths.recon[CHANNEL_TYPE_CHROMA];
-    int64_t   costQ16        = 0;
-    for (UInt componentIndex = COMPONENT_Cb; componentIndex < numberOfComponents; ++componentIndex)
-    {
-      const ComponentID component  = ComponentID(componentIndex);
-      modeParam[component].modeIdc = SAO_MODE_OFF;
-      modeDist[component]          = 0;
-      const uint32_t fracBits =
-        StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, component, modeParam[component],
-                                                sliceEnabled[component] != 0, chromaBitDepth);
-      costQ16 += saoFracBitsCostQ16(fracBits, lambdaCQ16);
-    }
-
-    int64_t minCostQ16 = costQ16;
-    for (Int typeIdc = 0; typeIdc < NUM_SAO_NEW_TYPES; ++typeIdc)
-    {
-      costQ16 = 0;
-      for (UInt componentIndex = COMPONENT_Cb; componentIndex < numberOfComponents; ++componentIndex)
-      {
-        const ComponentID component = ComponentID(componentIndex);
-        if (sliceEnabled[component] == 0)
-        {
-          testOffset[component].modeIdc = SAO_MODE_OFF;
-          dist[component]               = 0;
-          continue;
-        }
-        testOffset[component].modeIdc = SAO_MODE_NEW;
-        testOffset[component].typeIdc = typeIdc;
-
-        deriveOffsetsFixedPoint(component,
-                           chromaBitDepth,
-                           typeIdc,
-                           lambdaCQ16,
-                           blkStats[static_cast<size_t>(ctuRsAddr)][component][typeIdc],
-                           testOffset[component].offset,
-                           testOffset[component].typeAuxInfo);
-        invertQuantOffsets(component,
-                           typeIdc,
-                           testOffset[component].typeAuxInfo,
-                           invQuantOffset,
-                           testOffset[component].offset);
-        dist[component] = getDistortion(chromaBitDepth,
-                                        typeIdc,
-                                        testOffset[component].typeAuxInfo,
-                                        invQuantOffset,
-                                        blkStats[static_cast<size_t>(ctuRsAddr)][component][typeIdc]);
-
-        const uint32_t fracBits =
-          StaticRateEstimator::estimateSaoOffsetFracBits(rateTable, component, testOffset[component],
-                                                  sliceEnabled[component] != 0, chromaBitDepth);
-        costQ16 += static_cast<int64_t>(dist[component]) * 65536 + saoFracBitsCostQ16(fracBits, lambdaCQ16);
-      }
-
-      if (costQ16 < minCostQ16)
-      {
-        minCostQ16 = costQ16;
-        for (UInt componentIndex = COMPONENT_Cb; componentIndex < numberOfComponents; ++componentIndex)
-        {
-          modeDist[componentIndex]  = dist[componentIndex];
-          modeParam[componentIndex] = testOffset[componentIndex];
-        }
-      }
-    }
+    outCodedParam.reset();
+    outReconParam.reset();
+    return;
   }
 
-  const int64_t  chromaDistSum = static_cast<int64_t>(modeDist[COMPONENT_Cb] + modeDist[COMPONENT_Cr]);
-  const int64_t  normDistQ16   = static_cast<int64_t>(modeDist[COMPONENT_Y]) * 65536 +
-                                 chromaDistSum * static_cast<int64_t>(chromaWeightQ12) * 16;
-  const uint32_t blkFracBits   =
-    StaticRateEstimator::estimateSaoBlkParamFracBits(rateTable, modeParam, bitDepths, sliceEnabled, leftAvail, aboveAvail, false);
-  modeNormCostQ16 = normDistQ16 + saoFracBitsCostQ16(blkFracBits, lambdaYQ16);
-}
+  SAOBlkParam* mergeList[NUM_SAO_MERGE_TYPES] = {
+    const_cast<SAOBlkParam*>(leftReconParam),
+    const_cast<SAOBlkParam*>(aboveReconParam),
+  };
 
-void EncSampleAdaptiveOffset::deriveModeMergeFixedPoint(const BitDepths&                bitDepths,
-                                                   Int                             ctuRsAddr,
-                                                   SAOBlkParam*                    mergeList[NUM_SAO_MERGE_TYPES],
-                                                   const Bool*                     sliceEnabled,
-                                                   const std::vector<CtuSaoStats>& blkStats,
-                                                   const StaticRateTable&           rateTable,
-                                                   int64_t                         lambdaYQ16,
-                                                   uint32_t                        chromaWeightQ12,
-                                                   SAOBlkParam&                    modeParam,
-                                                   int64_t&                        modeNormCostQ16) const
-{
-  modeNormCostQ16             = kMaxSaoFixedPointCost;
-  const Int numberOfComponents = static_cast<Int>(getNumberValidComponents(m_chromaFormatIDC));
-  const bool leftAvail         = (mergeList[SAO_MERGE_LEFT] != nullptr);
-  const bool aboveAvail        = (mergeList[SAO_MERGE_ABOVE] != nullptr);
-  SAOBlkParam testBlkParam;
+  SAOBlkParam modeParam;
+  int64_t     modeCostNewQ16   = kMaxSaoFixedPointCost;
+  int64_t     modeCostMergeQ16 = kMaxSaoFixedPointCost;
+  outCodedParam.reset();
 
-  for (Int mergeType = 0; mergeType < NUM_SAO_MERGE_TYPES; ++mergeType)
+  deriveModeNewStaticFixedPoint(chromaFmt, depths, mergeList, sliceEnabled, ctuStats, rateTable,
+                                lambdaYQ16, lambdaCQ16, chromaWeightQ12, modeParam, modeCostNewQ16);
+  outCodedParam = modeParam;
+
+  deriveModeMergeStaticFixedPoint(chromaFmt, depths, mergeList, sliceEnabled, ctuStats, rateTable,
+                                  lambdaYQ16, chromaWeightQ12, modeParam, modeCostMergeQ16);
+  if (modeCostMergeQ16 < modeCostNewQ16)
   {
-    if (mergeList[mergeType] == nullptr)
+    outCodedParam = modeParam;
+  }
+
+  outReconParam = outCodedParam;
+  for (Int compIdx = 0; compIdx < numComps; ++compIdx)
+  {
+    const ComponentID comp      = ComponentID(compIdx);
+    SAOOffset&        offParam  = outReconParam[comp];
+    if (offParam.modeIdc == SAO_MODE_OFF)
     {
       continue;
     }
-
-    testBlkParam      = *mergeList[mergeType];
-    int64_t normDistQ16 = 0;
-    for (Int compIdx = 0; compIdx < numberOfComponents; ++compIdx)
+    if (offParam.modeIdc == SAO_MODE_NEW)
     {
-      testBlkParam[compIdx].modeIdc = SAO_MODE_MERGE;
-      testBlkParam[compIdx].typeIdc = mergeType;
-
-      const SAOOffset& mergedOffsetParam = (*mergeList[mergeType])[compIdx];
-      if (mergedOffsetParam.modeIdc != SAO_MODE_OFF)
-      {
-        const Int64 d = getDistortion(bitDepths.recon[toChannelType(ComponentID(compIdx))],
-                                      mergedOffsetParam.typeIdc,
-                                      mergedOffsetParam.typeAuxInfo,
-                                      mergedOffsetParam.offset,
-                                      blkStats[static_cast<size_t>(ctuRsAddr)][compIdx][mergedOffsetParam.typeIdc]);
-        if (compIdx == COMPONENT_Y)
-        {
-          normDistQ16 += static_cast<int64_t>(d) * 65536;
-        }
-        else
-        {
-          normDistQ16 += static_cast<int64_t>(d) * static_cast<int64_t>(chromaWeightQ12) * 16;
-        }
-      }
+      invertQuantOffsetsStatic(depths.recon[toChannelType(comp)], offParam.typeIdc, offParam.typeAuxInfo,
+                               offParam.offset, offParam.offset);
     }
-
-    const uint32_t fracBits = StaticRateEstimator::estimateSaoBlkParamFracBits(
-      rateTable, testBlkParam, bitDepths, sliceEnabled, leftAvail, aboveAvail, false);
-    const int64_t costQ16 = normDistQ16 + saoFracBitsCostQ16(fracBits, lambdaYQ16);
-
-    if (costQ16 < modeNormCostQ16)
+    else if (offParam.modeIdc == SAO_MODE_MERGE)
     {
-      modeNormCostQ16 = costQ16;
-      modeParam       = testBlkParam;
+      SAOBlkParam* target = mergeList[offParam.typeIdc];
+      assert(target != nullptr);
+      offParam = (*target)[comp];
     }
   }
-}
-
-void EncSampleAdaptiveOffset::decideBlkParamsFixedPoint(Picture&                        pic,
-                                                   Bool*                           sliceEnabled,
-                                                   const std::vector<CtuSaoStats>& blkStats,
-                                                   const StaticRateTable&           rateTable,
-                                                   int64_t                         lambdaYQ16,
-                                                   int64_t                         lambdaCQ16,
-                                                   uint32_t                        chromaWeightQ12,
-                                                   SAOBlkParam*                    reconParams,
-                                                   SAOBlkParam*                    codedParams,
-                                                   bool                            testSAODisableAtPictureLevel)
-{
-  Bool      allBlksDisabled    = true;
-  const Int numberOfComponents = static_cast<Int>(getNumberValidComponents(m_chromaFormatIDC));
-  for (Int compId = COMPONENT_Y; compId < numberOfComponents; ++compId)
-  {
-    if (sliceEnabled[compId] != 0)
-    {
-      allBlksDisabled = false;
-    }
-  }
-
-  SAOBlkParam      modeParam;
-  int64_t          totalCostQ16 = 0;
-  const BitDepths& depths       = pic.slice(0).sps.bitDepths;
-
-  for (Int ctuRsAddr = 0; ctuRsAddr < m_numCTUsPic; ++ctuRsAddr)
-  {
-    if (allBlksDisabled)
-    {
-      codedParams[ctuRsAddr].reset();
-      continue;
-    }
-
-    SAOBlkParam* mergeList[NUM_SAO_MERGE_TYPES] = { nullptr };
-    getMergeList(pic, ctuRsAddr, reconParams, mergeList);
-
-    int64_t minCostQ16 = kMaxSaoFixedPointCost;
-    for (Int mode = 0; mode < NUM_SAO_MODES; ++mode)
-    {
-      int64_t modeCostQ16 = 0;
-      switch (mode)
-      {
-      case SAO_MODE_OFF:
-        continue;
-      case SAO_MODE_NEW:
-        deriveModeNewFixedPoint(depths, ctuRsAddr, mergeList, sliceEnabled, blkStats, rateTable, lambdaYQ16, lambdaCQ16,
-                           chromaWeightQ12, modeParam, modeCostQ16);
-        break;
-      case SAO_MODE_MERGE:
-        deriveModeMergeFixedPoint(depths, ctuRsAddr, mergeList, sliceEnabled, blkStats, rateTable, lambdaYQ16,
-                             chromaWeightQ12, modeParam, modeCostQ16);
-        break;
-      default:
-        assert(false && "Unsupported SAO mode");
-        break;
-      }
-
-      if (modeCostQ16 < minCostQ16)
-      {
-        minCostQ16             = modeCostQ16;
-        codedParams[ctuRsAddr] = modeParam;
-      }
-    }
-
-    totalCostQ16 += minCostQ16;
-
-    reconParams[ctuRsAddr] = codedParams[ctuRsAddr];
-    reconstructBlkSAOParam(reconParams[ctuRsAddr], mergeList);
-    offsetCTU(ctuRsAddr, m_tempPlanes, pic, reconParams[ctuRsAddr]);
-  }
-
-  if (!allBlksDisabled && (totalCostQ16 >= 0) && testSAODisableAtPictureLevel)
-  {
-    for (Int ctuRsAddr = 0; ctuRsAddr < m_numCTUsPic; ++ctuRsAddr)
-    {
-      codedParams[ctuRsAddr].reset();
-    }
-    for (UInt componentIndex = 0; componentIndex < MAX_NUM_COMPONENT; ++componentIndex)
-    {
-      sliceEnabled[componentIndex] = false;
-    }
-  }
-}
-
-void EncSampleAdaptiveOffset::processPictureFixedPoint(Picture&              pic,
-                                                  Bool                  sliceEnabled[MAX_NUM_COMPONENT],
-                                                  const StaticRateTable& rateTable,
-                                                  bool                  testSAODisableAtPictureLevel,
-                                                  bool                  isPreDBFSamplesUsed)
-{
-  const UInt numComps = getNumberValidComponents(m_chromaFormatIDC);
-  for (UInt compIdx = 0; compIdx < numComps; ++compIdx)
-  {
-    m_tempPlanes[compIdx].copyAndExtendBorder(pic.recBuf(ComponentID(compIdx)));
-  }
-
-  getStatistics(m_statData, pic, true, false);
-  if (isPreDBFSamplesUsed)
-  {
-    addPreDBFStatistics(m_statData);
-  }
-
-  for (Int compIdx = 0; compIdx < MAX_NUM_COMPONENT; ++compIdx)
-  {
-    sliceEnabled[compIdx] = (compIdx < static_cast<Int>(numComps));
-  }
-
-  const Int      sliceQp         = pic.slice(0).sliceQp;
-  const Int      chromaQp        = getScaledChromaQP(sliceQp, m_chromaFormatIDC);
-  const int64_t  lambdaYQ16      = static_cast<int64_t>(FixedPointRdCost::lambdaQ16(sliceQp));
-  const int64_t  lambdaCQ16      = static_cast<int64_t>(FixedPointRdCost::lambdaQ16(chromaQp));
-  const uint32_t chromaWeightQ12 = FixedPointRdCost::chromaWeightQ12(sliceQp);
-
-  std::fill(m_reconParams.begin(), m_reconParams.end(), SAOBlkParam{});
-  decideBlkParamsFixedPoint(pic,
-                       sliceEnabled,
-                       m_statData,
-                       rateTable,
-                       lambdaYQ16,
-                       lambdaCQ16,
-                       chromaWeightQ12,
-                       m_reconParams.data(),
-                       pic.saoBlkParams.data(),
-                       testSAODisableAtPictureLevel);
 }

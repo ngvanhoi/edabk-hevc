@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Exhaustive CLI & I/O Regression Suite for edabk-hevc (169 cases).
+Exhaustive CLI & I/O Regression Suite for edabk-hevc (174 cases).
 
 Covers:
   - BASE (11): path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
@@ -10,7 +10,7 @@ Covers:
   - IO   (15): missing/empty/truncated YUV, FrameSkip, output preservation, /dev/full, aliases
   - DIM  (11): 4:2:0 even/padding/CTU/MinCU boundary dimensions
   - MODE (6) : --mode=exact|fast validation and TAppDecoder bit-exact recon check
-  - TILE (20): Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
+  - TILE (25): Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
   - FAST (16): --mode=fast multi-level SIZE_NxN RQT matrix, tool flags, QP extremes, multi-frame reuse
 """
 
@@ -100,7 +100,7 @@ def verify_hm_decode(hm_dec: str, case_dir: Path, bs_path: Path, recon_path: Pat
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run 169-case CLI & I/O regression suite for edabk-hevc.")
+    parser = argparse.ArgumentParser(description="Run 174-case CLI & I/O regression suite for edabk-hevc.")
     parser.add_argument("--encoder", default=str(EDABK_ROOT / "build/bin/EncApp"))
     parser.add_argument("--hm-decoder", default=find_default_hm_decoder())
     parser.add_argument("--no-hm-decoder", action="store_true", help="Skip external HM decoder verification")
@@ -537,11 +537,13 @@ def main() -> int:
         run_std_case("MODE-05", "MODE", "64x64 --mode=fast --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=fast", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False)
 
-        # 8. TILE / WPP / Multi-Slice (17)
+        # 8. TILE / WPP / Multi-Slice (25)
         yuv_256 = fixtures_dir / "pat_256x256_1f.yuv"
         yuv_256.write_bytes(make_yuv_bytes(256, 256, 1, 29))
         yuv_512x256 = fixtures_dir / "pat_512x256_1f.yuv"
         yuv_512x256.write_bytes(make_yuv_bytes(512, 256, 1, 37))
+        yuv_514x258 = fixtures_dir / "pat_514x258_1f.yuv"
+        yuv_514x258.write_bytes(make_yuv_bytes(514, 258, 1, 47))
         yuv_576x192 = fixtures_dir / "pat_576x192_1f.yuv"
         yuv_576x192.write_bytes(make_yuv_bytes(576, 192, 1, 41))
 
@@ -584,6 +586,15 @@ def main() -> int:
             verify_hm=True,
         )
 
+        for idx, (desc, extra, w, h, yf) in enumerate([
+            ("512x256 2x2 tiles LFCrossTile=1 SAO=1 SAOLcuBoundary=1 fast", ["--mode=fast", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--LFCrossTileBoundaryFlag=1", "--SAO=1", "--SAOLcuBoundary=1"], 512, 256, yuv_512x256),
+            ("514x258 2x2 tiles LFCrossTile=1 SAO=1 ConfWin=1 fast",        ["--mode=fast", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--LFCrossTileBoundaryFlag=1", "--SAO=1", "--ConformanceWindowMode=1"], 514, 258, yuv_514x258),
+            ("514x258 2x2 tiles LFCrossTile=0 SAO=1 ConfWin=1 fast",        ["--mode=fast", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--NumTileRowsMinus1=1", "--LFCrossTileBoundaryFlag=0", "--SAO=1", "--ConformanceWindowMode=1"], 514, 258, yuv_514x258),
+            ("256x256 Multi-Slice Mode=1 Arg=5 LFCross=1 SAO=1 fast",        ["--mode=fast", "--SliceMode=1", "--SliceArgument=5", "--LFCrossSliceBoundaryFlag=1", "--SAO=1"], 256, 256, yuv_256),
+            ("256x256 Multi-Slice Mode=1 Arg=3 LFCross=0 SAO=1 SAOBnd=1 fast",["--mode=fast", "--SliceMode=1", "--SliceArgument=3", "--LFCrossSliceBoundaryFlag=0", "--SAO=1", "--SAOLcuBoundary=1"], 256, 256, yuv_256),
+        ], start=21):
+            run_std_case(f"TILE-{idx:02d}", "TILE", desc, extra, expect_rc_zero=True, w=w, h=h, in_file=yf, verify_hm=True)
+
         # 9. FAST (16)
         chk_64 = bytearray()
         for y in range(64):
@@ -613,19 +624,19 @@ def main() -> int:
                 verify_hm=True,
             )
 
-        for idx, (desc, extra, w, h, frames, qp_val, yf) in enumerate([
-            ("--mode=fast TransformSkip=1 TransformSkipFast=0 HM exact", ["--mode=fast", "--TransformSkip=1", "--TransformSkipFast=0"], 64, 64, 1, 22, yuv_chk_64),
-            ("--mode=fast TransformSkip=0 HM exact",                     ["--mode=fast", "--TransformSkip=0"], 64, 64, 1, 32, yuv_64_1f),
-            ("--mode=fast SignHideFlag=0 HM exact",                      ["--mode=fast", "--SignHideFlag=0"], 64, 64, 1, 27, yuv_64_1f),
-            ("--mode=fast StrongIntraSmoothing=0 HM exact",              ["--mode=fast", "--StrongIntraSmoothing=0"], 64, 64, 1, 32, yuv_64_1f),
-            ("--mode=fast SAOLcuBoundary=1 SAO=1 HM exact",              ["--mode=fast", "--SAO=1", "--SAOLcuBoundary=1"], 128, 128, 1, 32, yuv_128),
-            ("--mode=fast TestSAODisableAtPictureLevel=1 SAO=1 HM exact",["--mode=fast", "--SAO=1", "--TestSAODisableAtPictureLevel=1"], 128, 128, 1, 32, yuv_128),
-            ("--mode=fast LoopFilterDisable=1 HM exact",                 ["--mode=fast", "--LoopFilterDisable=1"], 128, 128, 1, 32, yuv_128),
-            ("--mode=fast QP=0 checkerboard HM exact",                   ["--mode=fast"], 64, 64, 1, 0, yuv_chk_64),
-            ("--mode=fast QP=51 checkerboard HM exact",                  ["--mode=fast"], 64, 64, 1, 51, yuv_chk_64),
-            ("--mode=fast 3-frame reuse SAO=1 HM exact",                 ["--mode=fast", "--SAO=1"], 64, 64, 3, 32, yuv_64_3f),
+        for idx, (desc, extra, ok, w, h, frames, qp_val, yf) in enumerate([
+            ("--mode=fast TransformSkip=1 TransformSkipFast=0 HM exact",           ["--mode=fast", "--TransformSkip=1", "--TransformSkipFast=0"],             True,  64,  64, 1, 22, yuv_chk_64),
+            ("--mode=fast TransformSkip=0 HM exact",                               ["--mode=fast", "--TransformSkip=0"],                                 True,  64,  64, 1, 32, yuv_64_1f),
+            ("--mode=fast SignHideFlag=0 HM exact",                                ["--mode=fast", "--SignHideFlag=0"],                                  True,  64,  64, 1, 27, yuv_64_1f),
+            ("--mode=fast StrongIntraSmoothing=0 HM exact",                        ["--mode=fast", "--StrongIntraSmoothing=0"],                          True,  64,  64, 1, 32, yuv_64_1f),
+            ("--mode=fast SAOLcuBoundary=1 SAO=1 HM exact",                        ["--mode=fast", "--SAO=1", "--SAOLcuBoundary=1"],                     True, 128, 128, 1, 32, yuv_128),
+            ("--mode=fast TestSAODisableAtPictureLevel=1 SAO=1 rejected cleanly",  ["--mode=fast", "--SAO=1", "--TestSAODisableAtPictureLevel=1"],       False, 128, 128, 1, 32, yuv_128),
+            ("--mode=fast LoopFilterDisable=1 HM exact",                           ["--mode=fast", "--LoopFilterDisable=1"],                             True, 128, 128, 1, 32, yuv_128),
+            ("--mode=fast QP=0 checkerboard HM exact",                             ["--mode=fast"],                                                      True,  64,  64, 1,  0, yuv_chk_64),
+            ("--mode=fast QP=51 checkerboard HM exact",                            ["--mode=fast"],                                                      True,  64,  64, 1, 51, yuv_chk_64),
+            ("--mode=fast 3-frame reuse SAO=1 HM exact",                           ["--mode=fast", "--SAO=1"],                                           True,  64,  64, 3, 32, yuv_64_3f),
         ], start=7):
-            run_std_case(f"FAST-{idx:02d}", "FAST", desc, extra, expect_rc_zero=True, w=w, h=h, frames=frames, qp=qp_val, in_file=yf, verify_hm=True)
+            run_std_case(f"FAST-{idx:02d}", "FAST", desc, extra, expect_rc_zero=ok, w=w, h=h, frames=frames, qp=qp_val, in_file=yf, verify_hm=ok)
 
         passed_count = sum(1 for r in results if r["passed"])
         failed = [r for r in results if not r["passed"]]
