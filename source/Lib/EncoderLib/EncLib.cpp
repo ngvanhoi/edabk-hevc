@@ -86,8 +86,18 @@ void copyFrameToOrgPlanes(const std::array<CPelBuf, MAX_NUM_COMPONENT>& src, Pic
     PelBuf            dstBuf = pic.orgPlanes[c].view();
     const Int         w      = static_cast<Int>(dstBuf.width);
     const Int         h      = static_cast<Int>(dstBuf.height);
-    const Int         copyW  = std::min<Int>(w, static_cast<Int>(srcBuf.width));
-    const Int         copyH  = std::min<Int>(h, static_cast<Int>(srcBuf.height));
+    const Int         copyW  = (srcBuf.buf != nullptr) ? std::min<Int>(w, static_cast<Int>(srcBuf.width)) : 0;
+    const Int         copyH  = (srcBuf.buf != nullptr) ? std::min<Int>(h, static_cast<Int>(srcBuf.height)) : 0;
+
+    if (copyW <= 0 || copyH <= 0)
+    {
+      for (Int y = 0; y < h; ++y)
+      {
+        std::memset(dstBuf.row(static_cast<uint32_t>(y)), 0, static_cast<size_t>(w) * sizeof(Pel));
+      }
+      pic.orgPlanes[c].copyAndExtendBorder(dstBuf);
+      continue;
+    }
 
     for (Int y = 0; y < copyH; ++y)
     {
@@ -111,7 +121,17 @@ void copyFrameToOrgPlanes(const std::array<CPelBuf, MAX_NUM_COMPONENT>& src, Pic
 
 void copyRecPlanesToOutput(const Picture& src, Picture& dst)
 {
-  dst.create(src.slice(0).sps, src.slice(0).pps);
+  const SequenceParams& sps = src.slice(0).sps;
+  const PictureParams&  pps = src.slice(0).pps;
+  const bool sameShape = (dst.picWidth == src.picWidth &&
+                          dst.picHeight == src.picHeight &&
+                          dst.chromaFormat == src.chromaFormat &&
+                          dst.numCtus == src.numCtus &&
+                          !dst.recPlanes[COMPONENT_Y].data.empty());
+  if (!sameShape)
+  {
+    dst.create(sps, pps);
+  }
   dst.slices = src.slices;
   const Int numComps = static_cast<Int>(getNumberValidComponents(src.chromaFormat));
   for (Int c = 0; c < numComps; ++c)
@@ -701,7 +721,7 @@ void EncLib::encodePicture(Int                                           poc,
   }
 
   Picture& pic = m_impl->pic;
-  pic.create(m_impl->sps, m_impl->pps);
+  pic.resetForNewFrame(m_impl->sps, m_impl->pps);
   copyFrameToOrgPlanes(orgFrame, pic);
 
   Slice templateSlice                  = pic.slice(0);

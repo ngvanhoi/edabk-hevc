@@ -282,6 +282,7 @@ Distortion RdCost::calcHad8x8(const Pel* piOrg, const Pel* piCur, Int iStrideOrg
 
 Distortion RdCost::calcHad(Int bitDepth, CPelBuf org, CPelBuf cur)
 {
+  (void)bitDepth;
   assert(org.width == cur.width && org.height == cur.height);
   const uint32_t width     = org.width;
   const uint32_t height    = org.height;

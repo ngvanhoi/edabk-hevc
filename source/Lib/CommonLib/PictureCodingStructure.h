@@ -23,6 +23,7 @@ public:
                    uint32_t log2DiffMaxMinCodingBlockSize = 3,
                    uint32_t quadtreeTULog2MaxSize = 5,
                    uint32_t quadtreeTULog2MinSize = 2);
+  void resetForNewFrame();
 
   uint32_t picWidth() const { return m_picWidth; }
   uint32_t picHeight() const { return m_picHeight; }

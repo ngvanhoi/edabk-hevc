@@ -1513,6 +1513,155 @@ void testTilesWppAndMultiSlice()
   }
 }
 
+void testFastModeNxNRqtFrameReuseAndEmptyInput()
+{
+  const Int    w  = 64;
+  const Int    h  = 64;
+  const UInt   cw = 32u;
+  const UInt   ch = 32u;
+
+  auto makeFrame = [&](Int seed)
+  {
+    std::array<std::vector<Pel>, MAX_NUM_COMPONENT> planes;
+    planes[COMPONENT_Y].resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    planes[COMPONENT_Cb].resize(cw * ch);
+    planes[COMPONENT_Cr].resize(cw * ch);
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = 0; x < w; ++x)
+      {
+        const Int chk = (((x / 8) ^ (y / 8)) & 1) ? 240 : 16;
+        planes[COMPONENT_Y][static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+          static_cast<Pel>((chk + ((x * 7 + y * 11 + seed * 29) & 15)) & 0xFF);
+      }
+    }
+    for (UInt i = 0; i < cw * ch; ++i)
+    {
+      planes[COMPONENT_Cb][i] = static_cast<Pel>((64 + ((i + static_cast<UInt>(seed) * 19u) & 127u)) & 0xFF);
+      planes[COMPONENT_Cr][i] = static_cast<Pel>((192 - ((i + static_cast<UInt>(seed) * 23u) & 127u)) & 0xFF);
+    }
+    return planes;
+  };
+
+  auto viewsOf = [&](const std::array<std::vector<Pel>, MAX_NUM_COMPONENT>& planes)
+  {
+    return std::array<CPelBuf, MAX_NUM_COMPONENT>{
+      CPelBuf(planes[COMPONENT_Y].data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(planes[COMPONENT_Cb].data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(planes[COMPONENT_Cr].data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+  };
+
+  // 1. Sweep MaxPartitionDepth (1..4) x QuadtreeTULog2MaxSize (2..5) on Fast mode (covers all 6 multi-level SIZE_NxN configs)
+  const auto chkPlanes = makeFrame(0);
+  const auto chkOrg    = viewsOf(chkPlanes);
+  for (UInt depth = 1u; depth <= 4u; ++depth)
+  {
+    for (UInt tuMax = 2u; tuMax <= 5u; ++tuMax)
+    {
+      EncCfg cfg;
+      cfg.mode                    = EncMode::Fast;
+      cfg.sourceWidth             = w;
+      cfg.sourceHeight            = h;
+      cfg.framesToBeEncoded       = 1;
+      cfg.qp                      = 22;
+      cfg.useSAO                  = true;
+      cfg.maxPartitionDepth       = depth;
+      cfg.quadtreeTULog2MinSize   = 2u;
+      cfg.quadtreeTULog2MaxSize   = tuMax;
+      cfg.quadtreeTUMaxDepthIntra = 3u;
+
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      std::vector<NalUnitPacket> au;
+      Picture                    rec;
+      EncFrameStats              stats;
+      enc.encodePicture(0, chkOrg, au, rec, &stats);
+      TEST_CHECK(!au.empty());
+      TEST_CHECK(stats.bits > 0u);
+      TEST_CHECK(rec.picWidth == w && rec.picHeight == h);
+      enc.destroy();
+    }
+  }
+
+  // 2. Multi-frame resetForNewFrame(): 3 frames encoded sequentially must match encoding each frame independently
+  const std::array<std::array<std::vector<Pel>, MAX_NUM_COMPONENT>, 3> seqFrames = {
+    makeFrame(1), makeFrame(2), makeFrame(3)
+  };
+  for (EncMode m : { EncMode::Exact, EncMode::Fast })
+  {
+    EncCfg cfg;
+    cfg.mode                    = m;
+    cfg.sourceWidth             = w;
+    cfg.sourceHeight            = h;
+    cfg.framesToBeEncoded       = 3;
+    cfg.qp                      = 27;
+    cfg.useSAO                  = true;
+    cfg.quadtreeTUMaxDepthIntra = (m == EncMode::Fast) ? 1u : 3u;
+
+    EncLib      seqEnc;
+    std::string errMsg;
+    TEST_CHECK(seqEnc.init(cfg, &errMsg));
+    Picture seqRec;
+    for (Int poc = 0; poc < 3; ++poc)
+    {
+      std::vector<NalUnitPacket> seqAu;
+      EncFrameStats              seqStats;
+      seqEnc.encodePicture(poc, viewsOf(seqFrames[static_cast<size_t>(poc)]), seqAu, seqRec, &seqStats);
+
+      EncCfg soloCfg              = cfg;
+      soloCfg.framesToBeEncoded   = 1;
+      EncLib soloEnc;
+      TEST_CHECK(soloEnc.init(soloCfg, &errMsg));
+      std::vector<NalUnitPacket> soloAu;
+      Picture                    soloRec;
+      EncFrameStats              soloStats;
+      soloEnc.encodePicture(poc, viewsOf(seqFrames[static_cast<size_t>(poc)]), soloAu, soloRec, &soloStats);
+      TEST_CHECK(seqAu.size() == soloAu.size());
+      for (size_t i = 0; i < seqAu.size(); ++i)
+      {
+        TEST_CHECK(seqAu[i].nalUnitData == soloAu[i].nalUnitData);
+      }
+      TEST_CHECK(seqStats.bits == soloStats.bits);
+      for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb, COMPONENT_Cr })
+      {
+        const CPelBuf a = seqRec.recBuf(comp);
+        const CPelBuf b = soloRec.recBuf(comp);
+        TEST_CHECK(a.width == b.width && a.height == b.height);
+        for (UInt y = 0; y < a.height; ++y)
+        {
+          TEST_CHECK(std::memcmp(a.row(y), b.row(y), static_cast<size_t>(a.width) * sizeof(Pel)) == 0);
+        }
+      }
+      soloEnc.destroy();
+    }
+    seqEnc.destroy();
+  }
+
+  // 3. Empty CPelBuf input must be handled without out-of-bounds access
+  {
+    EncCfg cfg;
+    cfg.mode              = EncMode::Fast;
+    cfg.sourceWidth       = 64;
+    cfg.sourceHeight      = 64;
+    cfg.framesToBeEncoded = 1;
+    cfg.qp                = 32;
+
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> emptyOrg{};
+    std::vector<NalUnitPacket>                   au;
+    Picture                                      rec;
+    EncFrameStats                                stats;
+    enc.encodePicture(0, emptyOrg, au, rec, &stats);
+    TEST_CHECK(!au.empty());
+    TEST_CHECK(stats.bits > 0u);
+    enc.destroy();
+  }
+}
+
 } // namespace
 
 int main()
@@ -1532,6 +1681,7 @@ int main()
   testFixedPointQuantIntRdoqAndQp0Ubsan();
   testStaticRateEstimatorAndFixedPointSao();
   testTilesWppAndMultiSlice();
+  testFastModeNxNRqtFrameReuseAndEmptyInput();
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;
 }

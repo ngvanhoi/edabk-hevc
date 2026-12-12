@@ -72,7 +72,9 @@ void applyCabacZeroWordPadding(const SequenceParams& sps,
   const Int bitDepthY  = sps.bitDepths.recon[CHANNEL_TYPE_LUMA];
   const Int bitDepthC  = sps.bitDepths.recon[CHANNEL_TYPE_CHROMA];
   const Int chromaBits = (sps.chromaFormat == CHROMA_400) ? 0 : ((2 * bitDepthC) >> log2SubSizeC);
-  const Int rawBits    = paddedWidth * paddedHeight * (bitDepthY + chromaBits);
+  const int64_t rawBits = static_cast<int64_t>(paddedWidth) *
+                          static_cast<int64_t>(paddedHeight) *
+                          static_cast<int64_t>(bitDepthY + chromaBits);
 
   const std::size_t threshold = (32 / 3) * numBytesInVclNalUnits + static_cast<std::size_t>(rawBits / 32);
   if (binCountsInNalUnits >= threshold)

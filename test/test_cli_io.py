@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """
-Exhaustive CLI & I/O Regression Suite for edabk-hevc (150 cases).
+Exhaustive CLI & I/O Regression Suite for edabk-hevc (169 cases).
 
 Covers:
   - BASE (11): path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
   - CLI  (36): help, missing values, unknown flags, syntax/types, int wraparound, nan/inf doubles
-  - CFG  (20): .cfg parsing, malformed lines, duplicate keys, precedence, out-of-scope rejection
+  - CFG  (15): .cfg parsing, malformed lines, duplicate keys, precedence, out-of-scope rejection
   - VAL  (39): domain bounds, interdependent CU/TU geometry, FrameRate, DBF offsets, SAO rates
   - IO   (15): missing/empty/truncated YUV, FrameSkip, output preservation, /dev/full, aliases
   - DIM  (11): 4:2:0 even/padding/CTU/MinCU boundary dimensions
   - MODE (6) : --mode=exact|fast validation and TAppDecoder bit-exact recon check
-  - TILE (17): Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
+  - TILE (20): Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
+  - FAST (16): --mode=fast multi-level SIZE_NxN RQT matrix, tool flags, QP extremes, multi-frame reuse
 """
 
 import argparse
@@ -99,7 +100,7 @@ def verify_hm_decode(hm_dec: str, case_dir: Path, bs_path: Path, recon_path: Pat
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run 132-case CLI & I/O regression suite for edabk-hevc.")
+    parser = argparse.ArgumentParser(description="Run 169-case CLI & I/O regression suite for edabk-hevc.")
     parser.add_argument("--encoder", default=str(EDABK_ROOT / "build/bin/EncApp"))
     parser.add_argument("--hm-decoder", default=find_default_hm_decoder())
     parser.add_argument("--no-hm-decoder", action="store_true", help="Skip external HM decoder verification")
@@ -582,6 +583,49 @@ def main() -> int:
             in_file=yuv_512x256,
             verify_hm=True,
         )
+
+        # 9. FAST (16)
+        chk_64 = bytearray()
+        for y in range(64):
+            for x in range(64):
+                chk_64.append(240 if (((x // 8) ^ (y // 8)) & 1) else 16)
+        chk_64.extend([128] * (2 * 32 * 32))
+        yuv_chk_64 = fixtures_dir / "chk_64x64_1f.yuv"
+        yuv_chk_64.write_bytes(bytes(chk_64))
+
+        yuv_128 = fixtures_dir / "pat_128x128_1f.yuv"
+        yuv_128.write_bytes(make_yuv_bytes(128, 128, 1, 53))
+
+        yuv_64_3f = fixtures_dir / "pat_64x64_3f.yuv"
+        yuv_64_3f.write_bytes(make_yuv_bytes(64, 64, 3, 61))
+
+        for idx, (depth, tu_max) in enumerate([(1, 2), (1, 3), (1, 4), (2, 2), (2, 3), (3, 2)], start=1):
+            run_std_case(
+                f"FAST-{idx:02d}",
+                "FAST",
+                f"--mode=fast SIZE_NxN multi-level RQT depth={depth} tuLog2Max={tu_max}",
+                ["--mode=fast", f"--MaxPartitionDepth={depth}", f"--QuadtreeTULog2MaxSize={tu_max}", "--QuadtreeTULog2MinSize=2"],
+                expect_rc_zero=True,
+                w=64,
+                h=64,
+                qp=22,
+                in_file=yuv_chk_64,
+                verify_hm=True,
+            )
+
+        for idx, (desc, extra, w, h, frames, qp_val, yf) in enumerate([
+            ("--mode=fast TransformSkip=1 TransformSkipFast=0 HM exact", ["--mode=fast", "--TransformSkip=1", "--TransformSkipFast=0"], 64, 64, 1, 22, yuv_chk_64),
+            ("--mode=fast TransformSkip=0 HM exact",                     ["--mode=fast", "--TransformSkip=0"], 64, 64, 1, 32, yuv_64_1f),
+            ("--mode=fast SignHideFlag=0 HM exact",                      ["--mode=fast", "--SignHideFlag=0"], 64, 64, 1, 27, yuv_64_1f),
+            ("--mode=fast StrongIntraSmoothing=0 HM exact",              ["--mode=fast", "--StrongIntraSmoothing=0"], 64, 64, 1, 32, yuv_64_1f),
+            ("--mode=fast SAOLcuBoundary=1 SAO=1 HM exact",              ["--mode=fast", "--SAO=1", "--SAOLcuBoundary=1"], 128, 128, 1, 32, yuv_128),
+            ("--mode=fast TestSAODisableAtPictureLevel=1 SAO=1 HM exact",["--mode=fast", "--SAO=1", "--TestSAODisableAtPictureLevel=1"], 128, 128, 1, 32, yuv_128),
+            ("--mode=fast LoopFilterDisable=1 HM exact",                 ["--mode=fast", "--LoopFilterDisable=1"], 128, 128, 1, 32, yuv_128),
+            ("--mode=fast QP=0 checkerboard HM exact",                   ["--mode=fast"], 64, 64, 1, 0, yuv_chk_64),
+            ("--mode=fast QP=51 checkerboard HM exact",                  ["--mode=fast"], 64, 64, 1, 51, yuv_chk_64),
+            ("--mode=fast 3-frame reuse SAO=1 HM exact",                 ["--mode=fast", "--SAO=1"], 64, 64, 3, 32, yuv_64_3f),
+        ], start=7):
+            run_std_case(f"FAST-{idx:02d}", "FAST", desc, extra, expect_rc_zero=True, w=w, h=h, frames=frames, qp=qp_val, in_file=yf, verify_hm=True)
 
         passed_count = sum(1 for r in results if r["passed"])
         failed = [r for r in results if not r["passed"]]

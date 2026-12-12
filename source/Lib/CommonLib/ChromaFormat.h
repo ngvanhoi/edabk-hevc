@@ -61,12 +61,12 @@ static inline UInt getComponentScaleY(const ComponentID id, const ChromaFormat f
 
 static inline UInt getNumberValidChannelTypes(const ChromaFormat fmt)
 {
-  return (fmt == CHROMA_400) ? 1u : MAX_NUM_CHANNEL_TYPE;
+  return (fmt == CHROMA_400) ? 1u : static_cast<UInt>(MAX_NUM_CHANNEL_TYPE);
 }
 
 static inline UInt getNumberValidComponents(const ChromaFormat fmt)
 {
-  return (fmt == CHROMA_400) ? 1u : MAX_NUM_COMPONENT;
+  return (fmt == CHROMA_400) ? 1u : static_cast<UInt>(MAX_NUM_COMPONENT);
 }
 
 static inline ComponentID getFirstComponentOfChannel(const ChannelType id)

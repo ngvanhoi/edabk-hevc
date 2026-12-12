@@ -199,6 +199,21 @@ void getAllowedChromaDirs(UInt lumaMode, UInt uiModeList[NUM_CHROMA_MODE])
   }
 }
 
+void copyCuMetadataWithoutRqt(const CodingUnit& src, CodingUnit& dst)
+{
+  dst.cuId                = src.cuId;
+  dst.ctuRsAddr           = src.ctuRsAddr;
+  dst.sliceStartCtuTsAddr = src.sliceStartCtuTsAddr;
+  dst.tileIdx             = src.tileIdx;
+  dst.lumaArea            = src.lumaArea;
+  dst.cuDepth             = src.cuDepth;
+  dst.partSize            = src.partSize;
+  dst.qp                  = src.qp;
+  dst.chromaIntraMode     = src.chromaIntraMode;
+  dst.numPUs              = src.numPUs;
+  dst.pus                 = src.pus;
+}
+
 } // namespace
 
 FlatEncCu::FlatEncCu(TrQuant&               trQuant,
@@ -220,7 +235,7 @@ FlatEncCu::FlatEncCu(TrQuant&               trQuant,
     m_splitCoeff[d]         = &m_coeffPoolB[d];
   }
   m_trialCu.rqt.nodes.reserve(kMaxRqtNodesPerCtu);
-  m_puEstCu.rqt.nodes.resize(1);
+  m_puEstCu.rqt.nodes.reserve(kMaxRqtNodesPerCtu);
   m_publishCu.rqt.nodes.reserve(kMaxRqtNodesPerCtu);
 }
 
@@ -761,9 +776,15 @@ void FlatEncCu::estIntraPredLuma(Picture&     pic,
     uint16_t                                 numPuLeaves = 0;
     if (m_trialCu.partSize == SIZE_NxN)
     {
-      const int16_t leafIdx = m_trialCu.rqt.nodes[0].childIdx[puIdx];
-      assert(leafIdx >= 0);
-      puLeaves[numPuLeaves++] = static_cast<uint16_t>(leafIdx);
+      for (size_t i = 1; i < m_trialCu.rqt.nodes.size(); ++i)
+      {
+        const RQTNode& n = m_trialCu.rqt.nodes[i];
+        if (n.tb[COMPONENT_Y].present && puArea.contains(n.lumaArea.pos()))
+        {
+          puLeaves[numPuLeaves++] = static_cast<uint16_t>(i);
+        }
+      }
+      assert(numPuLeaves > 0u);
     }
     else
     {
@@ -829,9 +850,9 @@ void FlatEncCu::estIntraPredLuma(Picture&     pic,
               uint32_t fracBitsTmp = 0u;
               if (m_trialCu.partSize == SIZE_NxN)
               {
-                m_puEstCu              = m_trialCu;
-                m_puEstCu.rqt.nodes.resize(1);
-                m_puEstCu.rqt.nodes[0] = node;
+                copyCuMetadataWithoutRqt(m_trialCu, m_puEstCu);
+                m_puEstCu.rqt.nodes.clear();
+                m_puEstCu.rqt.nodes.push_back(node);
                 fracBitsTmp = StaticRateEstimator::estimateIntraSubtreeFracBits(
                   m_rateTable, m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, compCoeffs);
               }
@@ -885,10 +906,12 @@ void FlatEncCu::estIntraPredLuma(Picture&     pic,
       uint32_t modeFracBits = 0u;
       if (m_trialCu.partSize == SIZE_NxN)
       {
-        const RQTNode& leafNode = m_trialCu.rqt.nodes[puLeaves[0]];
-        m_puEstCu               = m_trialCu;
-        m_puEstCu.rqt.nodes.resize(1);
-        m_puEstCu.rqt.nodes[0] = leafNode;
+        copyCuMetadataWithoutRqt(m_trialCu, m_puEstCu);
+        m_puEstCu.rqt.nodes.clear();
+        for (uint16_t li = 0; li < numPuLeaves; ++li)
+        {
+          m_puEstCu.rqt.nodes.push_back(m_trialCu.rqt.nodes[puLeaves[li]]);
+        }
         modeFracBits = StaticRateEstimator::estimateIntraSubtreeFracBits(
           m_rateTable, m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, compCoeffs);
       }

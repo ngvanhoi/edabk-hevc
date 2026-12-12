@@ -145,6 +145,27 @@ void Picture::create(const SequenceParams& sps, const PictureParams& pps)
   slices[0].sliceSegmentCurEndCtuTsAddr = numCtus;
 }
 
+void Picture::resetForNewFrame(const SequenceParams& sps, const PictureParams& pps)
+{
+  assert(numCtus > 0u);
+  std::fill(ctuSliceIdx.begin(), ctuSliceIdx.end(), 0u);
+  const UInt numComps = getNumberValidComponents(chromaFormat);
+  for (UInt c = 0; c < numComps; ++c)
+  {
+    std::fill(recPlanes[c].data.begin(), recPlanes[c].data.end(), Pel(0));
+  }
+  pcs.resetForNewFrame();
+  std::fill(saoBlkParams.begin(), saoBlkParams.end(), SAOBlkParam{});
+  slices.assign(1, Slice{});
+  slices[0].sps                         = sps;
+  slices[0].pps                         = pps;
+  slices[0].sliceIdx                    = 0;
+  slices[0].sliceCurStartCtuTsAddr      = 0;
+  slices[0].sliceCurEndCtuTsAddr        = numCtus;
+  slices[0].sliceSegmentCurStartCtuTsAddr = 0;
+  slices[0].sliceSegmentCurEndCtuTsAddr = numCtus;
+}
+
 void Picture::destroy()
 {
   for (SaoPaddedPlane& p : orgPlanes)
