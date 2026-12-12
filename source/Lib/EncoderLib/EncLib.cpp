@@ -122,19 +122,7 @@ void copyFrameToOrgPlanes(const std::array<CPelBuf, MAX_NUM_COMPONENT>& src, Pic
 
 void copyRecPlanesToOutput(const Picture& src, Picture& dst)
 {
-  const SequenceParams& sps = src.slice(0).sps;
-  const PictureParams&  pps = src.slice(0).pps;
-  const bool sameShape = (dst.picWidth == src.picWidth &&
-                          dst.picHeight == src.picHeight &&
-                          dst.chromaFormat == src.chromaFormat &&
-                          dst.numCtus == src.numCtus &&
-                          !dst.ctuTsToRsAddrMap.empty() &&
-                          dst.tiles.size() == src.tiles.size() &&
-                          !dst.recPlanes[COMPONENT_Y].data.empty());
-  if (!sameShape)
-  {
-    dst.createReconOnly(sps, pps);
-  }
+  dst.prepareReconOutputFrom(src);
   dst.slices      = src.slices;
   dst.ctuSliceIdx = src.ctuSliceIdx;
   const Int numComps = static_cast<Int>(getNumberValidComponents(src.chromaFormat));

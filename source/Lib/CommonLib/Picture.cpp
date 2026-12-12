@@ -172,6 +172,54 @@ void Picture::createReconOnly(const SequenceParams& sps, const PictureParams& pp
   }
 }
 
+void Picture::prepareReconOutputFrom(const Picture& src)
+{
+  const bool needRealloc = (picWidth != src.picWidth ||
+                            picHeight != src.picHeight ||
+                            chromaFormat != src.chromaFormat ||
+                            recPlanes[COMPONENT_Y].data.empty());
+  if (needRealloc)
+  {
+    createReconOnly(src.slice(0).sps, src.slice(0).pps);
+    return;
+  }
+
+  bool layoutChanged = (ctuWidth != src.ctuWidth ||
+                        ctuHeight != src.ctuHeight ||
+                        widthInCtus != src.widthInCtus ||
+                        heightInCtus != src.heightInCtus ||
+                        numCtus != src.numCtus ||
+                        ctuTsToRsAddrMap.size() != src.ctuTsToRsAddrMap.size() ||
+                        ctuRsToTsAddrMap.size() != src.ctuRsToTsAddrMap.size() ||
+                        tileIdxMap.size() != src.tileIdxMap.size() ||
+                        tiles.size() != src.tiles.size());
+  if (!layoutChanged)
+  {
+    for (size_t i = 0; i < tiles.size(); ++i)
+    {
+      if (tiles[i].firstCtuRsAddr != src.tiles[i].firstCtuRsAddr ||
+          tiles[i].widthInCtus != src.tiles[i].widthInCtus ||
+          tiles[i].heightInCtus != src.tiles[i].heightInCtus)
+      {
+        layoutChanged = true;
+        break;
+      }
+    }
+  }
+  if (layoutChanged)
+  {
+    ctuWidth         = src.ctuWidth;
+    ctuHeight        = src.ctuHeight;
+    widthInCtus      = src.widthInCtus;
+    heightInCtus     = src.heightInCtus;
+    numCtus          = src.numCtus;
+    tiles            = src.tiles;
+    ctuTsToRsAddrMap = src.ctuTsToRsAddrMap;
+    ctuRsToTsAddrMap = src.ctuRsToTsAddrMap;
+    tileIdxMap       = src.tileIdxMap;
+  }
+}
+
 void Picture::createStreaming(const SequenceParams& sps, const PictureParams& pps)
 {
   destroy();

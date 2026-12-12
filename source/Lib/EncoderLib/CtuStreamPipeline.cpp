@@ -299,17 +299,7 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
   assert(m_initialized);
   resetFrameLineBuffers();
 
-  const bool sameShape = (outRecPic.picWidth == pic.picWidth &&
-                          outRecPic.picHeight == pic.picHeight &&
-                          outRecPic.chromaFormat == pic.chromaFormat &&
-                          outRecPic.numCtus == pic.numCtus &&
-                          !outRecPic.ctuTsToRsAddrMap.empty() &&
-                          outRecPic.tiles.size() == pic.tiles.size() &&
-                          !outRecPic.recPlanes[COMPONENT_Y].data.empty());
-  if (!sameShape)
-  {
-    outRecPic.createReconOnly(m_sps, m_pps);
-  }
+  outRecPic.prepareReconOutputFrom(pic);
 
   const UInt numComps = getNumberValidComponents(pic.chromaFormat);
   Bool       sliceSaoEnabled[MAX_NUM_COMPONENT]{};

@@ -1535,6 +1535,78 @@ void testTilesWppAndMultiSlice()
       expectInitReject(maxRows);
     }
   }
+
+  // 4. Reusing the same output Picture across different Tile layouts (same tiles.size())
+  {
+    auto checkReusedPicLayout = [](EncMode mode)
+    {
+      auto runLayout = [](EncMode m, Int w, Int h, bool uniform, Int colsM1, Int rowsM1,
+                          const std::vector<UInt>& colWidths, Picture& sharedRec)
+      {
+        EncCfg cfg;
+        cfg.mode                    = m;
+        cfg.sourceWidth             = w;
+        cfg.sourceHeight            = h;
+        cfg.framesToBeEncoded       = 1;
+        cfg.qp                      = 32;
+        cfg.tileUniformSpacing      = uniform;
+        cfg.numTileColumnsMinus1    = colsM1;
+        cfg.numTileRowsMinus1       = rowsM1;
+        cfg.tileColumnWidthArray    = colWidths;
+        cfg.quadtreeTUMaxDepthIntra = (m == EncMode::Fast) ? 1u : 3u;
+
+        const UInt       cw = static_cast<UInt>(w) / 2u;
+        const UInt       ch = static_cast<UInt>(h) / 2u;
+        std::vector<Pel> yBuf(static_cast<size_t>(w) * static_cast<size_t>(h), Pel(120));
+        std::vector<Pel> uBuf(cw * ch, Pel(128));
+        std::vector<Pel> vBuf(cw * ch, Pel(128));
+        const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+          CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+          CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+          CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+        };
+
+        EncLib      enc;
+        std::string errMsg;
+        TEST_CHECK(enc.init(cfg, &errMsg));
+        std::vector<NalUnitPacket> au;
+        EncFrameStats              stats;
+        enc.encodePicture(0, org, au, sharedRec, &stats);
+        TEST_CHECK(!au.empty());
+        TEST_CHECK(stats.bits > 0u);
+        for (UInt ts = 0u; ts < sharedRec.numCtus; ++ts)
+        {
+          const UInt rs = sharedRec.ctuTsToRsAddrMap[ts];
+          TEST_CHECK(sharedRec.substreamForCtuAddr(ts, false, sharedRec.sliceForCtu(rs)) == sharedRec.tileIdxMap[rs]);
+        }
+        enc.destroy();
+      };
+
+      // Case A: 2x1 -> 1x2 uniform tiles (both have tiles.size() == 2)
+      Picture recUniform;
+      runLayout(mode, 512, 256, true, 1, 0, {}, recUniform);
+      TEST_CHECK(recUniform.tiles.size() == 2u);
+      TEST_CHECK(recUniform.tiles[0].widthInCtus == 4u && recUniform.tiles[0].heightInCtus == 4u);
+      runLayout(mode, 512, 256, true, 0, 1, {}, recUniform);
+      TEST_CHECK(recUniform.tiles.size() == 2u);
+      TEST_CHECK(recUniform.tiles[0].widthInCtus == 8u && recUniform.tiles[0].heightInCtus == 2u);
+      TEST_CHECK(recUniform.tiles[1].firstCtuRsAddr == 16u);
+      TEST_CHECK(recUniform.tileIdxMap[8] == 0u && recUniform.tileIdxMap[16] == 1u);
+
+      // Case B: non-uniform 2x1 {4,5} -> {5,4} tiles on 576x192 (both 2x1, different widths)
+      Picture recNonUniform;
+      runLayout(mode, 576, 192, false, 1, 0, { 4u }, recNonUniform);
+      TEST_CHECK(recNonUniform.tiles.size() == 2u && recNonUniform.tiles[0].widthInCtus == 4u);
+      runLayout(mode, 576, 192, false, 1, 0, { 5u }, recNonUniform);
+      TEST_CHECK(recNonUniform.tiles.size() == 2u);
+      TEST_CHECK(recNonUniform.tiles[0].widthInCtus == 5u && recNonUniform.tiles[1].widthInCtus == 4u);
+      TEST_CHECK(recNonUniform.tiles[1].firstCtuRsAddr == 5u);
+      TEST_CHECK(recNonUniform.tileIdxMap[4] == 0u && recNonUniform.tileIdxMap[5] == 1u);
+    };
+
+    checkReusedPicLayout(EncMode::Exact);
+    checkReusedPicLayout(EncMode::Fast);
+  }
 }
 
 void testFastModeNxNRqtFrameReuseAndEmptyInput()
