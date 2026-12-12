@@ -48,6 +48,17 @@ void PictureCodingStructure::initPicture(uint32_t picWidth,
   m_preFilterRec.create(picWidth, picHeight);
 }
 
+void PictureCodingStructure::resetForNewFrame()
+{
+  std::fill(m_slotActive.begin(), m_slotActive.end(), static_cast<uint8_t>(0));
+  std::fill(m_activeCuGrid.begin(), m_activeCuGrid.end(), INVALID_CU_ID);
+  for (std::vector<TCoeff>& arena : m_coeffArena)
+  {
+    std::fill(arena.begin(), arena.end(), TCoeff(0));
+  }
+  m_preFilterRec.clear();
+}
+
 Position PictureCodingStructure::ctuOrigin(uint32_t ctuRsAddr) const
 {
   assert(ctuRsAddr < m_numCtus);

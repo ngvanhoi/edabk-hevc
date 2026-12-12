@@ -431,6 +431,7 @@ struct SAOOffset
   Int offset[MAX_NUM_SAO_CLASSES];
 
   SAOOffset();
+  SAOOffset(const SAOOffset&) = default;
   ~SAOOffset();
   Void reset();
 
@@ -440,6 +441,7 @@ struct SAOOffset
 struct SAOBlkParam
 {
   SAOBlkParam();
+  SAOBlkParam(const SAOBlkParam&) = default;
   ~SAOBlkParam();
   Void reset();
   const SAOBlkParam& operator=(const SAOBlkParam& src);

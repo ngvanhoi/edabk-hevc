@@ -335,6 +335,7 @@ bool shouldFilterIntraReferences(ComponentID comp, UInt mode, UInt width, UInt h
   }
 
   assert(width >= 4 && height >= 4 && width < 128 && height < 128);
+  (void)height;
   if (mode == DC_IDX)
   {
     return false;

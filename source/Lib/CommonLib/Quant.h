@@ -53,9 +53,7 @@ public:
   }
   void selectLambda(ComponentID compIdx) { m_dLambda = m_lambdas[compIdx]; }
 
-  virtual void setErrScaleCoeff(UInt list, UInt size, Int qp,
-                                const Int maxLog2TrDynamicRange[MAX_NUM_CHANNEL_TYPE],
-                                const BitDepths& bitDepths) {}
+  virtual void setErrScaleCoeff(UInt, UInt, Int, const Int[MAX_NUM_CHANNEL_TYPE], const BitDepths&) {}
 
   Int* getQuantCoeff(UInt list, Int qp, UInt size) { return m_quantCoef[size][list][qp]; }
   Int* getDequantCoeff(UInt list, Int qp, UInt size) { return m_dequantCoef[size][list][qp]; }

@@ -48,6 +48,7 @@ public:
   std::vector<Slice>                            slices;
 
   void create(const SequenceParams& sps, const PictureParams& pps);
+  void resetForNewFrame(const SequenceParams& sps, const PictureParams& pps);
   void destroy();
 
   bool             getSAOMergeAvailability(Int currAddr, Int mergeAddr) const;
