@@ -1441,6 +1441,30 @@ void testTilesWppAndMultiSlice()
       enc.encodePicture(0, org, au, rec, &stats);
       TEST_CHECK(!au.empty());
       TEST_CHECK(stats.bits > 0u);
+      TEST_CHECK(!rec.ctuTsToRsAddrMap.empty());
+      TEST_CHECK(!rec.tileIdxMap.empty());
+      TEST_CHECK(rec.ctuSliceIdx.size() == rec.numCtus);
+      for (const Slice& s : rec.slices)
+      {
+        for (UInt ts = s.sliceCurStartCtuTsAddr; ts < s.sliceCurEndCtuTsAddr; ++ts)
+        {
+          const UInt rs = rec.ctuTsToRsAddrMap[ts];
+          TEST_CHECK(rec.sliceForCtu(rs).sliceIdx == s.sliceIdx);
+          const UInt sub = rec.substreamForCtuAddr(ts, false, rec.sliceForCtu(rs));
+          if (wpp)
+          {
+            TEST_CHECK(sub == ts / rec.widthInCtus);
+          }
+          else if (tileColsM1 > 0 || tileRowsM1 > 0)
+          {
+            TEST_CHECK(sub == rec.tileIdxMap[rs]);
+          }
+          else
+          {
+            TEST_CHECK(sub == 0u);
+          }
+        }
+      }
       std::vector<uint8_t> flat;
       for (const auto& pkt : au)
       {
@@ -1862,6 +1886,30 @@ void testCtuStreamingAllConfigs()
         TEST_CHECK(rec.orgPlanes[COMPONENT_Y].data.empty());
         TEST_CHECK(rec.recBuf(COMPONENT_Y).width == static_cast<UInt>(rec.picWidth));
         TEST_CHECK(rec.recBuf(COMPONENT_Y).height == static_cast<UInt>(rec.picHeight));
+        TEST_CHECK(!rec.ctuTsToRsAddrMap.empty());
+        TEST_CHECK(!rec.tileIdxMap.empty());
+        TEST_CHECK(rec.ctuSliceIdx.size() == rec.numCtus);
+        for (const Slice& s : rec.slices)
+        {
+          for (UInt ts = s.sliceCurStartCtuTsAddr; ts < s.sliceCurEndCtuTsAddr; ++ts)
+          {
+            const UInt rs = rec.ctuTsToRsAddrMap[ts];
+            TEST_CHECK(rec.sliceForCtu(rs).sliceIdx == s.sliceIdx);
+            const UInt sub = rec.substreamForCtuAddr(ts, false, rec.sliceForCtu(rs));
+            if (tc.wpp)
+            {
+              TEST_CHECK(sub == ts / rec.widthInCtus);
+            }
+            else if (tc.tileColsM1 > 0 || tc.tileRowsM1 > 0)
+            {
+              TEST_CHECK(sub == rec.tileIdxMap[rs]);
+            }
+            else
+            {
+              TEST_CHECK(sub == 0u);
+            }
+          }
+        }
         if (tc.sliceMode == 0)
         {
           if (tc.wpp)

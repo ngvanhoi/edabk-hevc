@@ -158,15 +158,7 @@ void Picture::create(const SequenceParams& sps, const PictureParams& pps)
 void Picture::createReconOnly(const SequenceParams& sps, const PictureParams& pps)
 {
   destroy();
-
-  picWidth     = sps.picWidth;
-  picHeight    = sps.picHeight;
-  ctuWidth     = sps.ctuWidth;
-  ctuHeight    = sps.ctuHeight;
-  chromaFormat = sps.chromaFormat;
-  widthInCtus  = (static_cast<UInt>(picWidth) + ctuWidth - 1u) / ctuWidth;
-  heightInCtus = (static_cast<UInt>(picHeight) + ctuHeight - 1u) / ctuHeight;
-  numCtus      = widthInCtus * heightInCtus;
+  initTileLayoutAndMetadata(*this, sps, pps);
 
   const UInt numComps = getNumberValidComponents(chromaFormat);
   for (UInt c = 0; c < numComps; ++c)
@@ -178,15 +170,6 @@ void Picture::createReconOnly(const SequenceParams& sps, const PictureParams& pp
     const UInt        h    = static_cast<UInt>(picHeight) >> csy;
     recPlanes[c].allocate(w, h);
   }
-
-  slices.resize(1);
-  slices[0].sps                          = sps;
-  slices[0].pps                          = pps;
-  slices[0].sliceIdx                     = 0;
-  slices[0].sliceCurStartCtuTsAddr       = 0;
-  slices[0].sliceCurEndCtuTsAddr         = numCtus;
-  slices[0].sliceSegmentCurStartCtuTsAddr = 0;
-  slices[0].sliceSegmentCurEndCtuTsAddr  = numCtus;
 }
 
 void Picture::createStreaming(const SequenceParams& sps, const PictureParams& pps)

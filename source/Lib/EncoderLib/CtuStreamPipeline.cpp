@@ -303,6 +303,8 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
                           outRecPic.picHeight == pic.picHeight &&
                           outRecPic.chromaFormat == pic.chromaFormat &&
                           outRecPic.numCtus == pic.numCtus &&
+                          !outRecPic.ctuTsToRsAddrMap.empty() &&
+                          outRecPic.tiles.size() == pic.tiles.size() &&
                           !outRecPic.recPlanes[COMPONENT_Y].data.empty());
   if (!sameShape)
   {
@@ -1239,5 +1241,6 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
     outAccessUnit.push_back(std::move(slicePkt));
   }
 
-  outRecPic.slices = pic.slices;
+  outRecPic.slices      = pic.slices;
+  outRecPic.ctuSliceIdx = pic.ctuSliceIdx;
 }

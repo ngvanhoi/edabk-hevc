@@ -128,12 +128,15 @@ void copyRecPlanesToOutput(const Picture& src, Picture& dst)
                           dst.picHeight == src.picHeight &&
                           dst.chromaFormat == src.chromaFormat &&
                           dst.numCtus == src.numCtus &&
+                          !dst.ctuTsToRsAddrMap.empty() &&
+                          dst.tiles.size() == src.tiles.size() &&
                           !dst.recPlanes[COMPONENT_Y].data.empty());
   if (!sameShape)
   {
     dst.createReconOnly(sps, pps);
   }
-  dst.slices = src.slices;
+  dst.slices      = src.slices;
+  dst.ctuSliceIdx = src.ctuSliceIdx;
   const Int numComps = static_cast<Int>(getNumberValidComponents(src.chromaFormat));
   for (Int c = 0; c < numComps; ++c)
   {
