@@ -2694,6 +2694,121 @@ void testBenchCountersExactGeometry()
     TEST_CHECK(bc.tuCalls > 0u && bc.cabacEstCalls > 0u);
     checkTuIdentities(bc);
   }
+
+  // Case 4: Default-config worst-case CTU bound at QP=0 with deterministic white noise
+  // (MaxPartitionDepth=4, tuLog2Min=2, tuLog2Max=5, TransformSkip=1, TransformSkipFast=1).
+  {
+    EncCfg cfg;
+    cfg.mode                  = EncMode::Fast;
+    cfg.sourceWidth           = 64;
+    cfg.sourceHeight          = 64;
+    cfg.framesToBeEncoded     = 1;
+    cfg.qp                    = 0;
+    cfg.maxPartitionDepth     = 4;
+    cfg.quadtreeTULog2MinSize = 2;
+    cfg.quadtreeTULog2MaxSize = 5;
+    cfg.useTransformSkip      = true;
+    cfg.useTransformSkipFast  = true;
+    cfg.useSAO                = false;
+
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+
+    std::vector<Pel> yBuf(64u * 64u);
+    std::vector<Pel> uBuf(32u * 32u);
+    std::vector<Pel> vBuf(32u * 32u);
+    uint32_t         state = 1u;
+    auto             nextByte = [&state]() -> Pel
+    {
+      state ^= state << 13;
+      state ^= state >> 17;
+      state ^= state << 5;
+      return static_cast<Pel>(state & 0xFFu);
+    };
+    for (Pel& p : yBuf) { p = nextByte(); }
+    for (Pel& p : uBuf) { p = nextByte(); }
+    for (Pel& p : vBuf) { p = nextByte(); }
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(yBuf.data(), 64, 64u, 64u),
+      CPelBuf(uBuf.data(), 32, 32u, 32u),
+      CPelBuf(vBuf.data(), 32, 32u, 32u),
+    };
+
+    BenchCounters::instance().reset();
+    std::vector<NalUnitPacket> au;
+    Picture                    rec;
+    EncFrameStats              stats;
+    enc.encodePicture(0, org, au, rec, &stats);
+    const BenchCounters bc = BenchCounters::instance();
+    enc.destroy();
+
+    TEST_CHECK(bc.ctuCalls == 1u);
+    TEST_CHECK(bc.rmdCalls == 341u && bc.maxRmdCallsPerCtu == 341u);
+    TEST_CHECK(bc.satdSamples == 716800ull && bc.maxSatdSamplesPerCtu == 716800ull);
+    TEST_CHECK(bc.tuCountBySize[3] == 16u);
+    TEST_CHECK(bc.tuCountBySize[2] == 112u);
+    TEST_CHECK(bc.tuCountBySize[1] == 352u);
+    TEST_CHECK(bc.tuCountBySize[0] == 1792u);
+    TEST_CHECK(bc.tuCalls == 2272u && bc.maxTuCallsPerCtu == 2272u);
+    TEST_CHECK(bc.tuSamples == 96256ull && bc.maxTuSamplesPerCtu == 96256ull);
+    TEST_CHECK(bc.cabacEstCalls == 0u && bc.cabacEstBitCalls == 0u);
+    checkTuIdentities(bc);
+  }
+
+  // Case 5: True non-multiple-of-8 conformance window padding (130x98 -> 136x104, 66x66 -> 72x72).
+  auto runPaddedCase = [&](Int srcW, Int srcH, Int encW, Int encH, UInt expectedCtus)
+  {
+    EncCfg cfg;
+    cfg.mode              = EncMode::Fast;
+    cfg.sourceWidth       = encW;
+    cfg.sourceHeight      = encH;
+    cfg.confWinRight      = encW - srcW;
+    cfg.confWinBottom     = encH - srcH;
+    cfg.framesToBeEncoded = 1;
+    cfg.qp                = 27;
+    cfg.useSAO            = true;
+
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+
+    const UInt       srcCw = static_cast<UInt>(srcW) >> 1;
+    const UInt       srcCh = static_cast<UInt>(srcH) >> 1;
+    std::vector<Pel> yBuf(static_cast<size_t>(srcW) * static_cast<size_t>(srcH));
+    std::vector<Pel> uBuf(static_cast<size_t>(srcCw) * srcCh, Pel(116));
+    std::vector<Pel> vBuf(static_cast<size_t>(srcCw) * srcCh, Pel(144));
+    for (Int y = 0; y < srcH; ++y)
+    {
+      for (Int x = 0; x < srcW; ++x)
+      {
+        yBuf[static_cast<size_t>(y) * static_cast<size_t>(srcW) + static_cast<size_t>(x)] =
+          static_cast<Pel>(((x * 9 + y * 5) ^ ((x >> 2) * 31)) & 0xFF);
+      }
+    }
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(srcW), static_cast<UInt>(srcW), static_cast<UInt>(srcH)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(srcCw), srcCw, srcCh),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(srcCw), srcCw, srcCh),
+    };
+
+    BenchCounters::instance().reset();
+    std::vector<NalUnitPacket> au;
+    Picture                    rec;
+    EncFrameStats              stats;
+    enc.encodePicture(0, org, au, rec, &stats);
+    const BenchCounters bc = BenchCounters::instance();
+    enc.destroy();
+
+    TEST_CHECK(!au.empty() && stats.bits > 0u);
+    TEST_CHECK(bc.ctuCalls == expectedCtus);
+    TEST_CHECK(bc.rmdCalls > 0u && bc.satdSamples > 0u && bc.tuCalls > 0u);
+    TEST_CHECK(bc.cabacEstCalls == 0u && bc.cabacEstBitCalls == 0u);
+    checkTuIdentities(bc);
+  };
+
+  runPaddedCase(130, 98, 136, 104, 6u);
+  runPaddedCase(66, 66, 72, 72, 4u);
 }
 #endif
 

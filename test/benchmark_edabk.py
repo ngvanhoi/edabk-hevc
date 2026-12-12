@@ -6,7 +6,7 @@ Measures on real YUV sequences from datasets/manifest.json:
   - Wall-clock encode time (s), FPS, Peak RSS (MiB)
   - Bitrate (kbps @ clip fps), Y-PSNR (dB), YUV-PSNR (dB)
   - Bjøntegaard BD-rate Y & YUV (%) relative to edabk-hevc exact baseline over QP 22, 27, 32, 37
-  - Fair comparison against libx265 (--tune psnr, aq-mode=0, ipratio=1.0, keyint=1)
+  - Fair comparison against libx265 (--tune psnr, aq-mode=0, ipratio=1.0, keyint=1, info=0)
   - Optional FPGA hardware-load counters (TU_calls/CTU, RDOQ_calls/CTU, CABAC_est_calls/CTU)
     collected from a separate EDABK_ENABLE_BENCH_COUNTERS=ON binary so Release timing is clean.
 """
@@ -253,7 +253,17 @@ def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list):
     return anchor
 
 
-def find_reusable_runs(anchor_clip: dict, label: str, required_qps: list):
+X265_INFO_ENABLED = False
+
+
+def build_x265_params(qp: int, single_thread: bool) -> str:
+    xparams = f"aq-mode=0:ipratio=1.0:keyint=1:min-keyint=1:qp={qp}:info=0:log-level=error"
+    if single_thread:
+        xparams += ":pools=none:frame-threads=1:wpp=0"
+    return xparams
+
+
+def find_reusable_runs(anchor_clip: dict, label: str, required_qps: list, expected_x265_info=None):
     configs = anchor_clip.get("configs", {})
     runs = configs.get(label)
     if not isinstance(runs, list):
@@ -261,6 +271,11 @@ def find_reusable_runs(anchor_clip: dict, label: str, required_qps: list):
     by_qp = {r.get("qp"): dict(r) for r in runs if isinstance(r, dict) and "qp" in r}
     if any(qp not in by_qp for qp in required_qps):
         return None
+    if expected_x265_info is not None:
+        for qp in required_qps:
+            r = by_qp[qp]
+            if "x265_info" not in r or type(r["x265_info"]) is not bool or r["x265_info"] is not expected_x265_info:
+                return None
     return [by_qp[qp] for qp in required_qps]
 
 
@@ -359,6 +374,7 @@ def main() -> int:
             "encoder": str(enc),
             "stats_encoder": str(stats_enc) if stats_enc else None,
             "anchor_json": str(anchor_path) if anchor_path else None,
+            "x265_info": X265_INFO_ENABLED,
             "clips": {},
             "summary": {},
         }
@@ -394,7 +410,11 @@ def main() -> int:
                 x265_candidates.append(("x265-medium (MT)", "x265", "medium", False))
                 for label, kind, preset, single_thread in x265_candidates:
                     req_qps = qps if single_thread else ([32] if 32 in qps else [qps[len(qps) // 2]])
-                    reused_x265 = find_reusable_runs(anchor_clip, label, req_qps) if anchor_clip else None
+                    reused_x265 = (
+                        find_reusable_runs(anchor_clip, label, req_qps, expected_x265_info=X265_INFO_ENABLED)
+                        if anchor_clip
+                        else None
+                    )
                     if reused_x265 is not None:
                         clip_res["configs"][label] = reused_x265
                         reused_configs.append(label)
@@ -428,11 +448,18 @@ def main() -> int:
                             scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
                                     f"--mode={preset}"] + extra_enc_args + ["-b", sdir / "s.hevc"]
                             _, _, sout = run_timed(scmd, sdir)
+                            stats_bs = sdir / "s.hevc"
+                            if stats_bs.read_bytes() != bs.read_bytes():
+                                raise RuntimeError(
+                                    f"Stats-encoder bitstream mismatch for {cname} {label} QP={qp}"
+                                )
                             hw_stats = parse_bench_stats(sout)
+                            if hw_stats is None:
+                                raise RuntimeError(
+                                    f"Missing BenchStats output from --stats-encoder for {cname} {label} QP={qp}"
+                                )
                     else:
-                        xparams = f"aq-mode=0:ipratio=1.0:keyint=1:min-keyint=1:qp={qp}:log-level=error"
-                        if single_thread:
-                            xparams += ":pools=none:frame-threads=1:wpp=0"
+                        xparams = build_x265_params(qp, single_thread)
                         cmd = [
                             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                             "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", str(fps), "-i", yuv,
@@ -458,6 +485,8 @@ def main() -> int:
                     }
                     if hw_stats:
                         row["hw_stats"] = hw_stats
+                    if kind == "x265":
+                        row["x265_info"] = X265_INFO_ENABLED
                     runs.append(row)
                     hw_str = ""
                     if hw_stats:

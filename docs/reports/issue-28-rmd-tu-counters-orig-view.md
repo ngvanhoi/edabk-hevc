@@ -5,9 +5,10 @@
 - Nhánh: `feat/issue-28-rmd-tu-counters-orig-view` (tách từ `main` `73b26c5`, đối chứng byte-exact với tag `gen2-all-intra-ip` tại `e6ea55c`).
 - Các thay đổi chính:
   - Mở rộng `BenchCounters` ([BenchCounters.h](../../source/Lib/CommonLib/BenchCounters.h)), gắn hook tại `TrQuant` ([TrQuant.cpp](../../source/Lib/CommonLib/TrQuant.cpp)), `FlatEncCu` ([FlatEncCu.cpp](../../source/Lib/EncoderLib/FlatEncCu.cpp)) và `IntraSearch` ([IntraSearch.cpp](../../source/Lib/EncoderLib/IntraSearch.cpp)), cập nhật dòng `BenchStats:` ở `EncApp` ([main.cpp](../../source/App/EncApp/main.cpp)) và bộ thu thập trong [test/benchmark_edabk.py](../../test/benchmark_edabk.py).
-  - Các bộ đếm thêm mới (`EDABK_ENABLE_BENCH_COUNTERS=ON`, chỉ dùng biến POD cố định, không cấp phát động hay sắp xếp): `RMD_calls`, `SATD_samples`, `TU_samples`, phân bố `TU` theo kích thước `4×4`, `8×8`, `16×16`, `32×32` cùng giá trị `Average` và `Max` theo CTU. Khi `EDABK_ENABLE_BENCH_COUNTERS=OFF`, mọi macro thu gọn thành `((void)0)`.
+  - Các bộ đếm thêm mới (`EDABK_ENABLE_BENCH_COUNTERS=ON`, chỉ dùng biến POD cố định, không cấp phát động hay sắp xếp): `RMD_calls`, `SATD_samples`, `TU_calls` / `TU_samples`, phân bố `TU` theo kích thước `4×4`, `8×8`, `16×16`, `32×32` cùng giá trị `Average` và `Max` theo CTU. Khi `EDABK_ENABLE_BENCH_COUNTERS=OFF`, mọi macro thu gọn thành `((void)0)`.
+  - Ý nghĩa thực tế các bộ đếm Transform/Quant: theo điểm đặt hook tại [TrQuant.cpp](../../source/Lib/CommonLib/TrQuant.cpp#L103), `TU_calls` và `TU_samples` đếm **tổng số lượt thử xử lý khối Transform/Quant** (bao gồm cả nhánh `TransformSkip`, chưa tách riêng số phép biến đổi DCT/DST) và **chưa phản ánh riêng số lượt `inverseBlock`** (vốn bị bỏ qua khi khối toàn 0 `uiAbsSum == 0`).
   - Loại bỏ mảng `std::array<YuvBlock, kMaxCuDepth> m_orig` và phép chép `m_orig[0] -> m_orig[d]` trong `FlatEncCu` ([FlatEncCu.h](../../source/Lib/EncoderLib/FlatEncCu.h), [FlatEncCu.cpp](../../source/Lib/EncoderLib/FlatEncCu.cpp)), thay bằng 1 vùng đệm `m_ctuOrig` kết hợp view `CPelBuf` đúng stride và tọa độ cục bộ CTU.
-- Ghi nhận tách biệt phép đo: thời gian chạy (`FPS`) và `Peak MiB` đo trên build Release sạch (`EDABK_ENABLE_BENCH_COUNTERS=OFF`), toàn bộ số đếm phần cứng đo trên build Release riêng bật `EDABK_ENABLE_BENCH_COUNTERS=ON`, mọi ca `--mode=fast` đều qua kiểm chứng giải mã khớp từng byte với HM 20.0 `TAppDecoderStatic`.
+- Ghi nhận tách biệt phép đo: thời gian chạy (`FPS`) và `Peak MiB` đo trên build Release sạch (`EDABK_ENABLE_BENCH_COUNTERS=OFF`), toàn bộ số đếm phần cứng đo trên build Release riêng bật `EDABK_ENABLE_BENCH_COUNTERS=ON`. Trong `test/benchmark_edabk.py`, mọi lượt chạy `--stats-encoder` đều kiểm khớp từng byte bitstream `s.hevc == out.hevc` với build tắt counters và báo lỗi nếu thiếu `BenchStats:`; mọi ca `--mode=fast` đều qua giải mã đối chứng từng byte với HM 20.0 `TAppDecoderStatic`.
 
 ## 2. Đối chiếu bit-exact với `gen2-all-intra-ip` và tác động bỏ chép `m_orig`
 
@@ -18,13 +19,13 @@ So sánh trực tiếp đầu ra `EncApp` của `#28` với `EncApp` biên dịc
 | Nhóm ca kiểm tra | Cấu hình | `--mode=exact` | `--mode=fast` |
 |---|---|---:|---:|
 | Biên QP (`256×256`, 2 frame) | `QP = 0, 22, 32, 51` | 4/4 khớp 100% | 4/4 khớp 100% |
-| Padding biên (`136×104`, 2 frame) | `ConformanceWindowMode=1`, `QP=27` | 1/1 khớp 100% | 1/1 khớp 100% |
+| Padding biên (`136×104`, `130×98`, `66×66`, 2 frame) | `ConformanceWindowMode=1`, `QP=27` (gồm padding thực sự không chia hết 8) | 3/3 khớp 100% | 3/3 khớp 100% |
 | Tiles đều (`512×256`, 2 frame) | `2×2` uniform, `LFCrossTileBoundaryFlag=0/1` | 2/2 khớp 100% | 2/2 khớp 100% |
 | Tiles không đều (`1024×256`, 2 frame) | `2×1` (`12+4`), `LFCrossTileBoundaryFlag=0` | 1/1 khớp 100% | 1/1 khớp 100% |
 | WPP (`256×256`, 2 frame) | `WaveFrontSynchro=1`, `QP=27` | 1/1 khớp 100% | 1/1 khớp 100% |
 | Multi-Slice (`SliceMode=1` & `SliceMode=3`) | `SliceArgument=4` (`256×256`), `SliceArgument=1` + Tiles `2×2` (`512×256`) | 2/2 khớp 100% | 2/2 khớp 100% |
 
-Tổng cộng `22/22` ca trùng khớp hoàn toàn cả `str.bin` lẫn `rec.yuv` và đúng từng byte bitrate/PSNR trên toàn bộ `quick_9f` và `screen_content_9f`.
+Tổng cộng `26/26` ca trùng khớp hoàn toàn cả `str.bin` lẫn `rec.yuv` và đúng từng byte bitrate/PSNR trên toàn bộ `quick_9f` và `screen_content_9f`.
 
 ### 2.2. Tác động thời gian và RAM trước/sau bỏ chép `m_orig[0] -> m_orig[d]` (`1x1`, Release `OFF`)
 
@@ -51,7 +52,7 @@ Tổng cộng `22/22` ca trùng khớp hoàn toàn cả `str.bin` lẫn `rec.yuv
 | `BasketballDrillText_832x480_50` | 32 | `3.240s` / `2.78` / `10.7` | `3.240s` / `2.78` / `10.6` | `0.0%` |
 | `BasketballDrillText_832x480_50` | 37 | `2.590s` / `3.47` / `10.7` | `2.650s` / `3.40` / `10.7` | `+2.3%` |
 
-Nhận xét: loại bỏ copy `m_orig` giúp loại hoàn toàn `3 × 6 KiB = 18 KiB` vùng đệm gốc dư thừa trong `FlatEncCu` và làm sạch đường dẫn dữ liệu trước khi tách `IntraPreAnalysis` / `IntraRdoSearch`. Trên CPU đơn luồng, độ lệch thời gian nằm trong nhiễu đo (~`-4.0%` đến `+3.3%`) vì nút thắt thời gian thực tế nằm ở `SATD` 35 mode và vòng Transform/Quant.
+Nhận xét: loại bỏ copy `m_orig` giúp loại hoàn toàn `3` bản sao `YuvBlock` tương đương `36 KiB` trong C++ (`sizeof(Pel) = 2` byte, tức `18 KiB` ở dạng mẫu 8-bit `ap_uint<8>`) và làm sạch đường dẫn dữ liệu trước khi tách `IntraPreAnalysis` / `IntraRdoSearch`. Trên CPU đơn luồng, độ lệch thời gian nằm trong nhiễu đo (~`-4.0%` đến `+3.3%`) vì nút thắt thời gian thực tế nằm ở `SATD` 35 mode và vòng xử lý Transform/Quant.
 
 ## 3. Số liệu tải RMD/SATD/TU trên `quick_9f` và `screen_content_9f` (`QP 22, 27, 32, 37`)
 
@@ -134,19 +135,22 @@ Bảng dưới trích từ `1x1` (`2x2-lf0` chênh dưới 1% tương ứng vớ
 | `BasketballDrillText_832x480_50` | 32 | `914.4 (1,608)` | `306.7 (352)` | `102.5 (112)` | `14.5 (16)` | `1,338.1 (2,088)` |
 | `BasketballDrillText_832x480_50` | 37 | `682.3 (1,524)` | `277.4 (352)` | `102.1 (112)` | `14.5 (16)` | `1,076.3 (2,004)` |
 
-## 5. Cực đại quan sát và cận trên lý thuyết của 1 CTU `64×64` (`--mode=fast`)
+## 5. Cực đại quan sát và cận trên lý thuyết ở cấu hình mặc định (`64×64`, `--mode=fast`)
 
-- Khác với `TU count` (`4×4` chiếm khoảng `53%–76%` số khối), khi tính theo diện tích `TU_samples`, tổng tải transform trên `quick_9f` và `screen_content_9f` nằm trong khoảng `54,970–86,393` mẫu/CTU (cực đại quan sát `94,528` mẫu/CTU).
-- Tải RMD hiện tại là nút thắt lớn về số mẫu: `430,222–671,432` mẫu `SATD/CTU` (cực đại quan sát đạt đúng cận trên lý thuyết `716,800` mẫu/CTU), gấp khoảng `7.6×–8.1×` tổng số mẫu transform của cùng CTU.
+- Khác với `TU count` (`4×4` chiếm khoảng `53%–76%` số lượt thử), tổng diện tích `TU_samples` (bao gồm cả nhánh thử `TransformSkip`, chưa tách riêng DCT/DST hay `inverseBlock`) trên `quick_9f` và `screen_content_9f` nằm trong khoảng `54,970–86,393` mẫu/CTU (cực đại quan sát `94,528` mẫu/CTU).
+- Tổng diện tích đánh giá RMD (`SATD_samples/CTU`) nằm trong khoảng `430,222–671,432` mẫu/CTU; tỷ lệ `SATD_pels / TU_pels` theo giá trị trung bình đạt `7.70×–7.84×`. Lưu ý đây là tỷ lệ số mẫu giữa hai phép đo phần mềm, không đồng nghĩa `SATD` tiêu tốn tài nguyên hoặc chu kỳ RTL gấp `7.8×` so với khối Transform/Quant.
+- **Điều kiện áp dụng của cận trên trong bảng dưới (chốt phạm vi cho RTL `#17`):**
+  - Các cận lý thuyết `341` RMD, `716,800` mẫu SATD, `2,272` lượt TU và `96,256` mẫu TU **chỉ áp dụng cho cấu hình mặc định**: `MaxCUWidth = 64`, `MaxCUHeight = 64`, `MaxPartitionDepth = 4`, `QuadtreeTULog2MinSize = 2`, `QuadtreeTULog2MaxSize = 5`, `QuadtreeTUMaxDepthIntra = 1`, `TransformSkip = 1`, `TransformSkipLog2MaxSize = 2`, `TransformSkipFast = 1`.
+  - Khi đổi sang các cấu hình hình học khác vẫn hợp lệ ở C++ (ví dụ giảm `QuadtreeTULog2MaxSize` hoặc đặt `TransformSkipFast = 0`), tải thử TU có thể tăng cao hơn nhiều (`<= 8,192` lượt TU trên ca nhiễu `64×64` đã thử nghiệm). Khuyến nghị **khóa cấu hình mặc định** trên cho pha RTL Gen 2.1 (`#17`) thay vì thiết kế phần cứng dư thừa cho mọi tổ hợp biên.
 
-| Chỉ số / CTU `64×64` | Cực đại quan sát (`quick_9f` / `2x2`) | Cực đại quan sát (`screen_content_9f`) | Cận trên lý thuyết (`tuLog2Max=5`, `TS=1`) | Giải thích cận trên lý thuyết |
+| Chỉ số / CTU `64×64` (cấu hình mặc định) | Cực đại quan sát (`quick_9f` / `2x2`) | Cực đại quan sát (`screen_content_9f`) | Cận trên lý thuyết & ca nhiễu `QP=0` | Giải thích cận trên lý thuyết |
 |---|---:|---:|---:|---|
 | `RMD calls` | `341` | `341` | `341` | `1 (64×64) + 4 (32×32) + 16 (16×16) + 64 (8×8) + 256 (4×4)` |
 | `SATD samples` | `716,800` | `716,800` | `716,800` | `35` mode × `5` tầng × `4,096` mẫu |
-| `TU 32×32` | `16` | `16` | `16` | Depth 0 (`2×4=8`) + Depth 1 (`4×2×1=8`) |
-| `TU 16×16` | `112` | `112` | `112` | Depth 0 Chroma (`40`) + Depth 1 Chroma (`40`) + Depth 2 Luma (`32`) |
-| `TU 8×8` | `352` | `352` | `352` | Depth 2 Chroma (`160`) + Depth 3 `2Nx2N` Luma (`64×3=192`) |
-| `TU 4×4` | `1,628` | `1,684` | `1,792` | Depth 3 `2Nx2N` Chroma (`256`) + Depth 3 `NxN` Luma (`1,024`) + Chroma (`<= 512` khi đủ điều kiện TS) |
+| `TU 32×32` (lượt thử TQ) | `16` | `16` | `16` | Depth 0 (`2×4=8`) + Depth 1 (`4×2×1=8`) |
+| `TU 16×16` (lượt thử TQ) | `112` | `112` | `112` | Depth 0 Chroma (`40`) + Depth 1 Chroma (`40`) + Depth 2 Luma (`32`) |
+| `TU 8×8` (lượt thử TQ) | `352` | `352` | `352` | Depth 2 Chroma (`160`) + Depth 3 `2Nx2N` Luma (`64×3=192`) |
+| `TU 4×4` (lượt thử TQ + TS) | `1,628` | `1,684` | `1,792` | Depth 3 `2Nx2N` Chroma (`256`) + Depth 3 `NxN` Luma (`1,024`) + Chroma (`<= 512` khi đủ điều kiện TS) |
 | Tổng `TU count` | `2,108` | `2,164` | `2,272` | Tổng 4 kích thước khi mọi khối `8×8 NxN` đều bật 2 lượt TS ở Luma và Chroma |
 | `TU samples` | `93,632` | `94,528` | `96,256` | `16×1024 + 112×256 + 352×64 + 1792×16` |
 
@@ -155,10 +159,10 @@ Bảng dưới trích từ `1x1` (`2x2-lf0` chênh dưới 1% tương ứng vớ
 | Hạng mục kiểm tra | Kết quả | Ghi chú |
 |---|---|---|
 | Release `-Wall -Wextra -Werror` (`OFF` và `ON`) | PASS | `39/39` target không cảnh báo |
-| `build-stats/bin/ModelTests` (`BenchCounters` + zero-heap) | PASS | Gồm `testBenchCountersExactGeometry()` (`64×64` chính xác tuyệt đối, `80×80` biên cắt, `exact`) và V05 không cấp phát heap |
+| `build-stats/bin/ModelTests` (`BenchCounters` + zero-heap) | PASS | Gồm `testBenchCountersExactGeometry()` (`64×64`, `80×80` cắt biên, `64×64 QP=0` chạm cận `341 / 716,800 / 2,272 / 96,256`, padding thực sự `130×98`/`66×66`, `exact`) và V05 không cấp phát heap |
 | Release `ctest` (`EDABK_ENABLE_BENCH_COUNTERS=OFF`) | 2/2 PASS | `ModelTests` (`24.95s`) + `CliIoRegression` (`8.17s`) |
 | `test/test_cli_io.py --require-hm-decoder` | 181/181 PASS | Toàn bộ giải mã đối chiếu HM |
-| Đối chiếu `gen2-all-intra-ip` (`str.bin` và `rec.yuv`) | 22/22 PASS | Cả `--mode=exact` và `--mode=fast`, `0` byte sai khác |
+| Đối chiếu `gen2-all-intra-ip` (`str.bin` và `rec.yuv`) | 26/26 PASS | Cả `--mode=exact` và `--mode=fast` (gồm padding thực sự `130×98` và `66×66`), `0` byte sai khác |
 | `verify_standalone_all_intra.py` (`--mode=exact`) | 6/6 PASS | Khớp từng byte với HM 20.0 |
 | `verify_hm_matrix.py` (`--mode=exact`) | 234/234 PASS | Cộng 1 ca `P3-EDGE-06` HM từ chối theo tài liệu |
 | Debug ASan/UBSan/LSan `ctest` | 2/2 PASS | Sạch lỗi bộ nhớ, số học và rò rỉ |
