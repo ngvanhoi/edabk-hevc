@@ -12,7 +12,6 @@
 #include "CommonLib/CommonDef.h"
 #include "CommonLib/FixedPointQuant.h"
 #include "CommonLib/Unit.h"
-#include "EncSlice.h"
 
 #include <array>
 #include <cstdint>
@@ -20,7 +19,6 @@
 class Picture;
 class Slice;
 class TrQuant;
-struct CabacRdState;
 
 struct IntraStreamRefs
 {
@@ -29,8 +27,8 @@ struct IntraStreamRefs
   std::array<Pel, MAX_NUM_COMPONENT>        aboveLeft{};
 };
 
-/// Flat, non-recursive, zero-heap, CABAC-free CTU/CU Intra encoder for --mode=fast (Issue #11/#12/#13).
-class FlatEncCu : public CtuCompressor
+/// Flat, non-recursive, zero-heap, CABAC-free CTU/CU Intra encoder for --mode=fast (Issue #11/#12/#13/#14).
+class FlatEncCu
 {
 public:
   static constexpr uint32_t kMaxCuDepth        = 4u;
@@ -47,9 +45,6 @@ public:
   FlatEncCu(TrQuant&               trQuant,
             const StaticRateTable& rateTable,
             bool                   enableAllZeroEarlyStop = true);
-
-  bool usesCabacRdState() const override { return false; }
-  void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) override;
 
   void compressCtuStreaming(Picture&                                      pic,
                             UInt                                          ctuRsAddr,
@@ -266,8 +261,7 @@ private:
                             uint32_t            ctuRsAddr,
                             const Area&         ctuArea,
                             const CuStackFrame& rootFrame,
-                            const CoeffBlock&   ctuCoeffs,
-                            const YuvBlock&     ctuRec);
+                            const CoeffBlock&   ctuCoeffs);
 
   TrQuant&               m_trQuant;
   const StaticRateTable& m_rateTable;
@@ -307,7 +301,6 @@ private:
   std::array<Pel, kStreamCanvasW_Y * kStreamCanvasH_Y> m_ctuRecCanvasY{};
   std::array<Pel, kStreamCanvasW_C * kStreamCanvasH_C> m_ctuRecCanvasCb{};
   std::array<Pel, kStreamCanvasW_C * kStreamCanvasH_C> m_ctuRecCanvasCr{};
-  bool                                                 m_streamingActive = false;
   Position                                             m_streamCtuOrig{};
 
   CodingUnit m_trialCu{};

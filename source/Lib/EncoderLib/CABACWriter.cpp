@@ -562,46 +562,63 @@ void CABACWriter::codeTransformTree(const CodingUnit& cu,
                                     const void*       coeffCtx,
                                     CoeffLookup       lookupCoeff)
 {
-  const RQTNode& node = cu.rqt.nodes[nodeIndex];
-  if (node.splitSignaled)
+  struct RqtFrame
   {
-    codeTransformSubdivFlag(node.isSplit ? 1u : 0u, 5u - (g_aucConvertToBit[node.lumaArea.width] + 2u));
-  }
+    int     nodeIdx;
+    uint8_t phase;
+  };
+  std::array<RqtFrame, 32> stack{};
+  size_t                   sp = 0;
+  stack[sp++]                 = { nodeIndex, 0u };
 
-  if (node.lumaArea.width >= 8)
+  while (sp > 0u)
   {
-    for (ComponentID comp : { COMPONENT_Cb, COMPONENT_Cr })
+    const RqtFrame f    = stack[--sp];
+    const RQTNode& node = cu.rqt.nodes[static_cast<size_t>(f.nodeIdx)];
+    if (f.phase == 0u)
     {
-      if (node.parentIdx < 0 || cu.rqt.effectiveCbf(node.parentIdx, comp))
+      if (node.splitSignaled)
       {
-        m_binEncoder.encodeBin(cu.rqt.effectiveCbf(nodeIndex, comp) ? 1u : 0u,
-                               qtCbfCtxId(CHANNEL_TYPE_CHROMA, node.trDepth));
+        codeTransformSubdivFlag(node.isSplit ? 1u : 0u, 5u - (g_aucConvertToBit[node.lumaArea.width] + 2u));
       }
-    }
-  }
 
-  if (node.isSplit)
-  {
-    for (auto child : node.childIdx)
-    {
-      codeTransformTree(cu, child, cfg, coeffCtx, lookupCoeff);
-    }
-  }
-  else
-  {
-    m_binEncoder.encodeBin(node.tb[COMPONENT_Y].cbf ? 1u : 0u,
-                           qtCbfCtxId(CHANNEL_TYPE_LUMA, node.trDepth == 0 ? 1u : 0u));
-  }
+      if (node.lumaArea.width >= 8)
+      {
+        for (ComponentID comp : { COMPONENT_Cb, COMPONENT_Cr })
+        {
+          if (node.parentIdx < 0 || cu.rqt.effectiveCbf(node.parentIdx, comp))
+          {
+            m_binEncoder.encodeBin(cu.rqt.effectiveCbf(f.nodeIdx, comp) ? 1u : 0u,
+                                   qtCbfCtxId(CHANNEL_TYPE_CHROMA, node.trDepth));
+          }
+        }
+      }
 
-  // A split 8x8 owns its two chroma blocks. HM emits them after the fourth luma leaf.
-  for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb, COMPONENT_Cr })
-  {
-    const auto& slot = node.tb[comp];
-    if (!slot.present || !slot.cbf)
-    {
-      continue;
+      if (node.isSplit)
+      {
+        assert(sp + 5u <= stack.size());
+        stack[sp++] = { f.nodeIdx, 1u };
+        for (int c = 3; c >= 0; --c)
+        {
+          stack[sp++] = { node.childIdx[static_cast<size_t>(c)], 0u };
+        }
+        continue;
+      }
+
+      m_binEncoder.encodeBin(node.tb[COMPONENT_Y].cbf ? 1u : 0u,
+                             qtCbfCtxId(CHANNEL_TYPE_LUMA, node.trDepth == 0 ? 1u : 0u));
     }
-    codeTransformBlock(cu, node.lumaArea.pos(), comp, slot.transformSkip, lookupCoeff(coeffCtx, node, comp), cfg);
+
+    // A split 8x8 owns its two chroma blocks. HM emits them after the fourth luma leaf.
+    for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb, COMPONENT_Cr })
+    {
+      const auto& slot = node.tb[comp];
+      if (!slot.present || !slot.cbf)
+      {
+        continue;
+      }
+      codeTransformBlock(cu, node.lumaArea.pos(), comp, slot.transformSkip, lookupCoeff(coeffCtx, node, comp), cfg);
+    }
   }
 }
 

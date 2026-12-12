@@ -102,7 +102,7 @@ void deblockIntraImpl(const std::array<PelBuf, MAX_NUM_COMPONENT>& rec,
     for (UInt addr = 0; addr < pcs.numCtus(); ++addr)
     {
       const DeblockSliceCfg cfg = cfgForCtu(addr);
-      pcs.traverseCtuQuadtree(addr, {}, [&](const CodingUnit& cu, bool) {
+      pcs.traverseCtuLeaves(addr, [&](const CodingUnit& cu, bool) {
         filterLeaf(rec, chromaFormat, nullptr, pcs, cu, cfg, direction);
       });
     }

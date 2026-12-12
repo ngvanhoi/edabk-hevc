@@ -85,6 +85,64 @@ private:
     Area             ctuLumaArea{};
   };
 
+  struct CtuContext
+  {
+    UInt ctuRsAddr = 0;
+    UInt cx        = 0;
+    UInt cy        = 0;
+    UInt tileIdx   = 0;
+    UInt tileCol   = 0;
+    UInt ctuX0     = 0;
+    UInt ctuY0     = 0;
+    UInt ctuW      = 0;
+    UInt ctuH      = 0;
+    Area clippedCtu{};
+    bool isLeftOfTile       = false;
+    bool isRightOfTile      = false;
+    bool crossLeftDbf       = false;
+    bool crossRightDbf      = false;
+    bool crossAboveDbf      = false;
+    bool crossBelowDbf      = false;
+    bool crossBelowLeftDbf  = false;
+    bool crossAboveRightDbf = false;
+    bool deferRightDbf      = false;
+    bool deferBelowDbf      = false;
+  };
+
+  CtuContext makeCtuContext(const Picture& pic, UInt ctuTsAddr) const;
+
+  void runStage1Intra(Picture&                                      pic,
+                      const Slice&                                  curSlice,
+                      const CtuContext&                             ctx,
+                      const std::array<CPelBuf, MAX_NUM_COMPONENT>& orgFrame,
+                      FlatEncCu&                                    flatEncCu);
+
+  void runStage2Deblocking(const Picture&    pic,
+                           const Slice&      curSlice,
+                           const CtuContext& ctx,
+                           const FlatEncCu&  flatEncCu);
+
+  void runStage3SaoDecisionAndCabac(Picture&               pic,
+                                    Slice&                 curSlice,
+                                    UInt                   ctuTsAddr,
+                                    const CtuContext&      ctx,
+                                    const FlatEncCu&       flatEncCu,
+                                    EncSlice&              encSlice,
+                                    BinEncoder&            binEncoder,
+                                    const StaticRateTable& rateTable,
+                                    const Bool*            sliceSaoEnabled,
+                                    int64_t                lambdaYQ16,
+                                    int64_t                lambdaCQ16,
+                                    uint32_t               chromaWeightQ12,
+                                    SAOBlkParam&           outCodedSao,
+                                    SAOBlkParam&           outReconSao);
+
+  void runStage4SaoRecon(const Picture&     pic,
+                         const Slice&       curSlice,
+                         const CtuContext&  ctx,
+                         const SAOBlkParam& curReconSao,
+                         Picture&           outRecPic);
+
   PelBuf  dbfWorkBuf(ComponentID comp);
   CPelBuf dbfWorkBuf(ComponentID comp) const;
   PelBuf  saoWorkBuf(ComponentID comp);
@@ -140,6 +198,7 @@ private:
 
   // Pre-allocated bitstream substream buffers per AU.
   std::vector<OutputBitstream> m_substreams;
+  OutputBitstream              m_sliceBs;
 };
 
 #endif // EDABK_HEVC_ENCODERLIB_CTUSTREAMPIPELINE_H

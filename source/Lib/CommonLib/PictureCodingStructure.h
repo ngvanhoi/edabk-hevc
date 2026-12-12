@@ -10,8 +10,10 @@
 #include "Buffer.h"
 #include "Unit.h"
 
+#include <array>
+#include <cassert>
 #include <cstdint>
-#include <functional>
+#include <utility>
 #include <vector>
 
 class PictureCodingStructure
@@ -58,13 +60,61 @@ public:
   PelStorage&       preFilterRec() { return m_preFilterRec; }
   const PelStorage& preFilterRec() const { return m_preFilterRec; }
 
-  using SplitVisitor = std::function<void(const Area& nodeArea, uint8_t depth, bool splitSignaled)>;
-  using LeafVisitor  = std::function<void(const CodingUnit& cu, bool splitSignaled)>;
+  template <typename SplitFn, typename LeafFn>
+  void traverseCtuQuadtree(uint32_t ctuRsAddr, SplitFn&& onSplit, LeafFn&& onLeaf) const
+  {
+    struct Frame
+    {
+      Area    area;
+      uint8_t depth;
+    };
+    const Position        orig = ctuOrigin(ctuRsAddr);
+    std::array<Frame, 24> stack{};
+    size_t                sp = 0;
+    stack[sp++]              = { Area(orig.x, orig.y, m_ctuSize, m_ctuSize), 0u };
 
-  void traverseCtuQuadtree(uint32_t ctuRsAddr, const SplitVisitor& onSplit, const LeafVisitor& onLeaf) const;
+    while (sp > 0u)
+    {
+      const Frame f = stack[--sp];
+      if (static_cast<uint32_t>(f.area.x) >= m_picWidth ||
+          static_cast<uint32_t>(f.area.y) >= m_picHeight)
+      {
+        continue;
+      }
+
+      const bool inBounds = (static_cast<uint32_t>(f.area.x) + f.area.width <= m_picWidth) &&
+                            (static_cast<uint32_t>(f.area.y) + f.area.height <= m_picHeight);
+      const bool splitSignaled = inBounds && (f.depth < m_log2DiffMaxMinCu);
+
+      const CodingUnit* cu = cuAtLuma(f.area.pos());
+      assert(cu != nullptr);
+
+      if (!inBounds || cu->cuDepth > f.depth)
+      {
+        onSplit(f.area, f.depth, splitSignaled);
+        const uint32_t half      = f.area.width >> 1;
+        const uint8_t  nextDepth = static_cast<uint8_t>(f.depth + 1u);
+        assert(half >= m_minCuSize);
+        assert(sp + 4u <= stack.size());
+        stack[sp++] = { Area(f.area.x + static_cast<int32_t>(half), f.area.y + static_cast<int32_t>(half), half, half), nextDepth };
+        stack[sp++] = { Area(f.area.x, f.area.y + static_cast<int32_t>(half), half, half), nextDepth };
+        stack[sp++] = { Area(f.area.x + static_cast<int32_t>(half), f.area.y, half, half), nextDepth };
+        stack[sp++] = { Area(f.area.x, f.area.y, half, half), nextDepth };
+        continue;
+      }
+
+      assert(cu->cuDepth == f.depth && cu->lumaArea == f.area);
+      onLeaf(*cu, splitSignaled);
+    }
+  }
+
+  template <typename LeafFn>
+  void traverseCtuLeaves(uint32_t ctuRsAddr, LeafFn&& onLeaf) const
+  {
+    traverseCtuQuadtree(ctuRsAddr, [](const Area&, uint8_t, bool) {}, onLeaf);
+  }
 
 private:
-  void traverseQuadtreeNode(const Area& nodeArea, uint8_t depth, const SplitVisitor& onSplit, const LeafVisitor& onLeaf) const;
 
   uint32_t m_picWidth         = 0;
   uint32_t m_picHeight        = 0;
