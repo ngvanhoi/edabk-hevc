@@ -36,7 +36,7 @@ void TrQuant::init(UInt uiMaxTrSize,
 void TrQuant::forwardBlock(const TuQuantParams& params, CPelBuf residual, CoeffBuf coefficients,
                            TCoeff& uiAbsSum, const QpParam& cQP)
 {
-  EDABK_BENCH_INC_TU();
+  EDABK_BENCH_INC_TU(residual.width, residual.height);
   assert(residual == coefficients);
   const UInt uiWidth  = residual.width;
   const UInt uiHeight = residual.height;
@@ -100,7 +100,7 @@ void TrQuant::forwardBlockFixedPoint(const TuQuantParams& params, const StaticRa
                                      CPelBuf residual, CoeffBuf coefficients, TCoeff& uiAbsSum,
                                      const QpParam& cQP)
 {
-  EDABK_BENCH_INC_TU();
+  EDABK_BENCH_INC_TU(residual.width, residual.height);
   assert(residual == coefficients);
   const UInt uiWidth = residual.width;
   assert(coefficients.stride == uiWidth);

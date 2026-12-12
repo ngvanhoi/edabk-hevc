@@ -12,13 +12,25 @@
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
 struct BenchCounters
 {
-  uint64_t ctuCalls         = 0;
-  uint64_t tuCalls          = 0;
-  uint64_t curCtuTuCalls    = 0;
-  uint64_t maxTuCallsPerCtu = 0;
-  uint64_t rdoqCalls        = 0;
-  uint64_t cabacEstCalls    = 0;
-  uint64_t cabacEstBitCalls = 0;
+  uint64_t ctuCalls             = 0;
+  uint64_t tuCalls              = 0;
+  uint64_t curCtuTuCalls        = 0;
+  uint64_t maxTuCallsPerCtu     = 0;
+  uint64_t rdoqCalls            = 0;
+  uint64_t cabacEstCalls        = 0;
+  uint64_t cabacEstBitCalls     = 0;
+  uint64_t rmdCalls             = 0;
+  uint64_t curCtuRmdCalls       = 0;
+  uint64_t maxRmdCallsPerCtu    = 0;
+  uint64_t satdSamples          = 0;
+  uint64_t curCtuSatdSamples    = 0;
+  uint64_t maxSatdSamplesPerCtu = 0;
+  uint64_t tuSamples            = 0;
+  uint64_t curCtuTuSamples      = 0;
+  uint64_t maxTuSamplesPerCtu   = 0;
+  uint64_t tuCountBySize[4]{};
+  uint64_t curCtuTuCountBySize[4]{};
+  uint64_t maxTuCountBySizePerCtu[4]{};
 
   static BenchCounters& instance()
   {
@@ -28,22 +40,44 @@ struct BenchCounters
 
   void reset()
   {
-    ctuCalls         = 0;
-    tuCalls          = 0;
-    curCtuTuCalls    = 0;
-    maxTuCallsPerCtu = 0;
-    rdoqCalls        = 0;
-    cabacEstCalls    = 0;
-    cabacEstBitCalls = 0;
+    ctuCalls             = 0;
+    tuCalls              = 0;
+    curCtuTuCalls        = 0;
+    maxTuCallsPerCtu     = 0;
+    rdoqCalls            = 0;
+    cabacEstCalls        = 0;
+    cabacEstBitCalls     = 0;
+    rmdCalls             = 0;
+    curCtuRmdCalls       = 0;
+    maxRmdCallsPerCtu    = 0;
+    satdSamples          = 0;
+    curCtuSatdSamples    = 0;
+    maxSatdSamplesPerCtu = 0;
+    tuSamples            = 0;
+    curCtuTuSamples      = 0;
+    maxTuSamplesPerCtu   = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+      tuCountBySize[i]          = 0;
+      curCtuTuCountBySize[i]    = 0;
+      maxTuCountBySizePerCtu[i] = 0;
+    }
   }
 
   void beginCtu()
   {
     ++ctuCalls;
-    curCtuTuCalls = 0;
+    curCtuTuCalls     = 0;
+    curCtuRmdCalls    = 0;
+    curCtuSatdSamples = 0;
+    curCtuTuSamples   = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+      curCtuTuCountBySize[i] = 0;
+    }
   }
 
-  void incTu()
+  void incTu(uint32_t width, uint32_t height)
   {
     ++tuCalls;
     ++curCtuTuCalls;
@@ -51,20 +85,69 @@ struct BenchCounters
     {
       maxTuCallsPerCtu = curCtuTuCalls;
     }
+    const uint64_t area = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    tuSamples += area;
+    curCtuTuSamples += area;
+    if (curCtuTuSamples > maxTuSamplesPerCtu)
+    {
+      maxTuSamplesPerCtu = curCtuTuSamples;
+    }
+    if (width == height)
+    {
+      int bucket = -1;
+      if (width == 4u)       bucket = 0;
+      else if (width == 8u)  bucket = 1;
+      else if (width == 16u) bucket = 2;
+      else if (width == 32u) bucket = 3;
+      if (bucket >= 0)
+      {
+        ++tuCountBySize[bucket];
+        ++curCtuTuCountBySize[bucket];
+        if (curCtuTuCountBySize[bucket] > maxTuCountBySizePerCtu[bucket])
+        {
+          maxTuCountBySizePerCtu[bucket] = curCtuTuCountBySize[bucket];
+        }
+      }
+    }
+  }
+
+  void incRmd()
+  {
+    ++rmdCalls;
+    ++curCtuRmdCalls;
+    if (curCtuRmdCalls > maxRmdCallsPerCtu)
+    {
+      maxRmdCallsPerCtu = curCtuRmdCalls;
+    }
+  }
+
+  void addSatdSamples(uint32_t width, uint32_t height)
+  {
+    const uint64_t samples = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    satdSamples += samples;
+    curCtuSatdSamples += samples;
+    if (curCtuSatdSamples > maxSatdSamplesPerCtu)
+    {
+      maxSatdSamplesPerCtu = curCtuSatdSamples;
+    }
   }
 };
 
-#define EDABK_BENCH_INC_CTU()          (BenchCounters::instance().beginCtu())
-#define EDABK_BENCH_INC_TU()           (BenchCounters::instance().incTu())
-#define EDABK_BENCH_INC_RDOQ()         (++BenchCounters::instance().rdoqCalls)
-#define EDABK_BENCH_INC_CABAC_EST()    (++BenchCounters::instance().cabacEstCalls)
-#define EDABK_BENCH_INC_CABAC_ESTBIT() (++BenchCounters::instance().cabacEstBitCalls)
+#define EDABK_BENCH_INC_CTU()                (BenchCounters::instance().beginCtu())
+#define EDABK_BENCH_INC_TU(w, h)             (BenchCounters::instance().incTu((w), (h)))
+#define EDABK_BENCH_INC_RDOQ()               (++BenchCounters::instance().rdoqCalls)
+#define EDABK_BENCH_INC_CABAC_EST()          (++BenchCounters::instance().cabacEstCalls)
+#define EDABK_BENCH_INC_CABAC_ESTBIT()       (++BenchCounters::instance().cabacEstBitCalls)
+#define EDABK_BENCH_INC_RMD()                (BenchCounters::instance().incRmd())
+#define EDABK_BENCH_ADD_SATD_SAMPLES(w, h)   (BenchCounters::instance().addSatdSamples((w), (h)))
 #else
-#define EDABK_BENCH_INC_CTU()          ((void)0)
-#define EDABK_BENCH_INC_TU()           ((void)0)
-#define EDABK_BENCH_INC_RDOQ()         ((void)0)
-#define EDABK_BENCH_INC_CABAC_EST()    ((void)0)
-#define EDABK_BENCH_INC_CABAC_ESTBIT() ((void)0)
+#define EDABK_BENCH_INC_CTU()                ((void)0)
+#define EDABK_BENCH_INC_TU(w, h)             ((void)0)
+#define EDABK_BENCH_INC_RDOQ()               ((void)0)
+#define EDABK_BENCH_INC_CABAC_EST()          ((void)0)
+#define EDABK_BENCH_INC_CABAC_ESTBIT()       ((void)0)
+#define EDABK_BENCH_INC_RMD()                ((void)0)
+#define EDABK_BENCH_ADD_SATD_SAMPLES(w, h)   ((void)0)
 #endif
 
 #endif

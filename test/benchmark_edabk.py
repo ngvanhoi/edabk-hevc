@@ -6,7 +6,7 @@ Measures on real YUV sequences from datasets/manifest.json:
   - Wall-clock encode time (s), FPS, Peak RSS (MiB)
   - Bitrate (kbps @ clip fps), Y-PSNR (dB), YUV-PSNR (dB)
   - Bjøntegaard BD-rate Y & YUV (%) relative to edabk-hevc exact baseline over QP 22, 27, 32, 37
-  - Fair comparison against libx265 (--tune psnr, aq-mode=0, ipratio=1.0, keyint=1)
+  - Fair comparison against libx265 (--tune psnr, aq-mode=0, ipratio=1.0, keyint=1, info=0)
   - Optional FPGA hardware-load counters (TU_calls/CTU, RDOQ_calls/CTU, CABAC_est_calls/CTU)
     collected from a separate EDABK_ENABLE_BENCH_COUNTERS=ON binary so Release timing is clean.
 """
@@ -177,7 +177,13 @@ def parse_bench_stats(stdout: str):
     m = BENCH_STATS_RE.search(stdout)
     if not m:
         return None
-    return {
+    line = ""
+    for ln in stdout.splitlines():
+        if "BenchStats:" in ln:
+            line = ln
+            break
+    kv = dict(re.findall(r"([A-Za-z0-9_/]+)=([0-9.]+)", line))
+    res = {
         "ctus": int(m.group(1)),
         "tu_calls": int(m.group(2)),
         "tu_calls_per_ctu": float(m.group(3)),
@@ -189,6 +195,33 @@ def parse_bench_stats(stdout: str):
         "cabac_estbit_calls": int(m.group(9)),
         "cabac_estbit_calls_per_ctu": float(m.group(10)),
     }
+    if "RMD_calls" in kv:
+        ctus = max(1, res["ctus"])
+        res["rmd_calls"] = int(kv["RMD_calls"])
+        res["rmd_calls_per_ctu"] = float(kv["RMD_calls/CTU"])
+        res["max_rmd_calls_per_ctu"] = int(kv["max_RMD_calls/CTU"])
+        res["satd_samples"] = int(kv["SATD_samples"])
+        res["satd_samples_per_ctu"] = float(kv["SATD_samples/CTU"])
+        res["max_satd_samples_per_ctu"] = int(kv["max_SATD_samples/CTU"])
+        res["tu_samples"] = int(kv["TU_samples"])
+        res["tu_samples_per_ctu"] = float(kv["TU_samples/CTU"])
+        res["max_tu_samples_per_ctu"] = int(kv["max_TU_samples/CTU"])
+        res["tu_count_by_size"] = {
+            "4x4": int(kv["TU_4x4"]),
+            "8x8": int(kv["TU_8x8"]),
+            "16x16": int(kv["TU_16x16"]),
+            "32x32": int(kv["TU_32x32"]),
+        }
+        res["tu_count_by_size_per_ctu"] = {
+            sz: round(cnt / ctus, 2) for sz, cnt in res["tu_count_by_size"].items()
+        }
+        res["max_tu_count_by_size_per_ctu"] = {
+            "4x4": int(kv["max_TU_4x4/CTU"]),
+            "8x8": int(kv["max_TU_8x8/CTU"]),
+            "16x16": int(kv["max_TU_16x16/CTU"]),
+            "32x32": int(kv["max_TU_32x32/CTU"]),
+        }
+    return res
 
 
 def verify_hm_decode(hm_dec: str, bs_path: Path, rec_path: Path, dec_yuv: Path):
@@ -220,7 +253,17 @@ def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list):
     return anchor
 
 
-def find_reusable_runs(anchor_clip: dict, label: str, required_qps: list):
+X265_INFO_ENABLED = False
+
+
+def build_x265_params(qp: int, single_thread: bool) -> str:
+    xparams = f"aq-mode=0:ipratio=1.0:keyint=1:min-keyint=1:qp={qp}:info=0:log-level=error"
+    if single_thread:
+        xparams += ":pools=none:frame-threads=1:wpp=0"
+    return xparams
+
+
+def find_reusable_runs(anchor_clip: dict, label: str, required_qps: list, expected_x265_info=None):
     configs = anchor_clip.get("configs", {})
     runs = configs.get(label)
     if not isinstance(runs, list):
@@ -228,6 +271,11 @@ def find_reusable_runs(anchor_clip: dict, label: str, required_qps: list):
     by_qp = {r.get("qp"): dict(r) for r in runs if isinstance(r, dict) and "qp" in r}
     if any(qp not in by_qp for qp in required_qps):
         return None
+    if expected_x265_info is not None:
+        for qp in required_qps:
+            r = by_qp[qp]
+            if "x265_info" not in r or type(r["x265_info"]) is not bool or r["x265_info"] is not expected_x265_info:
+                return None
     return [by_qp[qp] for qp in required_qps]
 
 
@@ -326,6 +374,7 @@ def main() -> int:
             "encoder": str(enc),
             "stats_encoder": str(stats_enc) if stats_enc else None,
             "anchor_json": str(anchor_path) if anchor_path else None,
+            "x265_info": X265_INFO_ENABLED,
             "clips": {},
             "summary": {},
         }
@@ -335,8 +384,8 @@ def main() -> int:
             "",
             f"Commit: `{git_commit}`, Compiler: `{compiler_ver}`",
             "",
-            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs exact | BD-rate YUV vs exact | avg TU/CTU | max TU/CTU | RDOQ/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs exact | BD-rate YUV vs exact | avg TU/CTU | max TU/CTU | RDOQ/CTU | RMD/CTU | SATD_pels/CTU | max_SATD_pels/CTU | TU_pels/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
 
         bd_accum = {}
@@ -361,7 +410,11 @@ def main() -> int:
                 x265_candidates.append(("x265-medium (MT)", "x265", "medium", False))
                 for label, kind, preset, single_thread in x265_candidates:
                     req_qps = qps if single_thread else ([32] if 32 in qps else [qps[len(qps) // 2]])
-                    reused_x265 = find_reusable_runs(anchor_clip, label, req_qps) if anchor_clip else None
+                    reused_x265 = (
+                        find_reusable_runs(anchor_clip, label, req_qps, expected_x265_info=X265_INFO_ENABLED)
+                        if anchor_clip
+                        else None
+                    )
                     if reused_x265 is not None:
                         clip_res["configs"][label] = reused_x265
                         reused_configs.append(label)
@@ -395,11 +448,18 @@ def main() -> int:
                             scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
                                     f"--mode={preset}"] + extra_enc_args + ["-b", sdir / "s.hevc"]
                             _, _, sout = run_timed(scmd, sdir)
+                            stats_bs = sdir / "s.hevc"
+                            if stats_bs.read_bytes() != bs.read_bytes():
+                                raise RuntimeError(
+                                    f"Stats-encoder bitstream mismatch for {cname} {label} QP={qp}"
+                                )
                             hw_stats = parse_bench_stats(sout)
+                            if hw_stats is None:
+                                raise RuntimeError(
+                                    f"Missing BenchStats output from --stats-encoder for {cname} {label} QP={qp}"
+                                )
                     else:
-                        xparams = f"aq-mode=0:ipratio=1.0:keyint=1:min-keyint=1:qp={qp}:log-level=error"
-                        if single_thread:
-                            xparams += ":pools=none:frame-threads=1:wpp=0"
+                        xparams = build_x265_params(qp, single_thread)
                         cmd = [
                             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                             "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", str(fps), "-i", yuv,
@@ -425,15 +485,24 @@ def main() -> int:
                     }
                     if hw_stats:
                         row["hw_stats"] = hw_stats
+                    if kind == "x265":
+                        row["x265_info"] = X265_INFO_ENABLED
                     runs.append(row)
                     hw_str = ""
                     if hw_stats:
                         max_tu = hw_stats["max_tu_calls_per_ctu"]
                         max_tu_str = f" maxTU/CTU={max_tu}" if max_tu is not None else ""
+                        rmd_str = (
+                            f" RMD/CTU={hw_stats['rmd_calls_per_ctu']:.1f}"
+                            f" SATD_pels/CTU={hw_stats['satd_samples_per_ctu']:.0f}"
+                            f" TU_pels/CTU={hw_stats['tu_samples_per_ctu']:.0f}"
+                            if "rmd_calls_per_ctu" in hw_stats else ""
+                        )
                         hw_str = (
                             f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f}"
                             f"{max_tu_str}"
                             f" RDOQ/CTU={hw_stats['rdoq_calls_per_ctu']:.1f}"
+                            f"{rmd_str}"
                             f" CABAC_est/CTU={hw_stats['cabac_est_calls_per_ctu']:.1f}"
                             f" CABAC_estBit/CTU={hw_stats['cabac_estbit_calls_per_ctu']:.1f}"
                         )
@@ -472,10 +541,14 @@ def main() -> int:
                 tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
                 max_tu_s = f"{hw['max_tu_calls_per_ctu']}" if (hw and hw.get("max_tu_calls_per_ctu") is not None) else "—"
                 rq_s = f"{hw['rdoq_calls_per_ctu']:.1f}" if hw else "—"
+                rmd_s = f"{hw['rmd_calls_per_ctu']:.1f}" if (hw and "rmd_calls_per_ctu" in hw) else "—"
+                satd_s = f"{hw['satd_samples_per_ctu']:.0f}" if (hw and "satd_samples_per_ctu" in hw) else "—"
+                max_satd_s = f"{hw['max_satd_samples_per_ctu']}" if (hw and "max_satd_samples_per_ctu" in hw) else "—"
+                tup_s = f"{hw['tu_samples_per_ctu']:.0f}" if (hw and "tu_samples_per_ctu" in hw) else "—"
                 cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
                 ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
                 md_lines.append(
-                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {cb_s} | {ceb_s} |"
+                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {rmd_s} | {satd_s} | {max_satd_s} | {tup_s} | {cb_s} | {ceb_s} |"
                 )
 
             report["clips"][cname] = clip_res

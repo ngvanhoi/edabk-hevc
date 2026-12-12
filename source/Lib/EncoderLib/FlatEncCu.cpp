@@ -223,10 +223,10 @@ FlatEncCu::FlatEncCu(TrQuant&               trQuant,
   , m_rateTable(rateTable)
   , m_enableAllZeroEarlyStop(enableAllZeroEarlyStop)
 {
+  m_ctuOrig.lumaWidth = MAX_CU_SIZE;
   for (uint32_t d = 0; d < kMaxCuDepth; ++d)
   {
     const uint32_t w        = MAX_CU_SIZE >> d;
-    m_orig[d].lumaWidth     = w;
     m_recPoolA[d].lumaWidth = w;
     m_recPoolB[d].lumaWidth = w;
     m_bestRec[d]            = &m_recPoolA[d];
@@ -249,7 +249,7 @@ void FlatEncCu::precomputeCtuEdgeMaps(const Picture& pic, const Area& ctuArea)
     return;
   }
 
-  const CPelBuf orgY = m_orig[0].planeBuf(COMPONENT_Y);
+  const CPelBuf orgY = m_ctuOrig.planeBuf(COMPONENT_Y);
   for (uint32_t y = 0; y < m_ctuClipH; ++y)
   {
     const Pel* srcRow = orgY.row(y);
@@ -294,7 +294,7 @@ void FlatEncCu::loadCtuOrigFromOrgFrame(ChromaFormat                            
   {
     const ComponentID comp     = ComponentID(c);
     const Area        compArea = lumaToComponent420(clippedCtu, comp);
-    PelBuf            dst      = m_orig[0].planeBuf(comp);
+    PelBuf            dst      = m_ctuOrig.planeBuf(comp);
     const CPelBuf&    src      = orgFrame[c];
     const UInt        cw       = compArea.width;
     const UInt        ch       = compArea.height;
@@ -656,6 +656,7 @@ Int FlatEncCu::selectLumaRoughModesTopK(const Picture& pic,
   const Int numModesAvailable = 35;
   const Int k                 = getRmdCandidateCount(puArea.width);
 
+  EDABK_BENCH_INC_RMD();
   initIntraPattern(pic, slice, COMPONENT_Y, puArea, m_trialCu.ctuRsAddr, true, m_trialCu);
 
   uint64_t candCostList[FAST_UDI_MAX_RDMODE_NUM];
@@ -687,6 +688,7 @@ Int FlatEncCu::selectLumaRoughModesTopK(const Picture& pic,
                                                         pic.chromaFormat, slice.sps.intraSmoothingDisabled);
     predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf, uiMode, CHANNEL_TYPE_LUMA, bitDepth, true);
 
+    EDABK_BENCH_ADD_SATD_SAMPLES(puArea.width, puArea.height);
     const Distortion uiSad        = RdCost::calcHad(bitDepth, origPu, predBuf);
     const uint32_t   modeFracBits = StaticRateEstimator::estimateLumaModeFracBits(m_rateTable, uiMode, outMpm);
     const uint64_t   cost         = FixedPointRdCost::calcRmdCostFracBitsQ12(uiSad, modeFracBits, slice.sliceQp);
@@ -895,9 +897,13 @@ void FlatEncCu::estIntraPredLuma(Picture&     pic,
                           puArea.y - m_trialCu.lumaArea.y,
                           puArea.width,
                           puArea.height);
-    const Size  puSize        = puArea.size();
-    const UInt  puCoeffOffset = zOrderInCtu4x4(static_cast<UInt>(relPuArea.x), static_cast<UInt>(relPuArea.y)) * 16u;
-    const CPelBuf origPu      = m_orig[cuDepth].subPlaneBuf(COMPONENT_Y, relPuArea);
+    const Size    puSize        = puArea.size();
+    const UInt    puCoeffOffset = zOrderInCtu4x4(static_cast<UInt>(relPuArea.x), static_cast<UInt>(relPuArea.y)) * 16u;
+    const Area    ctuOrigPuArea(puArea.x - m_streamCtuOrig.x,
+                                puArea.y - m_streamCtuOrig.y,
+                                puArea.width,
+                                puArea.height);
+    const CPelBuf origPu        = m_ctuOrig.subPlaneBuf(COMPONENT_Y, ctuOrigPuArea);
 
     Int  lumaPred[NUM_MOST_PROBABLE_MODES] = { -1, -1, -1 };
     UInt rdModeList[FAST_UDI_MAX_RDMODE_NUM]{};
@@ -947,7 +953,11 @@ void FlatEncCu::estIntraPredLuma(Picture&     pic,
                                nodeArea.y - m_trialCu.lumaArea.y,
                                nodeArea.width,
                                nodeArea.height);
-        const CPelBuf origBlk   = m_orig[cuDepth].subPlaneBuf(COMPONENT_Y, relTuArea);
+        const Area    ctuOrigTuArea(nodeArea.x - m_streamCtuOrig.x,
+                                    nodeArea.y - m_streamCtuOrig.y,
+                                    nodeArea.width,
+                                    nodeArea.height);
+        const CPelBuf origBlk   = m_ctuOrig.subPlaneBuf(COMPONENT_Y, ctuOrigTuArea);
         PelBuf        tempReco(m_scratchReco.data(), tuSize.width, tuSize);
         TCoeff* const coeffPtr  = m_trialCoeffs.y.data() + node.tb[COMPONENT_Y].coeffOffset;
 
@@ -1174,7 +1184,11 @@ void FlatEncCu::estIntraPredChroma(Picture&     pic,
         const ComponentID   compID    = ComponentID(ch);
         TransformBlockSlot& slot      = node.tb[compID];
         TCoeff* const       candCoeff = m_trialCoeffs.data(compID) + slot.coeffOffset;
-        const CPelBuf       origBlk   = m_orig[cuDepth].subPlaneBuf(compID, relLumaArea);
+        const Area          ctuOrigLumaArea(node.lumaArea.x - m_streamCtuOrig.x,
+                                            node.lumaArea.y - m_streamCtuOrig.y,
+                                            node.lumaArea.width,
+                                            node.lumaArea.height);
+        const CPelBuf       origBlk   = m_ctuOrig.subPlaneBuf(compID, ctuOrigLumaArea);
         PelBuf              recoBlk   = m_tempRec[cuDepth]->subPlaneBuf(compID, relLumaArea);
 
         uint64_t   singleCostBest        = FixedPointRdCost::kMaxCost;
@@ -1572,22 +1586,6 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
       f.splitDist      = 0;
       f.splitLeafCount = 0;
       f.splitRqtCount  = 0;
-
-      if (d > 0u)
-      {
-        const Area clipped = f.cuArea.clipTo(picWidth, picHeight);
-        if (!clipped.empty())
-        {
-          const Area localArea(0, 0, clipped.width, clipped.height);
-          const Area inCtuArea(clipped.x - m_streamCtuOrig.x, clipped.y - m_streamCtuOrig.y, clipped.width, clipped.height);
-          const UInt numComps = getNumberValidComponents(pic.chromaFormat);
-          for (UInt c = 0; c < numComps; ++c)
-          {
-            const ComponentID comp = ComponentID(c);
-            m_orig[d].subPlaneBuf(comp, localArea).copyFrom(m_orig[0].subPlaneBuf(comp, inCtuArea));
-          }
-        }
-      }
 
       bool skipCuSplitByEdge = false;
       if (!f.isBoundary)

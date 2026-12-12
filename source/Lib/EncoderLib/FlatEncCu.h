@@ -55,7 +55,7 @@ public:
   CPelBuf lastCtuOrigBuf(ComponentID comp, const Area& clippedLuma) const
   {
     const Area local(0, 0, clippedLuma.width, clippedLuma.height);
-    return m_orig[0].subPlaneBuf(comp, local);
+    return m_ctuOrig.subPlaneBuf(comp, local);
   }
 
   CPelBuf lastCtuPreDbfBuf(ComponentID comp, const Area& clippedLuma) const
@@ -268,7 +268,7 @@ private:
   bool                   m_enableAllZeroEarlyStop = true;
 
   std::array<CuStackFrame, kMaxCuDepth>   m_stack{};
-  std::array<YuvBlock, kMaxCuDepth>       m_orig{};
+  YuvBlock                                m_ctuOrig{};
   std::array<YuvBlock, kMaxCuDepth>       m_recPoolA{};
   std::array<YuvBlock, kMaxCuDepth>       m_recPoolB{};
   std::array<YuvBlock*, kMaxCuDepth>      m_bestRec{};
