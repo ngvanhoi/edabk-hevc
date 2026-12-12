@@ -1873,6 +1873,101 @@ void testCtuStreamingAllConfigs()
 
     TEST_CHECK(runOnce() == runOnce());
   }
+
+  // Multi-CTU SAOLcuBoundary=1 + padded stride orgFrame vs tight stride orgFrame
+  {
+    constexpr Int  w       = 128;
+    constexpr Int  h       = 128;
+    constexpr UInt cw      = 64u;
+    constexpr UInt ch      = 64u;
+    constexpr UInt strideY = static_cast<UInt>(w) + 32u;
+    constexpr UInt strideC = cw + 16u;
+
+    EncCfg cfg;
+    cfg.mode                    = EncMode::Fast;
+    cfg.sourceWidth             = w;
+    cfg.sourceHeight            = h;
+    cfg.framesToBeEncoded       = 1;
+    cfg.qp                      = 27;
+    cfg.useSAO                  = true;
+    cfg.saoLcuBoundary          = true;
+    cfg.quadtreeTUMaxDepthIntra = 1;
+
+    std::vector<Pel> tightY(static_cast<size_t>(w) * static_cast<size_t>(h));
+    std::vector<Pel> tightU(cw * ch);
+    std::vector<Pel> tightV(cw * ch);
+    std::vector<Pel> padY(strideY * static_cast<size_t>(h), Pel(0xA5));
+    std::vector<Pel> padU(strideC * ch, Pel(0xA5));
+    std::vector<Pel> padV(strideC * ch, Pel(0xA5));
+
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = 0; x < w; ++x)
+      {
+        const Pel v = static_cast<Pel>(((((x / 8) ^ (y / 8)) & 1) ? 210 : 40) + ((x * 7 + y * 11) & 31));
+        tightY[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = v;
+        padY[static_cast<size_t>(y) * strideY + static_cast<size_t>(x)]                   = v;
+      }
+    }
+    for (UInt y = 0; y < ch; ++y)
+    {
+      for (UInt x = 0; x < cw; ++x)
+      {
+        const Pel u = static_cast<Pel>((92 + x * 3 + y * 5) & 0xFF);
+        const Pel v = static_cast<Pel>((164 - x * 2 + y * 3) & 0xFF);
+        tightU[y * cw + x]      = u;
+        tightV[y * cw + x]      = v;
+        padU[y * strideC + x]   = u;
+        padV[y * strideC + x]   = v;
+      }
+    }
+
+    auto runWithOrg = [&](const std::array<CPelBuf, MAX_NUM_COMPONENT>& org, Picture& outRec)
+    {
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      std::vector<NalUnitPacket> au;
+      EncFrameStats              stats;
+      enc.encodePicture(0, org, au, outRec, &stats);
+      TEST_CHECK(!au.empty());
+      TEST_CHECK(stats.bits > 0u);
+      std::vector<uint8_t> flat;
+      for (const auto& pkt : au)
+      {
+        flat.insert(flat.end(), pkt.nalUnitData.begin(), pkt.nalUnitData.end());
+      }
+      enc.destroy();
+      return flat;
+    };
+
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> tightOrg = {
+      CPelBuf(tightY.data(), w, w, h),
+      CPelBuf(tightU.data(), cw, cw, ch),
+      CPelBuf(tightV.data(), cw, cw, ch),
+    };
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> padOrg = {
+      CPelBuf(padY.data(), static_cast<ptrdiff_t>(strideY), w, h),
+      CPelBuf(padU.data(), static_cast<ptrdiff_t>(strideC), cw, ch),
+      CPelBuf(padV.data(), static_cast<ptrdiff_t>(strideC), cw, ch),
+    };
+
+    Picture    recTight;
+    Picture    recPad;
+    const auto bsTight = runWithOrg(tightOrg, recTight);
+    const auto bsPad   = runWithOrg(padOrg, recPad);
+    TEST_CHECK(bsTight == bsPad);
+    for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb, COMPONENT_Cr })
+    {
+      const CPelBuf a = recTight.recBuf(comp);
+      const CPelBuf b = recPad.recBuf(comp);
+      TEST_CHECK(a.width == b.width && a.height == b.height);
+      for (UInt y = 0; y < a.height; ++y)
+      {
+        TEST_CHECK(std::memcmp(a.row(y), b.row(y), static_cast<size_t>(a.width) * sizeof(Pel)) == 0);
+      }
+    }
+  }
 }
 
 } // namespace

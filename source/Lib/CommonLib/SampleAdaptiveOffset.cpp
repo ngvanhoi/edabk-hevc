@@ -476,6 +476,7 @@ void SampleAdaptiveOffset::offsetSubBlock(Int                     channelBitDept
   {
     return;
   }
+  assert(clipped.x >= ctuCompArea.x && clipped.y >= ctuCompArea.y);
 
   const Int maxSampleValueIncl = (1 << channelBitDepth) - 1;
   const Int ctuW               = static_cast<Int>(ctuCompArea.width);

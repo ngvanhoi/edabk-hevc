@@ -5,33 +5,33 @@
 
 ## 1. Kiến trúc pipeline 4 tầng và quản lý bộ nhớ 1-pass
 
-Issue #14 chuyển toàn bộ đường `--mode=fast` từ xử lý 3 pass toàn khung hình sang kiến trúc **1-pass CTU Streaming** trong [CtuStreamPipeline.h](../../source/Lib/EncoderLib/CtuStreamPipeline.h) và [CtuStreamPipeline.cpp](../../source/Lib/EncoderLib/CtuStreamPipeline.cpp), đồng thời giữ nguyên 100% đường `--mode=exact` cho đối chiếu từng byte với HM 20.0:
+Issue #14 chuyển toàn bộ nhánh `--mode=fast` từ xử lý 3 pass toàn khung hình sang kiến trúc 1-pass CTU Streaming trong [CtuStreamPipeline.h](../../source/Lib/EncoderLib/CtuStreamPipeline.h) và [CtuStreamPipeline.cpp](../../source/Lib/EncoderLib/CtuStreamPipeline.cpp), đồng thời giữ nguyên 100% nhánh `--mode=exact` cho đối chiếu từng byte với HM 20.0:
 
-1. **Tầng 1 (Intra RDO pre-DBF với Line Buffer):** [FlatEncCu.cpp](../../source/Lib/EncoderLib/FlatEncCu.cpp) đọc trực tiếp mẫu ảnh gốc từng CTU từ `orgFrame` (có lặp pixel biên khi có conformance window), dùng canvas tái tạo 1 CTU kèm halo 1 pixel nạp từ `m_intraAboveRow`, `m_intraLeftCol` và thanh ghi góc `m_intraAboveLeft` (lưu trước khi ghi đè hàng đáy CTU), bỏ hoàn toàn cấp phát `pic.orgPlanes` và `pcs.m_preFilterRec` toàn ảnh ở `--mode=fast`.
-2. **Tầng 2 (Deblocking Filter trễ nhân quả `(-4, -4)` Luma / `(-2, -2)` Chroma):** Thực thi `EDGE_VER` tức thì cho CTU hiện tại, chạy các đoạn `EDGE_HOR` đã hoãn từ CTU trái, chạy `EDGE_HOR` tức thì và hoãn 4 cột phải sang `m_deferredHorSegs` hoặc `m_dbfTileSeamDeferredHor` (khi `numTileCols > 1 && LFCrossTileBoundaryFlag == 1`). Khi tắt lọc xuyên Tile (`LFCrossTileBoundaryFlag == 0`), bộ đệm seam dọc giữa các cột Tile không được cấp phát (`0 B`).
-3. **Tầng 3 (SAO cố định điểm tại chỗ và mã hóa CABAC CTU tức thì):** Tính thống kê SAO trên cửa sổ hậu-DBF kết hợp phần pre-DBF được kẹp chặt bên trong biên CTU hiện tại ở [EncSampleAdaptiveOffset.cpp](../../source/Lib/EncoderLib/EncSampleAdaptiveOffset.cpp) (`collectCtuStatsStreaming`, không đọc vượt sang CTU chưa mã hóa khi `SAOLcuBoundary=1`), chốt `curReconSao` bằng số học cố định điểm `decideSingleCtuFixedPoint`, và gọi ngay `EncSlice::encodeSingleCtu` xuất bitstream CTU với `slice_sao_luma_flag`/`slice_sao_chroma_flag` cố định theo `useSAO` (bỏ toàn bộ đường 2-pass Picture SAO).
-4. **Tầng 4 (Tái tạo SAO trễ nhân quả `(-5, -5)` Luma / `(-3, -3)` Chroma):** Xuất trực tiếp ra `outRecPic` qua [SampleAdaptiveOffset::offsetSubBlock](../../source/Lib/CommonLib/SampleAdaptiveOffset.cpp). Tại các góc lõm phát sinh do cắt slice giữa hàng (`SliceMode=1`, `LFCrossSliceBoundaryFlag=0`), Tầng 2/Tầng 4 xả dải cột trái xuống `m_dbfAboveRows` / `m_saoAboveRows`, giới hạn vùng xuất `lSub`, giữ 2 cột biên `m_saoAboveRightCol`, và phát lại dải `1 x saoD` góc dưới-trái (`m_deferredBlCorner`) khi CTU hàng dưới hoàn tất DBF. Ngoài ra `outRecPic` được cấp phát bằng `Picture::createReconOnly` (chỉ giữ `recPlanes`), giúp giảm thêm đỉnh RAM ở cả `--mode=fast` lẫn `--mode=exact`.
+1. Tầng 1 (Intra RDO pre-DBF với Line Buffer): [FlatEncCu.cpp](../../source/Lib/EncoderLib/FlatEncCu.cpp) đọc trực tiếp mẫu ảnh gốc từng CTU từ `orgFrame` (có lặp pixel biên khi có conformance window), dùng canvas tái tạo 1 CTU kèm halo 1 pixel nạp từ `m_intraAboveRow`, `m_intraLeftCol` và thanh ghi góc `m_intraAboveLeft` (lưu trước khi ghi đè hàng đáy CTU), bỏ hoàn toàn cấp phát `pic.orgPlanes` và `pcs.m_preFilterRec` toàn ảnh ở `--mode=fast`.
+2. Tầng 2 (Deblocking Filter trễ nhân quả `(-4, -4)` Luma / `(-2, -2)` Chroma): Thực thi `EDGE_VER` tức thì cho CTU hiện tại, chạy các đoạn `EDGE_HOR` đã hoãn từ CTU trái, chạy `EDGE_HOR` tức thì và hoãn 4 cột phải sang `m_deferredHorSegs` hoặc `m_dbfTileSeamDeferredHor` (khi `numTileCols > 1 && LFCrossTileBoundaryFlag == 1`). Khi tắt lọc xuyên Tile (`LFCrossTileBoundaryFlag == 0`), bộ đệm seam dọc giữa các cột Tile không được cấp phát (`0 B`).
+3. Tầng 3 (SAO cố định điểm tại chỗ và mã hóa CABAC CTU tức thì): Tính thống kê SAO trên cửa sổ hậu-DBF kết hợp phần pre-DBF được kẹp chặt 4 phía bên trong biên CTU hiện tại ở [EncSampleAdaptiveOffset.cpp](../../source/Lib/EncoderLib/EncSampleAdaptiveOffset.cpp) (`collectCtuStatsStreaming`, không đọc vượt ra ngoài buffer không halo của CTU khi `SAOLcuBoundary=1`), chốt `curReconSao` bằng số học cố định điểm `decideSingleCtuFixedPoint`, và gọi ngay `EncSlice::encodeSingleCtu` xuất bitstream CTU với `slice_sao_luma_flag`/`slice_sao_chroma_flag` cố định theo `useSAO` (gỡ bỏ toàn bộ nhánh 2-pass Picture SAO cố định điểm cũ).
+4. Tầng 4 (Tái tạo SAO trễ nhân quả `(-5, -5)` Luma / `(-3, -3)` Chroma): Xuất trực tiếp ra `outRecPic` qua [SampleAdaptiveOffset::offsetSubBlock](../../source/Lib/CommonLib/SampleAdaptiveOffset.cpp). Tại các góc lõm phát sinh do cắt slice giữa hàng (`SliceMode=1`, `LFCrossSliceBoundaryFlag=0`), Tầng 2/Tầng 4 xả dải cột trái xuống `m_dbfAboveRows` / `m_saoAboveRows`, giới hạn vùng xuất `lSub`, giữ 2 cột biên `m_saoAboveRightCol`, và phát lại dải `1 x saoD` góc dưới-trái (`m_deferredBlCorner`) khi CTU hàng dưới hoàn tất DBF. Ngoài ra `outRecPic` được cấp phát bằng `Picture::createReconOnly` (chỉ giữ `recPlanes`), giúp giảm thêm đỉnh RAM ở cả `--mode=fast` lẫn `--mode=exact`.
 
 | Tệp | Thay đổi chính |
 |---|---|
 | [PictureCodingStructure.h](../../source/Lib/CommonLib/PictureCodingStructure.h), [PictureCodingStructure.cpp](../../source/Lib/CommonLib/PictureCodingStructure.cpp) | Thêm `initStreaming(...)`: ring 2 hàng CTU cho `m_cuSlots`, `m_slotActive`, `m_activeCuGrid`, `m_coeffArena` 1 CTU và không cấp phát `m_preFilterRec`. |
-| [Picture.h](../../source/Lib/CommonLib/Picture.h), [Picture.cpp](../../source/Lib/CommonLib/Picture.cpp) | Thêm `createReconOnly(...)` (chỉ cấp phát `recPlanes` cho ảnh đầu ra) và `createStreaming(...)` (chỉ khởi tạo PCS streaming + bảng ánh xạ Tile/Slice, không cấp phát `orgPlanes`, `recPlanes`, `saoBlkParams`). |
-| [SampleAdaptiveOffset.h](../../source/Lib/CommonLib/SampleAdaptiveOffset.h), [SampleAdaptiveOffset.cpp](../../source/Lib/CommonLib/SampleAdaptiveOffset.cpp) | Thêm `offsetSubBlock(...)` hỗ trợ áp SAO theo hình chữ nhật con nhân quả (`-5,-5` Y / `-3,-3` C) khớp 100% logic `offsetBlock` trên cả 5 kiểu `BO`/`EO`. |
-| [EncSampleAdaptiveOffset.h](../../source/Lib/EncoderLib/EncSampleAdaptiveOffset.h), [EncSampleAdaptiveOffset.cpp](../../source/Lib/EncoderLib/EncSampleAdaptiveOffset.cpp) | Thêm `collectCtuStatsStreaming(...)` và `decideSingleCtuFixedPoint(...)` cho 1-pass streaming (0 `float`, kẹp `SAOLcuBoundary=1` trong CTU hiện tại). |
+| [Picture.h](../../source/Lib/CommonLib/Picture.h), [Picture.cpp](../../source/Lib/CommonLib/Picture.cpp) | Rút phần dựng lưới Tile và ánh xạ `ctuTsToRsAddrMap`/`tileIdxMap` thành helper dùng chung `initTileLayoutAndMetadata`, thêm `createReconOnly(...)` (chỉ cấp phát `recPlanes`) và `createStreaming(...)` (không cấp phát `orgPlanes`, `recPlanes`, `saoBlkParams`). |
+| [SampleAdaptiveOffset.h](../../source/Lib/CommonLib/SampleAdaptiveOffset.h), [SampleAdaptiveOffset.cpp](../../source/Lib/CommonLib/SampleAdaptiveOffset.cpp) | Thêm `offsetSubBlock(...)` (kèm `assert` biên trái/trên) hỗ trợ áp SAO theo hình chữ nhật con nhân quả (`-5,-5` Y / `-3,-3` C) khớp 100% logic `offsetBlock` trên cả 5 kiểu `BO`/`EO`. |
+| [EncSampleAdaptiveOffset.h](../../source/Lib/EncoderLib/EncSampleAdaptiveOffset.h), [EncSampleAdaptiveOffset.cpp](../../source/Lib/EncoderLib/EncSampleAdaptiveOffset.cpp), [EncGOP.h](../../source/Lib/EncoderLib/EncGOP.h), [EncGOP.cpp](../../source/Lib/EncoderLib/EncGOP.cpp) | Thêm `collectCtuStatsStreaming(...)` (kẹp 4 phía trong `accumulatePreDbfStripCtu`) và `decideSingleCtuFixedPoint(...)` cho 1-pass streaming (0 `float`), đồng thời gỡ bỏ nhánh SAO cố định điểm cấp khung hình cũ không còn sử dụng (`processPictureFixedPoint`, `runInLoopFiltersFixedPoint`). |
 | [EncSlice.h](../../source/Lib/EncoderLib/EncSlice.h), [EncSlice.cpp](../../source/Lib/EncoderLib/EncSlice.cpp) | Tách `beginSliceEncode`, `encodeSingleCtu` (nhận optional `curSaoParam`) và `finishSliceEncode`. |
 | [FlatEncCu.h](../../source/Lib/EncoderLib/FlatEncCu.h), [FlatEncCu.cpp](../../source/Lib/EncoderLib/FlatEncCu.cpp) | Thêm `compressCtuStreaming(...)`, nạp trực tiếp CTU từ `orgFrame`, dùng `IntraStreamRefs` và canvas 1 CTU + halo 1 pixel `m_ctuRecCanvasY/Cb/Cr`. |
-| [CtuStreamPipeline.h](../../source/Lib/EncoderLib/CtuStreamPipeline.h), [CtuStreamPipeline.cpp](../../source/Lib/EncoderLib/CtuStreamPipeline.cpp), [CMakeLists.txt](../../source/Lib/EncoderLib/CMakeLists.txt), [EncLib.cpp](../../source/Lib/EncoderLib/EncLib.cpp) | Dựng và nối pipeline 4 tầng cho `EncMode::Fast`; `EncLib::init` bỏ `sao.create` / `sao.createEncData` trên fast; `copyRecPlanesToOutput` dùng `createReconOnly`. |
-| [ModelTests.cpp](../../source/App/ModelTests/ModelTests.cpp), [test_cli_io.py](../../test/test_cli_io.py) | Bổ sung `testSaoOffsetSubBlockEquivalence()` (256 mask x 5 loại SAO), `testCtuStreamingAllConfigs()` (16 cấu hình + 3-frame reuse) và 5 ca CLI streaming góc biên (`TILE-21`..`TILE-25`, tổng 174 ca CLI). |
+| [CtuStreamPipeline.h](../../source/Lib/EncoderLib/CtuStreamPipeline.h), [CtuStreamPipeline.cpp](../../source/Lib/EncoderLib/CtuStreamPipeline.cpp), [CMakeLists.txt](../../source/Lib/EncoderLib/CMakeLists.txt), [EncLib.cpp](../../source/Lib/EncoderLib/EncLib.cpp) | Dựng và nối pipeline 4 tầng cho `EncMode::Fast`; `resetFrameLineBuffers()` đặt lại toàn bộ bộ đệm seam dọc giữa các frame; `EncLib::init` bỏ `sao.create` / `sao.createEncData` trên fast; `copyRecPlanesToOutput` dùng `createReconOnly`. |
+| [ModelTests.cpp](../../source/App/ModelTests/ModelTests.cpp), [test_cli_io.py](../../test/test_cli_io.py) | Bổ sung `testSaoOffsetSubBlockEquivalence()` (256 mask x 5 loại SAO), `testCtuStreamingAllConfigs()` (16 cấu hình + 3-frame reuse + ca `SAOLcuBoundary=1` với padded stride `orgFrame`) và 5 ca CLI streaming góc biên (`TILE-21`..`TILE-25`, tổng 174 ca CLI). |
 
 ## 2. Kết quả kiểm chứng tính đúng đắn, an toàn bộ nhớ và phần cứng (`VER-01`, `HW-01`)
 
 | Bộ kiểm | Cấu hình build / Phạm vi | Kết quả | Chi tiết |
 |---|---|---|---|
 | Cảnh báo trình biên dịch `-Wall -Wextra -Werror` | Clean `Release` (`build-werror/`) | Đạt (`WERROR_OK`) | Biên dịch sạch 39 / 39 đơn vị dịch không có bất kỳ cảnh báo nào |
-| Ràng buộc `0 float/double` trên fast-path | `grep` trên `FlatEncCu.{h,cpp}`, `StaticRateEstimator.{h,cpp}`, `FixedPointQuant.{h,cpp}`, `CtuStreamPipeline.{h,cpp}` | Đạt (`ZERO_FLOAT_OK`) | Không dùng `float`/`double`/`std::pow`/`std::sqrt`/`std::log`/`std::exp` trên toàn bộ đường fast streaming |
+| Ràng buộc `0 float/double` trên fast-path | `grep` trên `FlatEncCu.{h,cpp}`, `StaticRateEstimator.{h,cpp}`, `FixedPointQuant.{h,cpp}`, `CtuStreamPipeline.{h,cpp}` | Đạt (`ZERO_FLOAT_OK`) | Không dùng `float`/`double`/`std::pow`/`std::sqrt`/`std::log`/`std::exp` trên toàn bộ nhánh fast streaming |
 | Bộ đếm tải phần cứng (`HW-01`) | `Release` + `-DEDABK_ENABLE_BENCH_COUNTERS=ON` (`build-stats/`) | Đạt (`CABAC_est = 0.0`, `CABAC_estBit = 0.0`) | `TU/CTU = 789.8..1592.0`, `maxTU/CTU <= 2164`, `CABAC_est/CTU = 0.0`, `CABAC_estBit/CTU = 0.0` trên mọi clip thử |
-| `ctest` (`ModelTests` và `CliIoRegression`) | `Release` (`-DCMAKE_BUILD_TYPE=Release`) | 2 / 2 Passed | `ModelTests`: PASSED (`8.56s`); `CliIoRegression`: PASSED (`8.17s`, 174 / 174 ca gồm `TILE: 25/25`, `FAST: 16/16`, mọi ca hợp lệ khớp từng byte `TAppDecoderStatic`) |
-| `ctest` (`ModelTests` và `CliIoRegression`) | `Debug` + ASan/UBSan/LSan (`-fsanitize=address,undefined`) | 2 / 2 Passed (`ASAN_OK`) | `ModelTests`: PASSED (`202.00s`); `CliIoRegression`: PASSED (`131.66s`, 174 / 174 ca), 0 lỗi sanitizer/UB/leak |
+| `ctest` (`ModelTests` và `CliIoRegression`) | `Release` (`-DCMAKE_BUILD_TYPE=Release`) | 2 / 2 Passed | `ModelTests`: PASSED (`8.67s`); `CliIoRegression`: PASSED (`8.45s`, 174 / 174 ca gồm `TILE: 25/25`, `FAST: 16/16`, mọi ca hợp lệ khớp từng byte `TAppDecoderStatic`) |
+| `ctest` (`ModelTests` và `CliIoRegression`) | `Debug` + ASan/UBSan/LSan (`-fsanitize=address,undefined`) | 2 / 2 Passed (`ASAN_OK`) | `ModelTests`: PASSED (`203.36s`); `CliIoRegression`: PASSED (`132.07s`, 174 / 174 ca), 0 lỗi sanitizer/UB/leak |
 | [verify_standalone_all_intra.py](../../test/verify_standalone_all_intra.py) | `Release` (`--mode=exact` vs HM 20.0) | 6 / 6 PASS | `str.bin`, `rec.yuv` và `TAppDecoderStatic` khớp từng byte |
 | [verify_hm_matrix.py](../../test/verify_hm_matrix.py) | `Release` (`--mode=exact` vs HM 20.0) | 234 / 234 PASS (+ 1 `EXPECTED_HM_REJECT`) | `CU_TU_MATRIX: 56`, `EDGE_STRESS: 14 (+1 P3-EDGE-06)`, `QP_SWEEP: 52`, `TILES_WPP_SLICE: 16`, `TOOL_FLAGS_96: 96` |
 
@@ -59,23 +59,23 @@ Toàn bộ các lượt đo hiệu năng chạy bằng [benchmark_edabk.py](../.
 | Clip | Cấu hình | QP32 FPS (1T) | ΔFPS vs #6 | QP32 Peak RAM | ΔRAM vs #6 | QP32 Bitrate | QP32 Y-PSNR |
 |---|---|---:|---:|---:|---:|---:|---:|
 | `FourPeople_720p60` | `exact` (`1x1`) | 0.45 | `-0.02` | 37.8 MiB | `-13.1 MiB (-25.7%)` | 11375.7 kbps | 38.409 dB |
-| `FourPeople_720p60` | `fast` (`1x1`) | 1.57 | `-0.08` | **14.9 MiB** | **`-34.3 MiB (-69.7%)`** | 11690.7 kbps | 38.272 dB |
+| `FourPeople_720p60` | `fast` (`1x1`) | 1.57 | `-0.08` | 14.9 MiB | `-34.3 MiB (-69.7%)` | 11690.7 kbps | 38.272 dB |
 | `FourPeople_720p60` | `fast-t2x1-lf1` / `lf0` | 1.60 / 1.52 | `-0.06` / `-0.14` | 14.9 / 15.0 MiB | `-34.1` / `-34.1 MiB` | 11733.7 / 11733.6 kbps | 38.278 / 38.275 dB |
 | `FourPeople_720p60` | `fast-t2x2-lf1` / `lf0` | 1.53 / 1.46 | `-0.13` / `-0.21` | 14.9 / 15.0 MiB | `-34.0` / `-34.2 MiB` | 11825.9 / 11825.3 kbps | 38.274 / 38.263 dB |
 | `KristenAndSara_720p60` | `exact` (`1x1`) | 0.50 | `-0.01` | 37.0 MiB | `-13.3 MiB (-26.4%)` | 8095.6 kbps | 39.424 dB |
-| `KristenAndSara_720p60` | `fast` (`1x1`) | 1.98 | `-0.04` | **14.4 MiB** | **`-34.2 MiB (-70.4%)`** | 8371.7 kbps | 39.342 dB |
+| `KristenAndSara_720p60` | `fast` (`1x1`) | 1.98 | `-0.04` | 14.4 MiB | `-34.2 MiB (-70.4%)` | 8371.7 kbps | 39.342 dB |
 | `KristenAndSara_720p60` | `fast-t2x1-lf1` / `lf0` | 1.91 / 1.84 | `-0.11` / `-0.17` | 14.7 / 14.7 MiB | `-34.2` / `-34.2 MiB` | 8459.1 / 8458.7 kbps | 39.350 / 39.347 dB |
 | `KristenAndSara_720p60` | `fast-t2x2-lf1` / `lf0` | 1.80 / 1.70 | `-0.20` / `-0.31` | 14.7 / 14.8 MiB | `-34.2` / `-33.9 MiB` | 8541.4 / 8540.7 kbps | 39.343 / 39.337 dB |
 | `PedestrianArea_1080p25` | `exact` (`1x1`) | 0.23 | `-0.01` | 75.7 MiB | `-29.2 MiB (-27.8%)` | 5092.2 kbps | 39.359 dB |
-| `PedestrianArea_1080p25` | `fast` (`1x1`) | 0.86 | `-0.03` | **23.9 MiB** | **`-75.0 MiB (-75.8%)`** | 5219.7 kbps | 39.266 dB |
+| `PedestrianArea_1080p25` | `fast` (`1x1`) | 0.86 | `-0.03` | 23.9 MiB | `-75.0 MiB (-75.8%)` | 5219.7 kbps | 39.266 dB |
 | `PedestrianArea_1080p25` | `fast-t2x1-lf1` / `lf0` | 0.83 / 0.82 | `-0.06` / `-0.05` | 23.9 / 23.7 MiB | `-74.9` / `-75.1 MiB` | 5240.6 / 5240.0 kbps | 39.269 / 39.268 dB |
 | `PedestrianArea_1080p25` | `fast-t2x2-lf1` / `lf0` | 0.77 / 0.80 | `-0.12` / `-0.09` | 23.8 / 23.6 MiB | `-75.2` / `-75.4 MiB` | 5275.8 / 5275.4 kbps | 39.268 / 39.263 dB |
 | `Tractor_1080p25` | `exact` (`1x1`) | 0.20 | `-0.01` | 79.8 MiB | `-29.7 MiB (-27.1%)` | 12671.0 kbps | 37.804 dB |
-| `Tractor_1080p25` | `fast` (`1x1`) | 0.54 | `-0.04` | **24.3 MiB** | **`-76.0 MiB (-75.8%)`** | 12778.1 kbps | 37.757 dB |
+| `Tractor_1080p25` | `fast` (`1x1`) | 0.54 | `-0.04` | 24.3 MiB | `-76.0 MiB (-75.8%)` | 12778.1 kbps | 37.757 dB |
 | `Tractor_1080p25` | `fast-t2x1-lf1` / `lf0` | 0.52 / 0.54 | `-0.05` / `-0.03` | 24.4 / 24.3 MiB | `-75.8` / `-76.1 MiB` | 12823.5 / 12823.5 kbps | 37.756 / 37.753 dB |
 | `Tractor_1080p25` | `fast-t2x2-lf1` / `lf0` | 0.50 / 0.53 | `-0.08` / `-0.04` | 24.7 / 24.8 MiB | `-75.7` / `-75.5 MiB` | 12872.6 / 12872.6 kbps | 37.759 / 37.754 dB |
 | `BasketballDrillText_832x480_50` | `exact` (`1x1`) | 0.91 | `-0.05` | 20.3 MiB | `-6.0 MiB (-22.8%)` | 7311.2 kbps | 35.479 dB |
-| `BasketballDrillText_832x480_50` | `fast` (`1x1`) | 2.71 | `-0.13` | **10.6 MiB** | **`-15.0 MiB (-58.6%)`** | 7453.2 kbps | 35.364 dB |
+| `BasketballDrillText_832x480_50` | `fast` (`1x1`) | 2.71 | `-0.13` | 10.6 MiB | `-15.0 MiB (-58.6%)` | 7453.2 kbps | 35.364 dB |
 | `BasketballDrillText_832x480_50` | `fast-t2x1-lf1` / `lf0` | 2.62 / 2.46 | `-0.21` / `-0.38` | 10.7 / 10.6 MiB | `-14.9` / `-14.9 MiB` | 7493.7 / 7494.7 kbps | 35.362 / 35.360 dB |
 | `BasketballDrillText_832x480_50` | `fast-t2x2-lf1` / `lf0` | 2.62 / 2.69 | `-0.20` / `-0.15` | 10.8 / 10.8 MiB | `-14.9` / `-14.9 MiB` | 7557.4 / 7557.7 kbps | 35.362 / 35.356 dB |
 
@@ -83,13 +83,13 @@ Toàn bộ các lượt đo hiệu năng chạy bằng [benchmark_edabk.py](../.
 
 | Clip | TU/CTU | maxTU/CTU | RDOQ/CTU | CABAC_est/CTU | CABAC_estBit/CTU |
 |---|---:|---:|---:|---:|---:|
-| `FourPeople_720p60` | 1027.9 | 2032 | 493.2 | **0.0** | **0.0** |
-| `KristenAndSara_720p60` | 789.8 | 2028 | 370.6 | **0.0** | **0.0** |
-| `PedestrianArea_1080p25` | 944.9 | 2000 | 361.9 | **0.0** | **0.0** |
-| `Tractor_1080p25` | 1592.0 | 2028 | 905.2 | **0.0** | **0.0** |
-| `BasketballDrillText_832x480_50` | 1338.1 | 2088 | 755.8 | **0.0** | **0.0** |
+| `FourPeople_720p60` | 1027.9 | 2032 | 493.2 | 0.0 | 0.0 |
+| `KristenAndSara_720p60` | 789.8 | 2028 | 370.6 | 0.0 | 0.0 |
+| `PedestrianArea_1080p25` | 944.9 | 2000 | 361.9 | 0.0 | 0.0 |
+| `Tractor_1080p25` | 1592.0 | 2028 | 905.2 | 0.0 | 0.0 |
+| `BasketballDrillText_832x480_50` | 1338.1 | 2088 | 755.8 | 0.0 | 0.0 |
 
 ### Nhận xét rút ra
-- **Giảm RAM đỉnh rất mạnh và ổn định theo độ phân giải:** 1080p trên `--mode=fast` giảm từ ~99-100 MiB xuống còn ~23.6-24.8 MiB (giảm **75-76%**); 720p giảm từ ~49 MiB xuống ~14.4-15.0 MiB (giảm **~70%**); phần bộ nhớ còn lại chủ yếu là `orgFrame` đầu vào + `outRecPic` `recPlanes` và nhị phân tiến trình.
-- **Bảo toàn 100% đường cong BD-rate (`ΔBD = 0.00%`) dưới trần `NFR-02`:** Tất cả 10 tổ hợp (`1x1`, `2x1-lf1/0`, `2x2-lf1/0` trên `quick_9f` và `screen_content_9f`) giữ nguyên từng thập phân BD-rate (`+4.28%` -> `+5.50%` trên `quick_9f` dưới trần `+8.0%..+8.5%`; `+4.67%` -> `+6.06%` trên `screen_content_9f` dưới trần `+9.0%`) và giải mã khớp từng byte với `TAppDecoderStatic`.
-- **Sẵn sàng kiến trúc 1-pass cho FPGA ZCU104:** Dữ liệu RDO, Deblocking, quyết định SAO cố định điểm và ghi bitstream CABAC đều hoàn tất trong đúng 1 lượt quét CTU bằng các line buffer có cận trên cố định.
+- Giảm RAM đỉnh rất mạnh và ổn định theo độ phân giải: 1080p trên `--mode=fast` giảm từ ~99-100 MiB xuống còn ~23.6-24.8 MiB (giảm 75-76%); 720p giảm từ ~49 MiB xuống ~14.4-15.0 MiB (giảm ~70%); phần bộ nhớ còn lại chủ yếu là `orgFrame` đầu vào + `outRecPic` `recPlanes` và nhị phân tiến trình.
+- Giữ nguyên 100% đường cong BD-rate (`ΔBD = 0.00%`) dưới trần `NFR-02`: Tất cả 10 tổ hợp (`1x1`, `2x1-lf1/0`, `2x2-lf1/0` trên `quick_9f` và `screen_content_9f`) giữ nguyên từng thập phân BD-rate (`+4.28%` -> `+5.50%` trên `quick_9f` dưới trần `+8.0%..+8.5%`; `+4.67%` -> `+6.06%` trên `screen_content_9f` dưới trần `+9.0%`) và giải mã khớp từng byte với `TAppDecoderStatic`.
+- Sẵn sàng kiến trúc 1-pass cho FPGA ZCU104: Dữ liệu RDO, Deblocking, quyết định SAO cố định điểm và ghi bitstream CABAC đều hoàn tất trong đúng 1 lượt quét CTU bằng các line buffer có cận trên cố định.

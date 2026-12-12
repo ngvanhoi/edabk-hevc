@@ -267,6 +267,12 @@ void CtuStreamPipeline::resetFrameLineBuffers()
   {
     for (size_t s = 0; s < m_dbfTileSeamDeferredHor.size(); ++s)
     {
+      for (UInt c = 0; c < MAX_NUM_COMPONENT; ++c)
+      {
+        std::fill(m_dbfTileSeamCols[s][c].begin(), m_dbfTileSeamCols[s][c].end(), Pel(0));
+        std::fill(m_saoTileSeamCols[s][c].begin(), m_saoTileSeamCols[s][c].end(), Pel(0));
+      }
+      std::fill(m_dbfTileSeamLeftMeta[s].begin(), m_dbfTileSeamLeftMeta[s].end(), SeamCuMeta{});
       for (auto& v : m_dbfTileSeamDeferredHor[s])
       {
         v.clear();
