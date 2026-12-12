@@ -76,4 +76,4 @@
 Tag `gen2-all-intra-ip` chốt mốc Gen 2 và đóng Milestone `M2`.
 
 - Luồng FPGA (`M3` / `#15–#19`): đối chiếu trực tiếp tag `gen2-all-intra-ip` để hoàn thiện đặc tả giao diện `ARM-PL/DDR`, bộ golden test vector 6 khối, và triển khai các khối RTL (`CABAC`, `2D Transform/Quant`, `IntraPrediction`, `DBF(-4,-4)`, `SAO(-5,-5)`).
-- Luồng tối ưu tiếp nối (`Gen 2.1`): dùng [`docs/reports/data/gen2-full90f-results.json`](./data/gen2-full90f-results.json) làm baseline đối chứng A/B để tối ưu tải RMD (`SATD samples/CTU`), phá vòng phản hồi tái tạo/MPM cho `PreI`, và tách rõ kiến trúc `PreI/PosI` trước khi gắn tag `gen2.1-rmd-opt`.
+- Luồng tối ưu tiếp nối (`Gen 2.1`): dùng [`docs/reports/data/gen2-full90f-results.json`](./data/gen2-full90f-results.json) làm baseline đối chứng A/B để tối ưu tải RMD (`SATD samples/CTU`), phá vòng phản hồi tái tạo/MPM cho `IntraPreAnalysis`, và tách rõ kiến trúc 2 tầng `IntraPreAnalysis` / `IntraRdoSearch` trước khi gắn tag `gen2.1-rmd-opt`.
