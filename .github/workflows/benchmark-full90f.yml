@@ -19,12 +19,12 @@ on:
         default: '22,27,32,37'
         type: string
       presets:
-        description: Comma-separated libx265 presets (e.g. ultrafast,medium,slow,veryslow or include placebo)
+        description: Comma-separated x265 presets (e.g. ultrafast,medium,slow,veryslow or include placebo)
         required: true
         default: 'ultrafast,medium,slow,veryslow'
         type: string
       no_x265:
-        description: Skip libx265 reference runs (reuses anchor_json if provided)
+        description: Skip x265 reference runs (reuses anchor_json if provided)
         required: true
         default: false
         type: boolean
@@ -88,8 +88,9 @@ jobs:
       - name: Install build & media dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ ffmpeg time python3
-          ffmpeg -encoders 2>/dev/null | grep -q libx265
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ x265 ffmpeg time python3
+          command -v x265
+          x265 --version
           test -x /usr/bin/time
 
       - name: Build edabk-hevc Release (clean, bench counters OFF)
@@ -160,6 +161,7 @@ jobs:
             echo "runner_os=$(uname -a)"
             lscpu | grep -E "Model name|Architecture|CPU\(s\)|Thread|Core|Socket" || true
             g++ --version | head -n 1
+            x265 --version 2>&1 | head -n 3
             ffmpeg -version | head -n 2
           } > "env_${{ matrix.clip.name }}.txt"
           cat "env_${{ matrix.clip.name }}.txt"
@@ -216,6 +218,12 @@ jobs:
           enable_stats = os.environ["INPUT_ENABLE_STATS"].lower() == "true"
           no_x265 = os.environ["INPUT_NO_X265"].lower() == "true"
           modes = os.environ["INPUT_MODES"].strip()
+          mode_list = [m.strip().lower() for m in modes.split(",") if m.strip()]
+          if len(configs) > 1 and not anchor_arg and "exact" not in mode_list:
+              raise SystemExit(
+                  "ERROR: Multi-tile benchmark requires 'exact' in inputs.modes or a non-empty inputs.anchor_json "
+                  "so all tile configs share a single BD-rate anchor"
+              )
           qps = os.environ["INPUT_QPS"].strip()
           presets = os.environ["INPUT_PRESETS"].strip()
 
@@ -247,10 +255,8 @@ jobs:
                       cmd.extend(["--anchor-json", anchor_arg])
               else:
                   cmd.extend(["--modes", "fast", "--no-x265"])
-                  mode_list = [m.strip().lower() for m in modes.split(",") if m.strip()]
-                  anchor_for_tile = anchor_arg if anchor_arg else (f"profile_0_{configs[0]}.json" if "exact" in mode_list else "")
-                  if anchor_for_tile:
-                      cmd.extend(["--anchor-json", anchor_for_tile])
+                  anchor_for_tile = anchor_arg if anchor_arg else f"profile_0_{configs[0]}.json"
+                  cmd.extend(["--anchor-json", anchor_for_tile])
 
               if extra_args:
                   cmd.append(f"--extra-args={extra_args}")
@@ -272,20 +278,31 @@ jobs:
                       "modes": pdata["modes"],
                       "qps": pdata["qps"],
                       "tile_configs": configs,
+                      "cfg_sha256": pdata.get("cfg_sha256"),
                       "x265_info": pdata.get("x265_info"),
+                      "x265_runner": pdata.get("x265_runner"),
+                      "x265_recon": pdata.get("x265_recon"),
                       "clips": {cname: pclip},
                   }
               else:
                   dst_clip = merged["clips"][cname]
+                  if pclip.get("anchor_label") != dst_clip.get("anchor_label"):
+                      raise SystemExit(
+                          f"ERROR: Inconsistent anchor_label for clip '{cname}' profile '{prof}': "
+                          f"expected '{dst_clip.get('anchor_label')}', got '{pclip.get('anchor_label')}'"
+                      )
+                  newly_added = set()
                   for k, v in pclip["configs"].items():
                       if k not in dst_clip["configs"]:
                           dst_clip["configs"][k] = v
+                          newly_added.add(k)
                   for k, v in pclip.get("bdrate_vs_edabk", {}).items():
                       dst_clip["bdrate_vs_edabk"][k] = v
                   if "reused_configs" in pclip:
                       existing = set(dst_clip.get("reused_configs", []))
-                      existing.update(pclip["reused_configs"])
-                      dst_clip["reused_configs"] = sorted(existing)
+                      existing.update(k for k in pclip["reused_configs"] if k in newly_added)
+                      if existing:
+                          dst_clip["reused_configs"] = sorted(existing)
 
               lines = prof_md.read_text(encoding="utf-8").splitlines()
               if not md_parts:
@@ -341,11 +358,16 @@ jobs:
               "modes": [],
               "tile_configs": [],
               "qps": [],
+              "anchor_label": None,
+              "cfg_sha256": None,
               "x265_info": None,
+              "x265_runner": None,
+              "x265_recon": None,
               "clips": {},
               "summary": {"avg_bdrate_vs_edabk": {}},
               "runner_env": {},
           }
+          anchor_labels = []
           bd_accum = {}
           md_rows = []
 
@@ -358,8 +380,14 @@ jobs:
                   merged["modes"] = data["modes"]
                   merged["tile_configs"] = data.get("tile_configs", [])
                   merged["qps"] = data["qps"]
+              if merged["cfg_sha256"] is None and "cfg_sha256" in data:
+                  merged["cfg_sha256"] = data["cfg_sha256"]
               if merged["x265_info"] is None and "x265_info" in data:
                   merged["x265_info"] = data["x265_info"]
+              if merged["x265_runner"] is None and "x265_runner" in data:
+                  merged["x265_runner"] = data["x265_runner"]
+              if merged["x265_recon"] is None and "x265_recon" in data:
+                  merged["x265_recon"] = data["x265_recon"]
               clip_res = data["clips"][cname]
               merged["clips"][cname] = clip_res
 
@@ -371,14 +399,19 @@ jobs:
                   if bd.get("bd_rate_y_pct") is not None and bd.get("bd_rate_yuv_pct") is not None:
                       bd_accum.setdefault(label, []).append((bd["bd_rate_y_pct"], bd["bd_rate_yuv_pct"]))
 
-              anchor_label = (
-                  "edabk-exact (1T)"
-                  if "edabk-exact (1T)" in clip_res["configs"]
-                  else f"edabk-{merged['modes'][0]} (1T)"
-              )
+              anchor_label = clip_res.get("anchor_label")
+              if not anchor_label:
+                  raise SystemExit(f"ERROR: Missing anchor_label for clip '{cname}' in {jpath}")
+              if anchor_label not in anchor_labels:
+                  anchor_labels.append(anchor_label)
+              reused_set = set(clip_res.get("reused_configs", []))
               for label, runs in clip_res["configs"].items():
                   r32 = next((r for r in runs if r["qp"] == 32), runs[0])
                   bd = clip_res.get("bdrate_vs_edabk", {}).get(label)
+                  is_reused = label in reused_set
+                  label_col = f"`{label}` (reused)" if is_reused else f"`{label}`"
+                  fps_s = "—" if is_reused else f"{r32['fps']:.2f}"
+                  ram_s = "—" if is_reused else f"{r32['peak_mib']:.1f}"
                   if label == anchor_label:
                       bdy_s, bdyuv_s = "+0.00%", "+0.00%"
                   elif bd and bd.get("bd_rate_y_pct") is not None:
@@ -393,12 +426,17 @@ jobs:
                   cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
                   ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
                   md_rows.append(
-                      f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bdy_s} | {bdyuv_s} | {tu_s} | {max_tu_s} | {cb_s} | {ceb_s} |"
+                      f"| `{cname}` | {label_col} | {fps_s} | {ram_s} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bdy_s} | {bdyuv_s} | {tu_s} | {max_tu_s} | {cb_s} | {ceb_s} |"
                   )
+
+          if len(anchor_labels) != 1:
+              raise SystemExit(f"ERROR: Inconsistent anchor_label across clips: {anchor_labels}")
+          anchor_desc = anchor_labels[0]
+          merged["anchor_label"] = anchor_desc
 
           avg_lines = [
               "",
-              "## Average BD-rate vs Anchor",
+              f"## Average BD-rate vs {anchor_desc}",
               "",
               "| Config | Avg BD-rate Y | Avg BD-rate YUV | Clips |",
               "|---|---:|---:|---:|",
@@ -414,6 +452,8 @@ jobs:
 
           md_lines = [
               f"# Full 90f Benchmark Report (`{merged['commit_sha'][:7]}`)",
+              "",
+              f"Anchor: `{anchor_desc}`",
               "",
               "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y | BD-rate YUV | avg TU/CTU | max TU/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
               "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
