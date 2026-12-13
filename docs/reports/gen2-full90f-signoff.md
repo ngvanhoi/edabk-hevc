@@ -1,5 +1,11 @@
 # Báo cáo nghiệm thu Gen 2 (`M2`) All-Intra FPGA Golden Model trên `full_90f`
 
+> [!NOTE]
+> **Đính chính đối chứng `libx265` và dữ liệu tái sử dụng (giữ nguyên bảng số liệu lịch sử của tag `gen2-all-intra-ip`):**
+> - Các dòng `x265-*` trong bảng lịch sử này được tái sử dụng từ Gen 1 qua `ffmpeg -c:v libx265` khi chưa tắt SEI mặc định (`info=1`) và chưa tách overhead `ffmpeg` (`+45` đến `+50 MiB`), nên các nhận xét lịch sử so sánh `"~12% RAM của x265-slow"` và `"vượt x265-slow (+8.22%)"` không còn hiệu lực.
+> - Dòng `edabk-exact (1T)` trong bảng dưới đây tái sử dụng đường RD lịch sử từ Gen 1 ([`gen1-full90f-results.json`](./data/gen1-full90f-results.json)); phần FPS và RAM của nó thuộc phiên chạy Gen 1.
+> - Kết quả đo mới 100% trên cùng runner bằng `x265` CLI (`--no-info --recon`) tại [gen2-baseline-x265cli-full90f.md](./gen2-baseline-x265cli-full90f.md) ghi nhận `edabk-fast` (`1x1`, `2x1-lf0`, `2x2-lf0`) vượt `x265-medium` (`+5.63%` BD-Y / `+5.58%` BD-YUV), và Peak RAM gọn hơn `x265` CLI khoảng `2.8x` ở 720p (`14.8–15.2` vs `41.3–43.1 MiB`) và `3.1–3.2x` ở 1080p (`24.5–25.1` vs `77.6–79.3 MiB`).
+
 ## 1. Thông tin phiên đo và môi trường
 
 | Hạng mục | Giá trị |

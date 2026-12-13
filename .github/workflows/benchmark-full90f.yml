@@ -31,7 +31,7 @@ on:
       anchor_json:
         description: Repo-relative anchor JSON path to reuse exact/x265 results (empty disables)
         required: false
-        default: 'docs/reports/data/gen1-full90f-results.json'
+        default: 'docs/reports/data/gen2-baseline-full90f-results.json'
         type: string
       enable_stats:
         description: Run EDABK_ENABLE_BENCH_COUNTERS=ON EncApp at QP 32 for HW stats
