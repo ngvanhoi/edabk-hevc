@@ -1,5 +1,9 @@
 # Báo cáo nghiệm thu Gen 1 (`M1`) All-Intra Golden Model trên `full_90f`
 
+> [!NOTE]
+> **Đính chính đối chứng `libx265` (giữ nguyên bảng số liệu lịch sử của tag `gen1-golden-model`):**
+> Các dòng `x265-*` trong bảng dưới đây được chạy qua `ffmpeg -c:v libx265` với cấu hình SEI mặc định (`info=1`), nên mỗi frame gánh thêm metadata `user_data_unregistered` (~`2,3 KB/frame`, tương đương `+7%` đến `+8%` BD-rate) và Peak RSS cộng thêm overhead của tiến trình `ffmpeg` (`+45` đến `+50 MiB`). Vì vậy, nhận xét so sánh `edabk-fast` với `x265-slow` trong tài liệu lịch sử này không còn hiệu lực. Theo phép đo hiệu chỉnh bằng `x265` CLI (`--no-info --recon`, mọi encoder của từng clip chạy trên cùng runner trong 4 job tách biệt tại [gen2-baseline-x265cli-full90f.md](./gen2-baseline-x265cli-full90f.md)), `x265-slow (1T)` đạt `+0.41%` BD-Y / `+1.41%` BD-YUV (`42.6–79.3 MiB`) còn `x265-medium (1T)` đạt `+5.63%` BD-Y / `+5.58%` BD-YUV (`42.6–79.2 MiB`), do đó mục tiêu cạnh tranh với `x265-slow` trong `NFR-02` hiện chưa đạt. Số liệu `edabk-exact` và `edabk-fast` của Gen 1 vẫn giữ nguyên giá trị gốc.
+
 ## 1. Thông tin phiên đo và môi trường
 
 | Hạng mục | Giá trị |

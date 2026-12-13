@@ -280,6 +280,32 @@ class BenchmarkUtilsTest(unittest.TestCase):
             )
         )
 
+    def test_gen2_baseline_anchor_allows_exact_and_x265_cli_reuse(self):
+        gen2_base_path = EDABK_ROOT / "docs/reports/data/gen2-baseline-full90f-results.json"
+        if not gen2_base_path.is_file():
+            self.skipTest("gen2-baseline-full90f-results.json not present")
+        gen2_base = json.loads(gen2_base_path.read_text(encoding="utf-8"))
+        entries = [
+            {
+                "name": cname,
+                "width": cdata["width"],
+                "height": cdata["height"],
+                "fps": cdata["fps"],
+                "frames": cdata["frames"],
+                "sha256": cdata.get("sha256"),
+            }
+            for cname, cdata in gen2_base["clips"].items()
+        ]
+        qps = [22, 27, 32, 37]
+        self.assertIsNotNone(bm.load_anchor_json(gen2_base_path, "full_90f", entries, require_exact_qps=qps))
+        for cdata in gen2_base["clips"].values():
+            self.assertIsNotNone(bm.find_reusable_runs(cdata, "edabk-exact (1T)", qps, require_valid_metrics=True))
+            for preset in ("ultrafast", "medium", "slow", "veryslow"):
+                self.assertIsNotNone(
+                    bm.find_reusable_runs(cdata, f"x265-{preset} (1T)", qps, **bm.X265_REUSE_CHECKS)
+                )
+            self.assertIsNotNone(bm.find_reusable_runs(cdata, "x265-medium (MT)", [32], **bm.X265_REUSE_CHECKS))
+
     def test_ci_style_merge_preserves_x265_metadata(self):
         prof0 = {
             "dataset_set": "full_90f",
