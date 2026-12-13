@@ -17,8 +17,15 @@ Lý do phát triển soft-IP FPGA bên cạnh khối cứng AMD VCU và GPU NVEN
 
 ## 2. Kết luận thiết kế từ mốc chuẩn Gen 2 (`x265` CLI)
 
-Trên [tệp kết quả `full_90f` chuẩn](reports/data/gen2-baseline-full90f-results.json) (4 chuỗi 90 frame, QP `{22, 27, 32, 37}`, đo mới 100% trên cùng runner, mốc `exact = 0,00%`):
-- **Hiệu quả nén của Gen 2 `edabk-fast`:** `+4,27%` BD-Y (`+3,33%` BD-YUV) với 1 tile (`1×1`), `+4,75%` (`+3,83%`) với 2 tile độc lập (`2×1-lf0`), và `+5,47%` (`+4,55%`) với 4 tile độc lập (`2×2-lf0`). Cả 3 cấu hình đều vượt `x265-medium` (`+5,63%` BD-Y / `+5,58%` BD-YUV); riêng `2×2-lf0` còn dư `0,16` điểm phần trăm BD-Y (`1,03` điểm phần trăm BD-YUV) trước pha cắt tỉa RMD ở Gen 2.1.
+Trên [tệp kết quả `full_90f` chuẩn](reports/data/gen2-baseline-full90f-results.json) (4 chuỗi 90 frame, QP `{22, 27, 32, 37}`, trong mỗi clip toàn bộ encoder được đo mới trên cùng runner còn 4 clip chạy trong 4 job CI riêng biệt, mốc `exact = 0,00%`):
+- **Hiệu quả nén của Gen 2 `edabk-fast`:** `+4,27%` BD-Y (`+3,33%` BD-YUV) với 1 tile (`1×1`), `+4,75%` (`+3,83%`) với 2 tile độc lập (`2×1-lf0`), và `+5,47%` (`+4,55%`) với 4 tile độc lập (`2×2-lf0`). Theo `NFR-02`, các cấu hình này đạt ngưỡng trần so với HM 20.0 (`<= +8,0%..+8,5%`), nhưng **mục tiêu cạnh tranh với `x265-slow` hiện chưa đạt** (`+3,84%` đến `+5,05%` BD-Y trực tiếp). Riêng khi so với `x265-medium`, `edabk-fast` chỉ thấp hơn khi xét **trung bình 4 clip** (`-1,25%` đến `-0,13%` BD-Y trực tiếp), còn theo từng chuỗi vẫn cao hơn trên `FourPeople` (`+0,36%..+1,54%` BD-Y) và trên `KristenAndSara` ở 2–4 tile (`+0,57%..+1,50%` BD-Y):
+
+| Config (`edabk-fast`, `1T`) | vs `x265-medium (1T)` (TB 4 clip Y / YUV) | vs `x265-slow (1T)` (TB 4 clip Y / YUV) |
+|---|---:|---:|
+| `edabk-fast (1T)` (`1×1`) | **`-1,25% / -2,12%`** | **`+3,84% / +1,88%`** |
+| `edabk-fast-t2x1-lf0 (1T)` (`2×1`) | **`-0,80% / -1,64%`** | **`+4,32% / +2,38%`** |
+| `edabk-fast-t2x2-lf0 (1T)` (`2×2`) | **`-0,13% / -0,96%`** | **`+5,05% / +3,10%`** |
+
 - **Bộ nhớ đỉnh thực tế:** `14,8–15,2 MiB` ở `720p` và `24,5–25,1 MiB` ở `1080p`, gọn hơn `x265` CLI (`41,3–43,1 MiB` và `77,6–79,3 MiB`, 1T) khoảng `2,8×` ở `720p` và `3,1–3,2×` ở `1080p`.
 - **Tải phần cứng nền (`#28`, `QP = 32`):** `edabk-fast` giảm lượng TU xuống còn `791–1.595` khối/CTU (`max = 2.040`, `TU_pels/CTU = 59,4K–82,1K`), nhưng `max SATD_pels/CTU` vẫn chạm trần `716.800` bằng `edabk-exact`. Vì vậy trọng tâm của Gen 2.1 (`#29 -> #31 -> #32`) là cắt số mode Intra đánh giá ở RMD và tách tầng `IntraPreAnalysis` khỏi dữ liệu tái tạo/MPM của `IntraRdoSearch` (giữ mặc định 1-pass `SATD`), đồng thời dùng số phân bố kích thước TU (`4×4 / 8×8 / 16×16 / 32×32`) cho `#17` (Transform/Quant) và `#16` (CABAC).
 
@@ -26,10 +33,10 @@ Trên [tệp kết quả `full_90f` chuẩn](reports/data/gen2-baseline-full90f-
 
 Các chỉ tiêu dưới đây cụ thể hóa `NFR-02`, `NFR-03` và `HW-03` trong [docs/PROJECT_SPEC.md](PROJECT_SPEC.md) cho giai đoạn Gen 2.1 và `M3` (các thông số phần cứng phải được xác nhận lại sau tổng hợp và Place & Route trên Vivado):
 
-- **Hiệu quả nén (3 tầng mục tiêu):**
-  1. **Ngưỡng bắt buộc (`NFR-02`):** `<= +8,0%..+8,5%` BD-Y trên 4 chuỗi tự nhiên (2–4 tiles) và `<= +9,0%` trên Screen Content Class F (`BasketballDrillText`), với 100% bitstream giải mã qua HM 20.0 `TAppDecoderStatic` khớp từng byte `rec.yuv`.
-  2. **Mục tiêu cạnh tranh ngắn hạn (Gen 2.1):** giữ `2×1-lf0` ở mức `<= +6%` BD-Y so với `exact` trên `full_90f` và giữ mức ngang hoặc tốt hơn `x265-medium` (`+5,63%` BD-Y / `+5,58%` BD-YUV).
-  3. **Mục tiêu nghiên cứu dài hạn:** thu hẹp dần khoảng cách BD-rate tiến tới `x265-slow` (`+0,41%` BD-Y / `+1,41%` BD-YUV).
+- **Hiệu quả nén (đồng bộ `NFR-02`):**
+  1. **Ngưỡng BD-Y so với HM 20.0 (`NFR-02`, đang đạt):** `<= +8,0%..+8,5%` trên 4 chuỗi tự nhiên (2–4 tiles) và `<= +9,0%` trên Screen Content Class F (`BasketballDrillText`), với 100% bitstream giải mã qua HM 20.0 `TAppDecoderStatic` khớp từng byte `rec.yuv`.
+  2. **Mục tiêu ngắn hạn (Gen 2.1):** giữ `2×1-lf0` ở mức `<= +6%` BD-Y so với `exact` trên `full_90f` và giữ mức BD-rate trung bình 4 clip tốt hơn `x265-medium` (`+5,63%` BD-Y / `+5,58%` BD-YUV).
+  3. **Mục tiêu cạnh tranh theo `NFR-02` (`x265-slow`, hiện chưa đạt):** mốc Gen 2 hiện cách `x265-slow` `+3,84%` đến `+5,05%` BD-Y trực tiếp (`+1,88%` đến `+3,10%` BD-YUV), tiếp tục được giữ làm mục tiêu nghiên cứu dài hạn sau Gen 2.1.
 
 - **Thông lượng và ngân sách chu kỳ:**
   - Ảnh `3840×2160` (`CTU 64×64`) có `60 × 34 = 2.040 CTU/khung hình` (`1.020 CTU/nhân` với 2 tile, `510 CTU/nhân` với 4 tile). Kiểm chứng tuần tự từ `1080p60` (1 nhân) lên `4K` ở `250 MHz`.
@@ -43,6 +50,6 @@ Các chỉ tiêu dưới đây cụ thể hóa `NFR-02`, `NFR-03` và `HW-03` tr
     - **Cấu hình 4 nhân:** mức `65.000 LUT/nhân` vượt quá giới hạn `75%` của ZU7EV (~`172.800 LUT` toàn hệ thống), nên khi nhân rộng lên 4 nhân bắt buộc phải tối ưu kiến trúc RTL để đưa diện tích mỗi nhân về khoảng `35.000–38.000 LUT` (xác nhận sau tổng hợp và Place & Route ở `M3`).
 
 - **Độ trễ dưới `1 ms` và phụ thuộc Slice Header:**
-  - **Ràng buộc hiện tại của `CtuStreamPipeline` và `VLCWriter`:** Khi nhiều Tile nằm chung một Slice, `VLCWriter::codeSliceHeader` cần trước trường `substreamSizes` để ghi `entry_point_offset_minus1`, nên phải xử lý xong gần như cả khung hình trước khi phát được header slice (độ trễ đầu ra tiệm cận 1 chu kỳ khung hình, tức `16,67 ms` ở `4K60`).
-  - **Cách đo và đường đạt `< 1 ms`:** Độ trễ được đo từ **mẫu đầu tiên của hàng CTU 0 đến byte đầu tiên của dữ liệu CTU thực sự** trong gói NAL slice đầu tiên (tính đủ phần header đầu khung, không chỉ đo tới header NAL). Để loại bỏ phụ thuộc `entry_point_offset_minus1`, đường phần cứng độ trễ thấp cần đặt **1 Slice độc lập cho mỗi Tile** (`--SliceMode=3 --SliceArgument=1`, `num_entry_point_offsets=0`) hoặc nghiên cứu chia Slice theo hàng CTU / Tile ngang (đánh giá thêm chi phí header và tác động BD-rate ở `M3`).
+  - **Ràng buộc hiện tại của `CtuStreamPipeline` và `VLCWriter`:** Khi nhiều Tile nằm chung một Slice (hoặc khi bật WPP), `VLCWriter::codeSliceHeader` cần trước trường `substreamSizes` để ghi `entry_point_offset_minus1`, nên phải xử lý xong gần như cả khung hình trước khi phát được header slice (độ trễ đầu ra tiệm cận 1 chu kỳ khung hình, tức `16,67 ms` ở `4K60`).
+  - **Điều kiện đạt `< 1 ms` trên RTL:** Độ trễ được đo từ **mẫu đầu tiên của hàng CTU 0 đến byte đầu tiên của dữ liệu CTU thực sự** trong gói NAL slice đầu tiên (tính đủ phần header đầu khung, không chỉ đo tới header NAL). Việc đặt **1 Slice độc lập cho mỗi Tile** (`--SliceMode=3 --SliceArgument=1`, `num_entry_point_offsets=0`) chỉ loại bỏ được phụ thuộc `entry_point_offset_minus1` ở mức cú pháp bitstream **khi tắt WPP (`WaveFrontSynchro=0`)**; để thực sự đạt độ trễ dưới `1 ms`, thiết kế RTL ở `M3` còn phải hỗ trợ **phát Slice Header và đẩy byte CABAC streaming ngay khi CTU đầu tiên hoàn tất** thay vì đệm cả slice, đồng thời nghiên cứu thêm phương án chia Slice theo hàng CTU / Tile ngang và đánh giá lại BD-rate.
   - Phân biệt rõ hai kịch bản nạp đầu vào: nạp burst qua DDR DMA và streaming trực tiếp theo dòng quét video (riêng thời gian thu đủ 64 hàng pixel đầu tiên ở `4K60` đã mất ~`0,494 ms`). Mục tiêu công suất toàn bo mạch là `10–15 W` khi chạy `4K60`.

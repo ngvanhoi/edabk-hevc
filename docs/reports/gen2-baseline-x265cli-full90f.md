@@ -5,12 +5,12 @@
 | Hạng mục | Giá trị |
 |---|---|
 | Mốc tham chiếu | Baseline chuẩn sau PR `#33` (`#28`) và PR `#35` (`x265` CLI, `--recon`, `--no-info`) |
-| Commit đo đạc | `f8df94a` (`main`, giữ nguyên bitstream Gen 2 `gen2-all-intra-ip` `e6ea55c` từng byte) |
-| GitHub Actions Run | [`49076775147`](https://github.com/ngvanhoi/edabk-hevc/actions/runs/49076775147) (workflow `benchmark-full90f.yml`, 4 job song song và `aggregate`) |
+| Commit đo đạc | `f8df94a` (`main`; PR `#33` của `#28` đã đối chứng `26/26` ca byte-exact cả `str.bin` lẫn `rec.yuv` với `gen2-all-intra-ip` `e6ea55c` trên `quick_9f` + `screen_content_9f` + padding tại [issue-28-rmd-tu-counters-orig-view.md](./issue-28-rmd-tu-counters-orig-view.md); trên `full_90f`, `48/48` lượt `edabk-fast` khớp `0` sai lệch về số byte, bitrate, `Y-PSNR` và `YUV-PSNR` so với [`gen2-full90f-results.json`](./data/gen2-full90f-results.json)) |
+| GitHub Actions Run | [`49076775147`](https://github.com/ngvanhoi/edabk-hevc/actions/runs/49076775147) (workflow `benchmark-full90f.yml`, 4 job riêng theo từng clip và `aggregate`) |
 | Môi trường runner | `ubuntu-latest` (`AMD EPYC 9V74`, 4 vCPU, `g++ 15.2.0`, `x265 4.1+1-1d117be` AVX2, `ffmpeg 8.0.1`) |
 | Cấu hình mã hóa | All-Intra Main 8-bit 4:2:0 (`cfg_sha256`: `9298b709...76a74f862b`), `EDABK_ENABLE_BENCH_COUNTERS=OFF` cho thời gian/RAM và `ON` (`--stats-qps 32`) cho chỉ số tải phần cứng |
 | Cấu hình `x265` CLI | `--tune psnr --aq-mode 0 --ipratio 1.0 --keyint 1 --min-keyint 1 --repeat-headers --no-info --recon` (`x265_info=False`, `x265_runner="x265-cli"`, `x265_recon=True`) |
-| Bộ dữ liệu | `full_90f`: 4 clip × 90 frame × 4 QP (`22, 27, 32, 37`), `reused=None` (đo mới 100% toàn bộ `edabk-exact`, `edabk-fast` 3 cấu hình Tile và 4 preset `x265` CLI + `MT`) |
+| Bộ dữ liệu và phạm vi chạy | `full_90f`: 4 clip × 90 frame × 4 QP (`22, 27, 32, 37`), `reused=None`; trong phạm vi từng clip, mọi encoder (`edabk-exact`, `edabk-fast` 3 cấu hình Tile, 4 preset `x265` CLI + `MT`) chạy mới trên cùng runner, còn 4 clip chạy ở 4 job song song tách biệt |
 | Giải mã đối chứng | HM 20.0 `TAppDecoderStatic` (`ecca89f`), kiểm tra đủ kích thước `rec.yuv` và khớp 100% từng byte `rec.yuv` trên toàn bộ `11.880` frame |
 | Dữ liệu JSON gốc | [`docs/reports/data/gen2-baseline-full90f-results.json`](./data/gen2-baseline-full90f-results.json) |
 
@@ -72,6 +72,17 @@ Anchor BD-rate: `edabk-exact (1T)` (`0.00%`).
 
 Tham chiếu đa luồng ở `QP = 32`: `x265-medium (MT)` đạt `11.18–16.64 FPS` (`65.5–65.6 MiB`) ở 720p và `3.51–4.86 FPS` (`113.7–114.3 MiB`) ở 1080p.
 
+### Bảng BD-rate tính trực tiếp với anchor `x265-medium (1T)` và `x265-slow (1T)`
+
+| Config (`edabk-fast`, `1T`) | Anchor tham chiếu (`0.00%`) | `FourPeople` (Y / YUV) | `KristenAndSara` (Y / YUV) | `PedestrianArea` (Y / YUV) | `Tractor` (Y / YUV) | Trung bình 4 clip (Y / YUV) |
+|---|---|---:|---:|---:|---:|---:|
+| `edabk-fast (1T)` (`1x1`) | `x265-medium (1T)` | `+0.36% / -1.03%` | `-0.28% / -1.40%` | `-1.11% / -2.82%` | `-3.98% / -3.22%` | **`-1.25% / -2.12%`** |
+| `edabk-fast-t2x1-lf0 (1T)` (`2x1`) | `x265-medium (1T)` | `+0.74% / -0.63%` | `+0.57% / -0.46%` | `-0.85% / -2.57%` | `-3.67% / -2.90%` | **`-0.80% / -1.64%`** |
+| `edabk-fast-t2x2-lf0 (1T)` (`2x2`) | `x265-medium (1T)` | `+1.54% / +0.17%` | `+1.50% / +0.51%` | `-0.20% / -1.93%` | `-3.34% / -2.58%` | **`-0.13% / -0.96%`** |
+| `edabk-fast (1T)` (`1x1`) | `x265-slow (1T)` | `+4.20% / +1.83%` | `+4.03% / +1.93%` | `+4.76% / +1.72%` | `+2.38% / +2.04%` | **`+3.84% / +1.88%`** |
+| `edabk-fast-t2x1-lf0 (1T)` (`2x1`) | `x265-slow (1T)` | `+4.60% / +2.24%` | `+4.94% / +2.91%` | `+5.04% / +1.99%` | `+2.72% / +2.38%` | **`+4.32% / +2.38%`** |
+| `edabk-fast-t2x2-lf0 (1T)` (`2x2`) | `x265-slow (1T)` | `+5.45% / +3.07%` | `+5.92% / +3.91%` | `+5.74% / +2.67%` | `+3.09% / +2.74%` | **`+5.05% / +3.10%`** |
+
 ## 4. Tải tính toán phần cứng (`#28`, `QP = 32`)
 
 | Clip | Config | `RMD/CTU` | `SATD_pels/CTU` (avg / max) | `TU/CTU` (avg / max) | `TU_pels/CTU` (avg / max) | `TU/CTU` theo kích thước (`4×4 / 8×8 / 16×16 / 32×32`) |
@@ -95,8 +106,10 @@ Tham chiếu đa luồng ở `QP = 32`: `x265-medium (MT)` đạt `11.18–16.64
 
 ## 5. Kết luận chính và lưu ý về tính công bằng phép đo
 
-- **Hiệu quả nén thực tế so với `x265` CLI (`--no-info`):** Sau khi loại bỏ metadata SEI mặc định của `x265`, cả 3 cấu hình `edabk-fast` (`1x1`: `+4.27%`, `2x1-lf0`: `+4.75%`, `2x2-lf0`: `+5.47%` BD-Y) vẫn vượt `x265-medium` (`+5.63%` Y / `+5.58%` YUV), với biên cách `x265-medium` trên `2x2-lf0` là `0.16` điểm phần trăm BD-Y và `1.03` điểm phần trăm BD-YUV. Khoảng cách so với `x265-slow` (`+0.41%` Y / `+1.41%` YUV) là mục tiêu nghiên cứu tiếp theo ở pha tối ưu thuật toán.
-- **Peak RAM thực tế (không cộng overhead `ffmpeg`):** Ở `1080p`, `edabk-fast` dùng `24.5–25.1 MiB`, thấp hơn khoảng `3.1–3.2x` so với `x265` CLI (`77.6–79.3 MiB`, `1T`) và thấp hơn khoảng `3.3–3.5x` so với `edabk-exact` (`79.0–88.6 MiB`). Ở `720p`, `edabk-fast` dùng `14.8–15.2 MiB`, thấp hơn khoảng `2.8x` so với `x265` CLI (`41.3–43.1 MiB`, `1T`).
+- **Hiệu quả nén thực tế so với `x265` CLI (`--no-info`) và đối chiếu `NFR-02`:**
+  - **So với `x265-medium (1T)`:** Tính trên **trung bình 4 clip**, cả 3 cấu hình `edabk-fast` đều thấp hơn `x265-medium` (`-1.25%` BD-Y / `-2.12%` BD-YUV với `1x1`, `-0.80% / -1.64%` với `2x1-lf0`, `-0.13% / -0.96%` với `2x2-lf0`). Riêng theo từng chuỗi, `edabk-fast` vẫn cao hơn `x265-medium` về BD-Y trên `FourPeople` (`+0.36%` đến `+1.54%`) và trên `KristenAndSara` ở cấu hình 2–4 tiles (`+0.57%` đến `+1.50%`), chủ yếu thắng ở `PedestrianArea` và `Tractor`.
+  - **So với `x265-slow (1T)` và mục tiêu `NFR-02`:** `edabk-fast` đã đạt trần BD-Y so với HM 20.0 trong `NFR-02` (`<= +8.0%..+8.5%`), nhưng **mục tiêu cạnh tranh với `x265-slow` trong `NFR-02` hiện chưa đạt** (BD-rate trực tiếp so với `x265-slow` là `+3.84%` đến `+5.05%` BD-Y và `+1.88%` đến `+3.10%` BD-YUV). Đây là mục tiêu nghiên cứu dài hạn sau pha chuẩn hóa Gen 2.1.
+- **Peak RAM thực tế (không cộng overhead `ffmpeg`):** Ở `1080p`, `edabk-fast` dùng `24.5–25.1 MiB`, thấp hơn khoảng `3.1–3.2x` so với `x265` CLI (`77.6–79.3 MiB`, `1T`) và thấp hơn khoảng `3.3–3.5x` so với `edabk-exact` (`79.0–88.6 MiB`). Ở `720p`, `edabk-fast` dùng `14.8–15.2 MiB`, thấp hơn khoảng `2.8x` so với `x265` CLI (`41.3–43.1 MiB`, `1T`). Trong phạm vi từng clip, mọi encoder đều chạy trên cùng runner (4 clip chạy trên 4 job CI tách biệt).
 - **Tải phần cứng và trọng tâm Gen 2.1 (`#29`):** Trên cả 4 chuỗi, `max SATD_pels/CTU` của `edabk-fast` vẫn chạm trần `716.800` bằng `edabk-exact`, cho thấy bước RMD (`#29`) là nút thắt cần rút gọn trước khi chuyển toàn bộ sang RTL ở `M3`. Tỷ lệ tăng tốc phần mềm `edabk-fast / edabk-exact` ở `QP = 32` đạt `2.75x–4.30x` (trên mã nguồn C++ scalar thuần, trong khi `x265` dùng assembly AVX2 nên không dùng FPS CPU để kết luận trực tiếp thông lượng phần cứng FPGA).
-- **Chênh lệch trọng số Luma / Chroma:** `edabk` và `HM` dùng trọng số méo Chroma theo bảng Chroma QP 4:2:0 nên BD-YUV của `x265-slow` (`+1.41%`) cao hơn BD-Y (`+0.41%`); các báo cáo kế tiếp luôn trình bày song song cả `BD-Y` và `BD-YUV`.
+- **Chênh lệch BD-Y và BD-YUV (giả thuyết cần kiểm chứng thêm):** Trên `full_90f`, `x265-slow` đạt `+0.41%` BD-Y nhưng `+1.41%` BD-YUV so với `edabk-exact`. Một giả thuyết kỹ thuật là `edabk` / `HM` dùng trọng số méo Chroma theo bảng Chroma QP 4:2:0 trong `EncLib`, nhưng nguyên nhân chi tiết về phân bổ bit Luma/Chroma nội bộ của `x265` chưa được tách đo thực nghiệm ở lượt chạy này. Các báo cáo kế tiếp luôn trình bày song song cả `BD-Y` và `BD-YUV`.
 - **Vai trò mốc neo:** [`docs/reports/data/gen2-baseline-full90f-results.json`](./data/gen2-baseline-full90f-results.json) là tệp `--anchor-json` mặc định cho mọi phép đo `full_90f` ở Gen 2.1.
