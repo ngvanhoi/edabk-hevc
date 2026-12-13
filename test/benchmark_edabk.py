@@ -17,6 +17,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -232,7 +233,7 @@ def verify_hm_decode(hm_dec: str, bs_path: Path, rec_path: Path, dec_yuv: Path):
         raise RuntimeError(f"HM decode mismatch for {bs_path} vs {rec_path}")
 
 
-def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list):
+def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list, require_exact_qps=None):
     anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
     anchor_set = anchor.get("dataset_set")
     if anchor_set and anchor_set != dataset_set:
@@ -250,7 +251,42 @@ def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list):
                 raise ValueError(
                     f"Clip '{cname}' {field} mismatch vs anchor JSON: expected {clip.get(field)}, got {aclip.get(field)}"
                 )
+        if require_exact_qps:
+            reused_exact = find_reusable_runs(aclip, "edabk-exact (1T)", require_exact_qps)
+            if reused_exact is None:
+                raw_runs = aclip.get("configs", {}).get("edabk-exact (1T)")
+                if not isinstance(raw_runs, list):
+                    raise ValueError(
+                        f"Missing 'edabk-exact (1T)' anchor runs for clip '{cname}' in {anchor_path} "
+                        f"(required QPs {require_exact_qps})"
+                    )
+                avail_qps = [r.get("qp") for r in raw_runs if isinstance(r, dict) and "qp" in r]
+                raise ValueError(
+                    f"Incomplete or mismatched QPs for 'edabk-exact (1T)' on clip '{cname}' in {anchor_path}: "
+                    f"expected {require_exact_qps}, got {avail_qps}"
+                )
+            for r in reused_exact:
+                for metric in ("bitrate_kbps", "y_psnr_db", "yuv_psnr_db"):
+                    val = r.get(metric)
+                    if not isinstance(val, (int, float)) or isinstance(val, bool):
+                        raise ValueError(
+                            f"Invalid metric '{metric}' for 'edabk-exact (1T)' QP={r.get('qp')} "
+                            f"on clip '{cname}' in {anchor_path}"
+                        )
     return anchor
+
+
+def resolve_anchor_label(configs: dict, modes: list, config_suffix: str, anchor_provided: bool) -> str:
+    if "edabk-exact (1T)" in configs:
+        return "edabk-exact (1T)"
+    exact_suffixed = f"edabk-exact{config_suffix} (1T)"
+    if exact_suffixed in configs:
+        return exact_suffixed
+    if anchor_provided:
+        raise ValueError(
+            "Missing 'edabk-exact (1T)' anchor runs; refusing to silently fall back to non-exact BD-rate anchor"
+        )
+    return f"edabk-{modes[0]}{config_suffix} (1T)"
 
 
 X265_INFO_ENABLED = False
@@ -347,7 +383,12 @@ def main() -> int:
     anchor_data = None
     if anchor_path:
         try:
-            anchor_data = load_anchor_json(anchor_path, args.dataset_set, entries)
+            anchor_data = load_anchor_json(
+                anchor_path,
+                args.dataset_set,
+                entries,
+                require_exact_qps=(qps if "exact" not in modes else None),
+            )
         except (ValueError, json.JSONDecodeError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
@@ -507,13 +548,11 @@ def main() -> int:
                             f" CABAC_estBit/CTU={hw_stats['cabac_estbit_calls_per_ctu']:.1f}"
                         )
                     print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{hw_str}", flush=True)
+                    shutil.rmtree(rdir, ignore_errors=True)
                 clip_res["configs"][label] = runs
 
-            anchor_label = (
-                "edabk-exact (1T)"
-                if "edabk-exact (1T)" in clip_res["configs"]
-                else (f"edabk-exact{args.config_suffix} (1T)" if f"edabk-exact{args.config_suffix} (1T)" in clip_res["configs"] else f"edabk-{modes[0]}{args.config_suffix} (1T)")
-            )
+            anchor_label = resolve_anchor_label(clip_res["configs"], modes, args.config_suffix, anchor_data is not None)
+            clip_res["anchor_label"] = anchor_label
             anchor = clip_res["configs"][anchor_label]
             a_rates = [r["bitrate_kbps"] for r in anchor]
             a_y = [r["y_psnr_db"] for r in anchor]

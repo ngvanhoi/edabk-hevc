@@ -18,6 +18,11 @@ on:
         required: true
         default: '22,27,32,37'
         type: string
+      presets:
+        description: Comma-separated libx265 presets (e.g. ultrafast,medium,slow,veryslow or include placebo)
+        required: true
+        default: 'ultrafast,medium,slow,veryslow'
+        type: string
       no_x265:
         description: Skip libx265 reference runs (reuses anchor_json if provided)
         required: true
@@ -164,6 +169,7 @@ jobs:
           INPUT_MODES: ${{ inputs.modes }}
           INPUT_CONFIGS: ${{ inputs.configs }}
           INPUT_QPS: ${{ inputs.qps }}
+          INPUT_PRESETS: ${{ inputs.presets }}
           INPUT_NO_X265: ${{ inputs.no_x265 }}
           INPUT_ANCHOR_JSON: ${{ inputs.anchor_json }}
           INPUT_ENABLE_STATS: ${{ inputs.enable_stats }}
@@ -211,6 +217,7 @@ jobs:
           no_x265 = os.environ["INPUT_NO_X265"].lower() == "true"
           modes = os.environ["INPUT_MODES"].strip()
           qps = os.environ["INPUT_QPS"].strip()
+          presets = os.environ["INPUT_PRESETS"].strip()
 
           merged = None
           md_parts = []
@@ -234,12 +241,16 @@ jobs:
                   cmd.extend(["--modes", modes])
                   if no_x265:
                       cmd.append("--no-x265")
+                  elif presets:
+                      cmd.extend(["--presets", presets])
                   if anchor_arg:
                       cmd.extend(["--anchor-json", anchor_arg])
               else:
                   cmd.extend(["--modes", "fast", "--no-x265"])
-                  anchor_for_tile = anchor_arg if anchor_arg else f"profile_0_{configs[0]}.json"
-                  cmd.extend(["--anchor-json", anchor_for_tile])
+                  mode_list = [m.strip().lower() for m in modes.split(",") if m.strip()]
+                  anchor_for_tile = anchor_arg if anchor_arg else (f"profile_0_{configs[0]}.json" if "exact" in mode_list else "")
+                  if anchor_for_tile:
+                      cmd.extend(["--anchor-json", anchor_for_tile])
 
               if extra_args:
                   cmd.append(f"--extra-args={extra_args}")
@@ -261,6 +272,7 @@ jobs:
                       "modes": pdata["modes"],
                       "qps": pdata["qps"],
                       "tile_configs": configs,
+                      "x265_info": pdata.get("x265_info"),
                       "clips": {cname: pclip},
                   }
               else:
@@ -329,6 +341,7 @@ jobs:
               "modes": [],
               "tile_configs": [],
               "qps": [],
+              "x265_info": None,
               "clips": {},
               "summary": {"avg_bdrate_vs_edabk": {}},
               "runner_env": {},
@@ -345,6 +358,8 @@ jobs:
                   merged["modes"] = data["modes"]
                   merged["tile_configs"] = data.get("tile_configs", [])
                   merged["qps"] = data["qps"]
+              if merged["x265_info"] is None and "x265_info" in data:
+                  merged["x265_info"] = data["x265_info"]
               clip_res = data["clips"][cname]
               merged["clips"][cname] = clip_res
 

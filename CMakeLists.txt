@@ -61,4 +61,8 @@ if( Python3_Interpreter_FOUND )
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/test_cli_io.py"
             --encoder $<TARGET_FILE:EncApp>
   )
+  add_test(
+    NAME BenchmarkUtilsTest
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/test_benchmark_edabk.py" -v
+  )
 endif()
