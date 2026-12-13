@@ -6,12 +6,14 @@ Measures on real YUV sequences from datasets/manifest.json:
   - Wall-clock encode time (s), FPS, Peak RSS (MiB)
   - Bitrate (kbps @ clip fps), Y-PSNR (dB), YUV-PSNR (dB)
   - Bjøntegaard BD-rate Y & YUV (%) relative to edabk-hevc exact baseline over QP 22, 27, 32, 37
-  - Fair comparison against libx265 (--tune psnr, aq-mode=0, ipratio=1.0, keyint=1, info=0)
+  - Fair comparison against standalone x265 CLI (--tune psnr --aq-mode 0 --ipratio 1.0 --keyint 1 --repeat-headers --no-info --recon)
+  - Symmetric rec.yuv output + TAppDecoderStatic byte-exact verification for both edabk and x265
   - Optional FPGA hardware-load counters (TU_calls/CTU, RDOQ_calls/CTU, CABAC_est_calls/CTU)
     collected from a separate EDABK_ENABLE_BENCH_COUNTERS=ON binary so Release timing is clean.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -102,13 +104,6 @@ def run_timed(cmd, cwd: Path):
     return elapsed, 0.0, p.stdout
 
 
-def decode_hevc(bs_path: Path, dec_yuv: Path):
-    subprocess.run(
-        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(bs_path), "-pix_fmt", "yuv420p", str(dec_yuv)],
-        check=True,
-    )
-
-
 def compute_psnr(orig_yuv: Path, rec_yuv: Path, w: int, h: int):
     cmd = [
         "ffmpeg", "-hide_banner",
@@ -159,6 +154,10 @@ def poly_int(coeffs, x):
 
 def bjontegaard_bdrate(r1, psnr1, r2, psnr2):
     if len(r1) < 4 or len(r2) < 4:
+        return None
+    if not all(isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(r) and r > 0.0 for r in list(r1) + list(r2)):
+        return None
+    if not all(isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p) for p in list(psnr1) + list(psnr2)):
         return None
     p1 = sorted(zip(psnr1, [math.log10(r) for r in r1]))
     p2 = sorted(zip(psnr2, [math.log10(r) for r in r2]))
@@ -225,12 +224,64 @@ def parse_bench_stats(stdout: str):
     return res
 
 
+def file_sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def files_equal(path_a: Path, path_b: Path, chunk_size: int = 1024 * 1024) -> bool:
+    if path_a.stat().st_size != path_b.stat().st_size:
+        return False
+    with path_a.open("rb") as fa, path_b.open("rb") as fb:
+        while True:
+            ca = fa.read(chunk_size)
+            cb = fb.read(chunk_size)
+            if ca != cb:
+                return False
+            if not ca:
+                return True
+
+
+def verify_rec_size(rec_path: Path, w: int, h: int, frames: int, context: str):
+    if not rec_path.is_file():
+        raise RuntimeError(f"Missing recon YUV for {context}: {rec_path}")
+    expected_bytes = (w * h * 3 // 2) * frames
+    actual_bytes = rec_path.stat().st_size
+    if actual_bytes != expected_bytes:
+        raise RuntimeError(
+            f"Recon size mismatch for {context}: expected {expected_bytes} bytes "
+            f"({w}x{h} yuv420p x {frames} frames), got {actual_bytes} bytes"
+        )
+
+
 def verify_hm_decode(hm_dec: str, bs_path: Path, rec_path: Path, dec_yuv: Path):
     p = subprocess.run([hm_dec, "-b", str(bs_path), "-o", str(dec_yuv)], capture_output=True, text=True)
     if p.returncode != 0:
         raise RuntimeError(f"TAppDecoder failed rc={p.returncode}: {(p.stderr or p.stdout).strip()}")
-    if dec_yuv.read_bytes() != rec_path.read_bytes():
+    if not files_equal(dec_yuv, rec_path):
         raise RuntimeError(f"HM decode mismatch for {bs_path} vs {rec_path}")
+
+
+def find_invalid_rd_metric(run: dict):
+    if not isinstance(run, dict):
+        return "run"
+    for metric in ("bitrate_kbps", "y_psnr_db", "yuv_psnr_db"):
+        val = run.get(metric)
+        if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val):
+            return metric
+        if metric == "bitrate_kbps" and val <= 0.0:
+            return metric
+    return None
+
+
+def has_valid_rd_metrics(run: dict) -> bool:
+    return find_invalid_rd_metric(run) is None
 
 
 def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list, require_exact_qps=None):
@@ -251,6 +302,10 @@ def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list, require
                 raise ValueError(
                     f"Clip '{cname}' {field} mismatch vs anchor JSON: expected {clip.get(field)}, got {aclip.get(field)}"
                 )
+        if clip.get("sha256") and aclip.get("sha256") and aclip.get("sha256") != clip.get("sha256"):
+            raise ValueError(
+                f"Clip '{cname}' sha256 mismatch vs anchor JSON: expected {clip.get('sha256')}, got {aclip.get('sha256')}"
+            )
         if require_exact_qps:
             reused_exact = find_reusable_runs(aclip, "edabk-exact (1T)", require_exact_qps)
             if reused_exact is None:
@@ -266,13 +321,12 @@ def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list, require
                     f"expected {require_exact_qps}, got {avail_qps}"
                 )
             for r in reused_exact:
-                for metric in ("bitrate_kbps", "y_psnr_db", "yuv_psnr_db"):
-                    val = r.get(metric)
-                    if not isinstance(val, (int, float)) or isinstance(val, bool):
-                        raise ValueError(
-                            f"Invalid metric '{metric}' for 'edabk-exact (1T)' QP={r.get('qp')} "
-                            f"on clip '{cname}' in {anchor_path}"
-                        )
+                bad_metric = find_invalid_rd_metric(r)
+                if bad_metric is not None:
+                    raise ValueError(
+                        f"Invalid metric '{bad_metric}' for 'edabk-exact (1T)' QP={r.get('qp')} "
+                        f"on clip '{cname}' in {anchor_path}"
+                    )
     return anchor
 
 
@@ -290,16 +344,98 @@ def resolve_anchor_label(configs: dict, modes: list, config_suffix: str, anchor_
 
 
 X265_INFO_ENABLED = False
+X265_RUNNER = "x265-cli"
+X265_WRITE_RECON = True
+X265_REUSE_CHECKS = {
+    "expected_x265_info": X265_INFO_ENABLED,
+    "expected_x265_runner": X265_RUNNER,
+    "expected_x265_recon": X265_WRITE_RECON,
+    "require_valid_metrics": True,
+}
 
 
-def build_x265_params(qp: int, single_thread: bool) -> str:
-    xparams = f"aq-mode=0:ipratio=1.0:keyint=1:min-keyint=1:qp={qp}:info=0:log-level=error"
+def resolve_executable(name: str) -> str:
+    if not name:
+        return ""
+    if os.path.sep in name or (os.path.altsep and os.path.altsep in name):
+        if os.path.isfile(name) and os.access(name, os.X_OK):
+            return str(Path(name).resolve())
+        return ""
+    found = shutil.which(name)
+    return str(Path(found).resolve()) if found else ""
+
+
+def format_x265_fps(fps) -> str:
+    if isinstance(fps, bool):
+        raise ValueError(f"Invalid fps: {fps}")
+    if isinstance(fps, int):
+        return f"{fps}/1"
+    if isinstance(fps, float):
+        return f"{int(fps)}/1" if fps.is_integer() else str(fps)
+    s = str(fps).strip()
+    try:
+        v = float(s)
+    except ValueError:
+        return s
+    return f"{int(v)}/1" if (v.is_integer() and "/" not in s) else s
+
+
+def build_x265_cmd(
+    x265_bin: str,
+    yuv: Path,
+    w: int,
+    h: int,
+    fps,
+    frames: int,
+    preset: str,
+    qp: int,
+    single_thread: bool,
+    bs_path: Path,
+    rec_path: Path,
+) -> list:
+    cmd = [
+        x265_bin,
+        "--input", str(yuv),
+        "--input-res", f"{w}x{h}",
+        "--input-csp", "i420",
+        "--input-depth", "8",
+        "--fps", format_x265_fps(fps),
+        "--frames", str(frames),
+        "--output-depth", "8",
+        "--preset", preset,
+        "--tune", "psnr",
+        "--qp", str(qp),
+        "--aq-mode", "0",
+        "--ipratio", "1.0",
+        "--keyint", "1",
+        "--min-keyint", "1",
+        "--repeat-headers",
+        "--no-info",
+        "--no-progress",
+        "--log-level", "error",
+    ]
     if single_thread:
-        xparams += ":pools=none:frame-threads=1:wpp=0"
-    return xparams
+        cmd.extend(["--pools", "none", "--frame-threads", "1", "--no-wpp"])
+    cmd.extend(["--recon", str(rec_path), "--output", str(bs_path)])
+    return cmd
 
 
-def find_reusable_runs(anchor_clip: dict, label: str, required_qps: list, expected_x265_info=None):
+def build_x265_candidates(presets: list, qps: list) -> list:
+    mt_qps = [32] if 32 in qps else [qps[len(qps) // 2]]
+    candidates = [(f"x265-{p} (1T)", "x265", p, True, qps) for p in presets]
+    candidates.append(("x265-medium (MT)", "x265", "medium", False, mt_qps))
+    return candidates
+
+
+def find_reusable_runs(
+    anchor_clip: dict,
+    label: str,
+    required_qps: list,
+    expected_x265_info=None,
+    expected_x265_runner=None,
+    expected_x265_recon=None,
+    require_valid_metrics: bool = False,
+):
     configs = anchor_clip.get("configs", {})
     runs = configs.get(label)
     if not isinstance(runs, list):
@@ -307,12 +443,20 @@ def find_reusable_runs(anchor_clip: dict, label: str, required_qps: list, expect
     by_qp = {r.get("qp"): dict(r) for r in runs if isinstance(r, dict) and "qp" in r}
     if any(qp not in by_qp for qp in required_qps):
         return None
-    if expected_x265_info is not None:
-        for qp in required_qps:
-            r = by_qp[qp]
+    reused = [by_qp[qp] for qp in required_qps]
+    for r in reused:
+        if expected_x265_info is not None:
             if "x265_info" not in r or type(r["x265_info"]) is not bool or r["x265_info"] is not expected_x265_info:
                 return None
-    return [by_qp[qp] for qp in required_qps]
+        if expected_x265_runner is not None:
+            if type(r.get("x265_runner")) is not str or r.get("x265_runner") != expected_x265_runner:
+                return None
+        if expected_x265_recon is not None:
+            if "x265_recon" not in r or type(r["x265_recon"]) is not bool or r["x265_recon"] is not expected_x265_recon:
+                return None
+        if require_valid_metrics and not has_valid_rd_metrics(r):
+            return None
+    return reused
 
 
 def main() -> int:
@@ -323,11 +467,12 @@ def main() -> int:
     parser.add_argument("--stats-encoder", default="", help="Optional EDABK_ENABLE_BENCH_COUNTERS=ON binary")
     parser.add_argument("--stats-qps", default="", help="Optional comma-separated QPs to run --stats-encoder on (default: all --qps)")
     parser.add_argument("--hm-decoder", default=find_default_hm_decoder())
-    parser.add_argument("--no-verify-decode", action="store_true", help="Skip TAppDecoder byte-exact check for edabk")
+    parser.add_argument("--no-verify-decode", action="store_true", help="Skip TAppDecoder byte-exact check for edabk and x265")
     parser.add_argument("--cfg", default=str(DEFAULT_CFG))
     parser.add_argument("--qps", default="22,27,32,37")
     parser.add_argument("--modes", default="exact", help="Comma-separated edabk modes (exact,fast)")
     parser.add_argument("--presets", default="ultrafast,medium,slow")
+    parser.add_argument("--x265-bin", default="x265", help="Standalone x265 CLI binary path or command name")
     parser.add_argument("--clips", default="", help="Optional comma-separated clip name filter")
     parser.add_argument("--no-x265", action="store_true")
     parser.add_argument(
@@ -351,9 +496,11 @@ def main() -> int:
         if not p.is_file():
             print(f"ERROR: Missing {label}: {p}", file=sys.stderr)
             return 2
-    if hm_dec and not os.path.isfile(hm_dec):
-        print(f"ERROR: Missing hm-decoder: {hm_dec}", file=sys.stderr)
-        return 2
+    if hm_dec:
+        if not os.path.isfile(hm_dec):
+            print(f"ERROR: Missing hm-decoder: {hm_dec}", file=sys.stderr)
+            return 2
+        hm_dec = str(Path(hm_dec).resolve())
     if stats_enc and not stats_enc.is_file():
         print(f"ERROR: Missing stats-encoder: {stats_enc}", file=sys.stderr)
         return 2
@@ -371,8 +518,14 @@ def main() -> int:
         return 2
 
     qps = [int(q.strip()) for q in args.qps.split(",") if q.strip()]
+    if not qps:
+        print("ERROR: --qps is empty", file=sys.stderr)
+        return 2
     stats_qps = {int(q.strip()) for q in args.stats_qps.split(",") if q.strip()} if args.stats_qps else set()
     modes = [m.strip().lower() for m in args.modes.split(",") if m.strip()]
+    if not modes:
+        print("ERROR: --modes is empty", file=sys.stderr)
+        return 2
     presets = [p.strip() for p in args.presets.split(",") if p.strip()]
     extra_enc_args = shlex.split(args.extra_args) if args.extra_args else []
     for m in modes:
@@ -393,6 +546,25 @@ def main() -> int:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
 
+    x265_bin = ""
+    x265_candidates_template = build_x265_candidates(presets, qps) if not args.no_x265 else []
+    if x265_candidates_template:
+        needs_x265_bin = anchor_data is None
+        if not needs_x265_bin:
+            for clip in entries:
+                aclip = anchor_data["clips"][clip["name"]]
+                for label, _kind, _preset, _st, req_qps in x265_candidates_template:
+                    if find_reusable_runs(aclip, label, req_qps, **X265_REUSE_CHECKS) is None:
+                        needs_x265_bin = True
+                        break
+                if needs_x265_bin:
+                    break
+        if needs_x265_bin:
+            x265_bin = resolve_executable(args.x265_bin)
+            if not x265_bin:
+                print(f"ERROR: Missing x265 binary: {args.x265_bin}", file=sys.stderr)
+                return 2
+
     with tempfile.TemporaryDirectory(prefix="edabk_bench_") as tmp_str:
         work = Path(tmp_str)
 
@@ -401,7 +573,25 @@ def main() -> int:
         wdir = work / "warmup"
         wdir.mkdir()
         run_timed([enc, "-c", cfg, "-i", first["file"], "-wdt", first["width"], "-hgt", first["height"],
-                   "-fr", first["fps"], "-f", 1, "-q", 32, f"--mode={modes[0]}"] + extra_enc_args + ["-b", wdir / "w.bin"], wdir)
+                   "-fr", first["fps"], "-f", 1, "-q", 32, f"--mode={modes[0]}"] + extra_enc_args + ["-b", wdir / "w.bin", "-o", ""], wdir)
+        if x265_bin:
+            run_timed(
+                build_x265_cmd(
+                    x265_bin,
+                    Path(first["file"]),
+                    first["width"],
+                    first["height"],
+                    first["fps"],
+                    1,
+                    "ultrafast",
+                    32,
+                    True,
+                    wdir / "w_x265.bin",
+                    wdir / "w_x265.yuv",
+                ),
+                wdir,
+            )
+        shutil.rmtree(wdir, ignore_errors=True)
 
         git_commit = get_git_commit()
         compiler_ver = get_compiler_version()
@@ -413,46 +603,43 @@ def main() -> int:
             "modes": modes,
             "qps": qps,
             "encoder": str(enc),
+            "cfg_sha256": file_sha256(cfg),
             "stats_encoder": str(stats_enc) if stats_enc else None,
             "anchor_json": str(anchor_path) if anchor_path else None,
-            "x265_info": X265_INFO_ENABLED,
+            "x265_info": None if args.no_x265 else X265_INFO_ENABLED,
+            "x265_runner": None if args.no_x265 else X265_RUNNER,
+            "x265_recon": None if args.no_x265 else X265_WRITE_RECON,
             "clips": {},
             "summary": {},
         }
 
-        md_lines = [
-            f"# Benchmark (`{args.dataset_set}`, `{enc.name}`)",
-            "",
-            f"Commit: `{git_commit}`, Compiler: `{compiler_ver}`",
-            "",
-            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs exact | BD-rate YUV vs exact | avg TU/CTU | max TU/CTU | RDOQ/CTU | RMD/CTU | SATD_pels/CTU | max_SATD_pels/CTU | TU_pels/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-        ]
-
+        md_rows = []
+        anchor_labels = []
         bd_accum = {}
         for clip in entries:
             cname = clip["name"]
             yuv = Path(clip["file"])
             w, h, fps, frames = clip["width"], clip["height"], clip["fps"], clip["frames"]
             clip_res = {"width": w, "height": h, "fps": fps, "frames": frames, "configs": {}, "bdrate_vs_edabk": {}}
+            if clip.get("sha256"):
+                clip_res["sha256"] = clip["sha256"]
             anchor_clip = anchor_data["clips"][cname] if anchor_data else None
             reused_configs = []
 
             if anchor_clip and "exact" not in modes:
-                reused_exact = find_reusable_runs(anchor_clip, "edabk-exact (1T)", qps)
+                reused_exact = find_reusable_runs(
+                    anchor_clip, "edabk-exact (1T)", qps, require_valid_metrics=True
+                )
                 if reused_exact is not None:
                     clip_res["configs"]["edabk-exact (1T)"] = reused_exact
                     reused_configs.append("edabk-exact (1T)")
                     print(f"[{cname} {w}x{h}] {'edabk-exact (1T)':18s}: reused from anchor JSON ({len(reused_exact)} QPs)", flush=True)
 
-            cfgs_to_run = [(f"edabk-{m}{args.config_suffix} (1T)", "edabk", m, True) for m in modes]
+            cfgs_to_run = [(f"edabk-{m}{args.config_suffix} (1T)", "edabk", m, True, qps) for m in modes]
             if not args.no_x265:
-                x265_candidates = [(f"x265-{p} (1T)", "x265", p, True) for p in presets]
-                x265_candidates.append(("x265-medium (MT)", "x265", "medium", False))
-                for label, kind, preset, single_thread in x265_candidates:
-                    req_qps = qps if single_thread else ([32] if 32 in qps else [qps[len(qps) // 2]])
+                for label, kind, preset, single_thread, req_qps in x265_candidates_template:
                     reused_x265 = (
-                        find_reusable_runs(anchor_clip, label, req_qps, expected_x265_info=X265_INFO_ENABLED)
+                        find_reusable_runs(anchor_clip, label, req_qps, **X265_REUSE_CHECKS)
                         if anchor_clip
                         else None
                     )
@@ -461,13 +648,12 @@ def main() -> int:
                         reused_configs.append(label)
                         print(f"[{cname} {w}x{h}] {label:18s}: reused from anchor JSON ({len(reused_x265)} QPs)", flush=True)
                     else:
-                        cfgs_to_run.append((label, kind, preset, single_thread))
+                        cfgs_to_run.append((label, kind, preset, single_thread, req_qps))
 
             if reused_configs:
                 clip_res["reused_configs"] = reused_configs
 
-            for label, kind, preset, single_thread in cfgs_to_run:
-                run_qps = qps if single_thread else ([32] if 32 in qps else [qps[len(qps) // 2]])
+            for label, kind, preset, single_thread, run_qps in cfgs_to_run:
                 runs = []
                 for qp in run_qps:
                     tag = f"{cname}_{label.replace(' ', '_').replace('(', '').replace(')', '')}_qp{qp}"
@@ -480,35 +666,32 @@ def main() -> int:
                     if kind == "edabk":
                         cmd = [enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
                                f"--mode={preset}"] + extra_enc_args + ["-b", bs, "-o", rec]
-                        elapsed, peak_mib, _ = run_timed(cmd, rdir)
-                        if hm_dec:
-                            verify_hm_decode(hm_dec, bs, rec, rdir / "hm_dec.yuv")
-                        if stats_enc is not None and (not stats_qps or qp in stats_qps):
-                            sdir = rdir / "stats_run"
-                            sdir.mkdir()
-                            scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
-                                    f"--mode={preset}"] + extra_enc_args + ["-b", sdir / "s.hevc"]
-                            _, _, sout = run_timed(scmd, sdir)
-                            stats_bs = sdir / "s.hevc"
-                            if stats_bs.read_bytes() != bs.read_bytes():
-                                raise RuntimeError(
-                                    f"Stats-encoder bitstream mismatch for {cname} {label} QP={qp}"
-                                )
-                            hw_stats = parse_bench_stats(sout)
-                            if hw_stats is None:
-                                raise RuntimeError(
-                                    f"Missing BenchStats output from --stats-encoder for {cname} {label} QP={qp}"
-                                )
                     else:
-                        xparams = build_x265_params(qp, single_thread)
-                        cmd = [
-                            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                            "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", str(fps), "-i", yuv,
-                            "-c:v", "libx265", "-preset", preset, "-tune", "psnr", "-x265-params", xparams,
-                            "-f", "hevc", bs,
-                        ]
-                        elapsed, peak_mib, _ = run_timed(cmd, rdir)
-                        decode_hevc(bs, rec)
+                        cmd = build_x265_cmd(
+                            x265_bin, yuv, w, h, fps, frames, preset, qp, single_thread, bs, rec
+                        )
+
+                    elapsed, peak_mib, _ = run_timed(cmd, rdir)
+                    verify_rec_size(rec, w, h, frames, f"{cname} {label} QP={qp}")
+                    if hm_dec:
+                        verify_hm_decode(hm_dec, bs, rec, rdir / "hm_dec.yuv")
+
+                    if kind == "edabk" and stats_enc is not None and (not stats_qps or qp in stats_qps):
+                        sdir = rdir / "stats_run"
+                        sdir.mkdir()
+                        scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
+                                f"--mode={preset}"] + extra_enc_args + ["-b", sdir / "s.hevc", "-o", ""]
+                        _, _, sout = run_timed(scmd, sdir)
+                        stats_bs = sdir / "s.hevc"
+                        if not files_equal(stats_bs, bs):
+                            raise RuntimeError(
+                                f"Stats-encoder bitstream mismatch for {cname} {label} QP={qp}"
+                            )
+                        hw_stats = parse_bench_stats(sout)
+                        if hw_stats is None:
+                            raise RuntimeError(
+                                f"Missing BenchStats output from --stats-encoder for {cname} {label} QP={qp}"
+                            )
 
                     bs_bytes = bs.stat().st_size
                     bitrate_kbps = (bs_bytes * 8.0) / (frames / float(fps)) / 1000.0
@@ -528,6 +711,8 @@ def main() -> int:
                         row["hw_stats"] = hw_stats
                     if kind == "x265":
                         row["x265_info"] = X265_INFO_ENABLED
+                        row["x265_runner"] = X265_RUNNER
+                        row["x265_recon"] = X265_WRITE_RECON
                     runs.append(row)
                     hw_str = ""
                     if hw_stats:
@@ -552,12 +737,15 @@ def main() -> int:
                 clip_res["configs"][label] = runs
 
             anchor_label = resolve_anchor_label(clip_res["configs"], modes, args.config_suffix, anchor_data is not None)
+            if anchor_label not in anchor_labels:
+                anchor_labels.append(anchor_label)
             clip_res["anchor_label"] = anchor_label
             anchor = clip_res["configs"][anchor_label]
             a_rates = [r["bitrate_kbps"] for r in anchor]
             a_y = [r["y_psnr_db"] for r in anchor]
             a_yuv = [r["yuv_psnr_db"] for r in anchor]
 
+            reused_set = set(reused_configs)
             for label, runs in clip_res["configs"].items():
                 if label == anchor_label:
                     bd_y, bd_yuv = 0.0, 0.0
@@ -575,6 +763,10 @@ def main() -> int:
 
                 r32 = next((r for r in runs if r["qp"] == 32), runs[0])
                 hw = r32.get("hw_stats")
+                is_reused = label in reused_set
+                label_col = f"`{label}` (reused)" if is_reused else f"`{label}`"
+                fps_s = "—" if is_reused else f"{r32['fps']:.2f}"
+                ram_s = "—" if is_reused else f"{r32['peak_mib']:.1f}"
                 bd_y_str = f"{bd_y:+.2f}%" if bd_y is not None else "—"
                 bd_yuv_str = f"{bd_yuv:+.2f}%" if bd_yuv is not None else "—"
                 tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
@@ -586,14 +778,24 @@ def main() -> int:
                 tup_s = f"{hw['tu_samples_per_ctu']:.0f}" if (hw and "tu_samples_per_ctu" in hw) else "—"
                 cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
                 ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
-                md_lines.append(
-                    f"| `{cname}` | `{label}` | {r32['fps']:.2f} | {r32['peak_mib']:.1f} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {rmd_s} | {satd_s} | {max_satd_s} | {tup_s} | {cb_s} | {ceb_s} |"
+                md_rows.append(
+                    f"| `{cname}` | {label_col} | {fps_s} | {ram_s} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {rmd_s} | {satd_s} | {max_satd_s} | {tup_s} | {cb_s} | {ceb_s} |"
                 )
 
             report["clips"][cname] = clip_res
 
+        anchor_desc = ", ".join(anchor_labels) if anchor_labels else "anchor"
+        md_lines = [
+            f"# Benchmark (`{args.dataset_set}`, `{enc.name}`)",
+            "",
+            f"Commit: `{git_commit}`, Compiler: `{compiler_ver}`, Anchor: `{anchor_desc}`",
+            "",
+            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs anchor | BD-rate YUV vs anchor | avg TU/CTU | max TU/CTU | RDOQ/CTU | RMD/CTU | SATD_pels/CTU | max_SATD_pels/CTU | TU_pels/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ] + md_rows
+
         avg_bd = {}
-        print("\n=== AVERAGE BD-RATE vs edabk-hevc (0.00%) ===")
+        print(f"\n=== AVERAGE BD-RATE vs {anchor_desc} (0.00%) ===")
         for label, vals in bd_accum.items():
             my = sum(v[0] for v in vals) / len(vals)
             myuv = sum(v[1] for v in vals) / len(vals)
