@@ -11,16 +11,27 @@
 |---|---|---|
 | `DG-01` | Nhẹ và độc lập | Không phụ thuộc thư viện ngoài ở lõi mã hóa; dung lượng RAM sử dụng thấp hơn `libx265`. |
 | `DG-02` | Đúng chuẩn HEVC | Bitstream đầu ra tuân thủ chuẩn ISO/IEC 23008-2 và giải mã khớp hoàn toàn với ảnh tái tạo. |
-| `DG-03` | Hiệu quả nén (BD-rate) | Đạt bitrate thấp hơn ở cùng mức PSNR so với các IP FPGA thương mại và bộ mã hóa GPU trong cùng chế độ, ngang hoặc tốt hơn `x265-slow`. |
-| `DG-04` | Sẵn sàng cho phần cứng FPGA | Thiết kế kiến trúc dữ liệu cho ZCU104 và UltraScale+, cho thông lượng cao hơn IP soft-FPGA 4K60 thương mại, độ trễ dưới 1 ms và hiệu suất năng lượng (`FPS/Watt`) cao hơn GPU rời. |
+| `DG-03` | Hiệu quả nén (BD-rate) | Ngang hoặc hơn `x265-medium` ở mốc kiểm chứng ban đầu, tiệm cận `x265-slow` ở mức phát triển, và vượt `x265-slow` cùng các bộ mã hóa phần cứng được đo trực tiếp trong cùng điều kiện ở mục tiêu nghiên cứu (xem [DESIGN_TARGETS.md](DESIGN_TARGETS.md)). |
+| `DG-04` | Sẵn sàng cho phần cứng FPGA | Thiết kế kiến trúc hướng mở rộng từ `ZCU104` lên FPGA hiệu năng cao, đa FPGA và đánh giá triển khai ASIC; hướng tới độ trễ `< 1 ms` ở chế độ độ trễ thấp và tối ưu `FPS/Watt`. |
 
 ### 1.3 Phạm vi và nguyên tắc đối chiếu
 
 | Hạng mục | Quy tắc áp dụng |
 |---|---|
-| Lộ trình theo giai đoạn | Chia thành 4 thế hệ kế thừa (`Gen 1` đến `Gen 4`). Phần cứng của mỗi thế hệ chỉ khởi tạo sau khi Golden Model C++ của thế hệ đó đã hoàn tất. |
-| Đối chiếu hiệu quả nén | Luôn so trong cùng chế độ mã hóa: All-Intra với All-Intra ở `Gen 1` và `Gen 2`; Inter LDP/RA với Inter LDP/RA ở `Gen 3` và `Gen 4`. |
-| Đối chiếu phần cứng | Phân biệt rõ hai nhóm đối chứng: IP chạy trên logic FPGA (cùng phân khúc chip) và nhân mã hóa chuyên dụng (ASIC 4nm) trên GPU (`NVENC`, `QSV`, `VCN`). FPGA soft-logic 16nm có tốc độ đỉnh đơn chip thấp hơn ASIC 4nm, nên tiêu chí so với GPU tập trung vào hiệu quả nén (cùng chế độ), độ trễ từ đầu vào tới đầu ra và `FPS/Watt`. |
+| Lộ trình theo giai đoạn | Chia thành 4 thế hệ kế thừa (`Gen 1` đến `Gen 4`). Các khối tính toán lõi đã ổn định thuật toán và giao diện có thể khởi tạo RTL song song; việc tích hợp toàn nhân và đối chứng bit-exact của mỗi thế hệ khóa theo Golden Model C++ đã vượt qua `VER-02.1`. Kết quả tổng hợp phần cứng (`RTL → Golden Model`) được dùng để rà soát và điều chỉnh thuật toán, kiến trúc trên Golden Model trước khi đóng băng RTL. |
+| Đối chiếu hiệu quả nén | Đo riêng từng cấu hình theo [lộ trình thiết kế](DESIGN_TARGETS.md) **AI → LDP → LDB → RA**. Đối chiếu với từng bộ mã hóa ở cùng cấu hình và GOP. |
+| Đối chiếu phần cứng | Phân biệt rõ hai nhóm đối chứng: IP chạy trên logic FPGA (cùng phân khúc chip) và khối mã hóa phần cứng chuyên dụng trên GPU (`NVENC`, `QSV`, `VCN`). Logic lập trình FPGA thường có xung nhịp và tốc độ đỉnh đơn chip thấp hơn khối cứng chuyên dụng, nên tiêu chí so với GPU tập trung vào hiệu quả nén (cùng chế độ), độ trễ từ đầu vào tới đầu ra và `FPS/Watt`. |
+
+### 1.4 Phân định trách nhiệm tài liệu
+
+| Tài liệu | Trách nhiệm |
+|---|---|
+| `docs/PROJECT_SPEC.md` | Yêu cầu hệ thống, ràng buộc kỹ thuật, tiêu chí hoàn thành và điều kiện kiểm chứng. |
+| `docs/DESIGN_TARGETS.md` | Đối thủ tham chiếu, mục tiêu nghiên cứu/nâng cao và lộ trình phát triển. |
+| `docs/reports/` | Kết quả thực nghiệm, benchmark và bằng chứng kiểm chứng. |
+| GitHub Issues | Công việc triển khai, phụ thuộc và tiêu chí đóng từng hạng mục. |
+
+Không sao chép cùng một bảng thông số vào nhiều tệp; tham chiếu bằng liên kết về nguồn chuẩn tương ứng.
 
 ## 2. Yêu cầu chức năng (`FR`)
 
@@ -45,12 +56,13 @@ Mọi tính năng mới qua các thế hệ đều cần mốc đối chứng `-
 
 | Thế hệ | Phạm vi chức năng HEVC (ISO/IEC 23008-2) | Sản phẩm bàn giao |
 |---|---|---|
-| `Gen 1` | Core All-Intra Main (8-bit, 4:2:0): 35 chế độ Intra, cây CU Quadtree (`64x64` đến `8x8`), RQT, DCT/DST, Quant, Deblocking Filter (DBF), SAO, CABAC. | Golden Model mức thuật toán đạt yêu cầu triển khai phần cứng. |
-| `Gen 2` | Streaming và đa nhân (All-Intra Main 8-bit, 4:2:0): 1-pass CTU streaming (`Intra -> DBF(-4,-4) -> SAO(-5,-5) -> CABAC`), Tiles, WPP, Multi-Slice. | IP All-Intra 8-bit cho FPGA (không đệm khung DDR, chạy đa nhân Tile). |
-| `Gen 3` | Inter Low-Delay P và Rate Control: DPB/RPS, P-slice, IME và FME 1/4-pel, Motion Compensation (MC), Merge/AMVP (`2Nx2N`, `2NxN`, `Nx2N`), Rate Control (`CBR`, `VBR`, `HRD` kèm `delta_qp`). | Video Codec IP độ trễ thấp cho camera, drone và truyền dẫn thời gian thực. |
-| `Gen 4` | Full Codec / Random Access và Pro-Video: B-slice (Hierarchical GOP), Lookahead, Scene-Cut, Intra Refresh (GDR), VUI/HDR SEI, tùy chọn `4:2:2` và `4:4:4`. | Bộ mã hóa HEVC đầy đủ tính năng thương mại. |
+| `Gen 1` | Lõi All-Intra (AI) Main (8-bit, 4:2:0): 35 chế độ Intra, cây CU Quadtree (`64x64` đến `8x8`), RQT, DCT/DST, Quant, Deblocking Filter (DBF), SAO, CABAC. | Golden Model mức thuật toán đạt yêu cầu triển khai phần cứng. |
+| `Gen 2` | Streaming và đa nhân (All-Intra, Main 8-bit, 4:2:0): 1-pass CTU streaming (`Intra -> DBF(-4,-4) -> SAO(-5,-5) -> CABAC`), Tiles, WPP, Multi-Slice. | IP All-Intra 8-bit cho FPGA (không đệm khung DDR, chạy đa nhân Tile). |
+| `Gen 3.1` | Low-Delay P (LDP). P-slice dùng L0, DPB/RPS, IME, FME 1/4 mẫu, bù chuyển động, Merge/AMVP (`2Nx2N`, `2NxN`, `Nx2N`), RDO và lọc biên Inter. | Kiểm chứng LDP ở QP cố định trước khi bổ sung CBR, VBR và HRD với `delta_qp`. |
+| `Gen 3.2` | Low-Delay B (LDB). B-slice hỗ trợ dự đoán hai chiều. Cả L0 và L1 chỉ chứa ảnh quá khứ theo thứ tự hiển thị. | Kiểm chứng L0/L1 và dự đoán hai chiều. Thứ tự mã hóa trùng thứ tự hiển thị. |
+| `Gen 4` | Random Access (RA) và `Main 10`. GOP phân cấp, tham chiếu ảnh tương lai và sắp xếp lại khung hình. Bổ sung lookahead, phát hiện chuyển cảnh, GDR, VUI/HDR SEI và tùy chọn `4:2:2`, `4:4:4`. | Kiểm chứng truy cập ngẫu nhiên và thứ tự hiển thị sau giải mã. |
 
-Mở rộng độ sâu màu `Main10` (10-bit 4:2:0) là hạng mục độc lập với lõi 8-bit, được triển khai sau khi hoàn thành IP FPGA All-Intra 8-bit ở `Gen 2` để không chặn tiến độ lên phần cứng.
+Mở rộng độ sâu màu `Main 10` (10-bit 4:2:0) được triển khai tại `Gen 4`, độc lập với lõi 8-bit ban đầu để không chặn tiến độ lên phần cứng.
 
 ## 3. Yêu cầu phi chức năng (`NFR`)
 
@@ -64,23 +76,46 @@ Mở rộng độ sâu màu `Main10` (10-bit 4:2:0) là hạng mục độc lậ
 
 ### `NFR-02`: Hiệu quả nén (BD-rate)
 
-Hiệu quả nén được đo trên bộ dữ liệu chuẩn gồm 4 clip tự nhiên 720p/1080p và 1 clip Screen Content Class F (`BasketballDrillText`), ở 4 mức QP `{22, 27, 32, 37}`, chạy đơn luồng (`1T`). Mốc đối chiếu ngoài là `HM 20.0` (`0.00%`) và `libx265` với cấu hình công bằng (`--tune psnr`, `aq-mode=0`, `keyint=1` cho All-Intra). Số liệu đo cụ thể của các bộ mã hóa tham chiếu theo từng môi trường được ghi nhận trong `docs/reports/` (xem mốc chính thức tại [docs/reports/gen1-full90f-signoff.md](./reports/gen1-full90f-signoff.md)).
+Phân tầng 3 cấp dữ liệu đánh giá (nguồn chuẩn duy nhất):
+- **Cấp 1 — Phát triển và đo A/B:** `quick_9f` + `screen_content_9f` (Class F `BasketballDrillText`) cho **All-Intra**; tập nhanh gồm các **frame liên tiếp** cho **Inter** (*dự kiến bổ sung* — không dùng chuỗi lấy mẫu cách quãng của All-Intra để đánh giá Motion Estimation).
+- **Cấp 2 — Hồi quy và chốt giai đoạn:** `full_90f` (chuỗi 90 frame liên tiếp mỗi clip) cho cả All-Intra và Inter.
+- **Cấp 3 — Đánh giá phần cứng:** `4k_evaluation` (chuỗi 4K liên tiếp, *dự kiến bổ sung* vào `test/benchmark_edabk.py`) cho đánh giá nén, thông lượng và năng lượng trên phần cứng.
 
-| Thế hệ | Ngưỡng BD-Y (4 clip tự nhiên) | Ngưỡng BD-Y (Screen Content Class F) | Mục tiêu so với đối thủ |
+Phép đo chuẩn dùng 4 mức QP `{22, 27, 32, 37}`, đơn luồng (`1T`); mốc ngoài là `HM 20.0` (`0.00%`) và `libx265` / `x265` CLI cấu hình công bằng (`--tune psnr`, `aq-mode=0`, `keyint=1` cho All-Intra). `BD-Y` và `BD-YUV` phải tính **trực tiếp** với từng đối thủ cùng cấu hình (không suy ra từ hiệu hai BD-rate so với HM 20.0). Mốc chính thức hiện tại được ghi tại [docs/reports/gen2-baseline-x265cli-full90f.md](./reports/gen2-baseline-x265cli-full90f.md).
+
+| Thế hệ | BD-Y trung bình 4 clip tự nhiên (`full_90f`) | Ngưỡng BD-Y (Screen Content Class F) | Mục tiêu so với đối thủ |
 |---|---:|---:|---|
-| `Gen 1` (All-Intra Golden Model) | `<= +6.5%` đến `+7.0%` vs HM 20.0 | `<= +7.5%` vs HM 20.0 | Tốt hơn `x265-slow`, `x265-medium` và GPU All-Intra. |
-| `Gen 2` (All-Intra Streaming, 2-4 Tiles) | `<= +8.0%` đến `+8.5%` vs HM 20.0 | `<= +9.0%` vs HM 20.0 | Ngang hoặc tốt hơn `x265-slow`; tốt hơn GPU All-Intra và IP thương mại. |
-| `Gen 3` (Inter LDP và Rate Control) | Ngang hoặc tốt hơn `x265-medium`/`slow` LDP | Ngang hoặc tốt hơn `x265-medium`/`slow` LDP | Tốt hơn GPU `NVENC` Low-Latency trong cùng cấu hình. |
-| `Gen 4` (Inter RA / Full Codec) | Ngang hoặc tốt hơn `x265-slow` RA | Ngang hoặc tốt hơn `x265-slow` RA | Tốt hơn GPU `NVENC` và IP thương mại trong cùng cấu hình. |
+| `Gen 1` (All-Intra Golden Model) | `1x1` `<= +6.5%` so với HM 20.0 | `<= +7.5%` vs HM 20.0 | Ngang hoặc hơn `x265-medium` (mốc kiểm chứng ban đầu). |
+| `Gen 2` (All-Intra Streaming, 2 hoặc 4 tile) | 2 tile `<= +8.0%`, 4 tile `<= +8.5%` so với HM 20.0 | `<= +9.0%` vs HM 20.0 | Ngang hoặc hơn `x265-medium` ở cấu hình All-Intra. |
+| `Gen 3.1` (LDP) | Ngang hoặc hơn `x265-medium` LDP | Ngang hoặc hơn `x265-medium` LDP | Tiệm cận `x265-slow` và vượt encoder phần cứng đo trực tiếp cùng chế độ LDP. |
+| `Gen 3.2` (LDB) | Ngang hoặc hơn `x265-medium` LDB | Ngang hoặc hơn `x265-medium` LDB | Tiệm cận `x265-slow` và vượt encoder phần cứng đo trực tiếp cùng chế độ LDB. |
+| `Gen 4` (Inter RA / Full Codec) | Vượt `x265-slow` RA | Vượt `x265-slow` RA | Vượt `x265-slow` và các bộ mã hóa phần cứng đo trực tiếp cùng điều kiện. |
+
+Các ngưỡng All-Intra và bảng tiêu chí hoàn thành `Gen 2.1` dưới đây là điều kiện bắt buộc của giai đoạn tương ứng. Toàn bộ các dòng `Gen 3.1`, `Gen 3.2` và `Gen 4` (cả hai cột ngưỡng lẫn cột mục tiêu so với đối thủ) là định hướng phát triển và nghiên cứu; ngưỡng đóng cụ thể sẽ khóa sau khi hoàn tất mốc `exact` và baseline Inter.
+
+#### Tiêu chí hoàn thành Gen 2.1 (All-Intra `--mode=fast`)
+
+Giao thức đo cực đại (`SATD` và lượt thử `TU`): trên `quick_9f`, `screen_content_9f` và `full_90f`, 4 mức QP `{22, 27, 32, 37}`, các cấu hình `1x1`, `2x1-lf0`, `2x2-lf0`, kèm kiểm tra cận trên lý thuyết ở cấu hình mặc định.
+
+| Chỉ tiêu | Điều kiện hoàn thành | Ghi chú phạm vi |
+|---|---:|---|
+| `Max SATD samples/CTU` | `<= 250,000` | Giảm `>= 65%` so với mốc `716,800` tại [issue-28-rmd-tu-counters-orig-view.md](./reports/issue-28-rmd-tu-counters-orig-view.md). |
+| `max TU/CTU` (lượt thử TU) | `<= 2,272` | Chỉ áp dụng cho cấu hình hình học mặc định đã xác minh tại Issue `#28` (`MaxCUWidth=64`, `MaxCUHeight=64`, `MaxPartitionDepth=4`, `QuadtreeTULog2MinSize=2`, `QuadtreeTULog2MaxSize=5`, `QuadtreeTUMaxDepthIntra=1`, `TransformSkip=1`, `TransformSkipLog2MaxSize=2`, `TransformSkipFast=1`); không áp dụng chung cho mọi cấu hình HEVC. |
+| `BD-Y` 1 tile (`1x1`) vs HM 20.0 | `<= +5.0%` | Trung bình 4 clip trên `full_90f`. |
+| `BD-Y` 2 tile độc lập (`2x1-lf0`) vs HM 20.0 | `<= +5.5%` | Trung bình 4 clip trên `full_90f`. |
+| `BD-Y` trực tiếp vs `x265-medium` (`2x1-lf0`) | `<= 0.0%` | Trung bình 4 clip trên `full_90f`, anchor là `x265-medium (1T)`. |
+
+Các mục tiêu nâng cao và nghiên cứu dài hạn được duy trì tại [DESIGN_TARGETS.md](DESIGN_TARGETS.md).
 
 ### `NFR-03`: Thông lượng, độ trễ, công suất và bộ nhớ
+
+Mốc hoàn thành bắt buộc cho **Gen 2 FPGA** là `4K60` trên `ZCU104` với 2 nhân RTL và tài nguyên LUT, DSP, BRAM mỗi loại `<= 75%` (Post-Route). Các mốc `4K120–240` và `>= 4K480` trên một luồng video duy nhất là mục tiêu phát triển và nghiên cứu đề xuất tại [DESIGN_TARGETS.md](DESIGN_TARGETS.md).
 
 | Hạng mục | Nền tảng / Cấu hình | Mục tiêu | Ghi chú đối chiếu |
 |---|---|---|---|
 | Tốc độ và RAM Golden Model CPU | `Gen 1`, C++ scalar 1T (không SIMD để giữ ánh xạ 1-1 sang phần cứng) | Tốc độ gấp khoảng `3x` đến `4x` so với `exact`; Peak RAM `<= Peak RAM (--mode=exact)` và `<= 60%` Peak RAM của `x265-slow` (1T) ở cùng độ phân giải | Ngưỡng tương đối độc lập với máy đo. |
-| Thông lượng FPGA All-Intra | ZCU104 (`230K` LUT, `1,728` DSP, `312` BRAM; sử dụng `<= 70-75%`, trừ `10-15%` lệch tải giữa các Tile) | Hybrid (`250 MHz`, 2-4 Tiles): `4K @ 60-120 FPS`<br>Full RTL (`300 MHz`, 2-4 Tiles): `4K @ 100-200 FPS` (`120-200 FPS` với 4 Tiles)<br>UltraScale+ lớn: `4K @ 240-400 FPS` | Gấp `2x` đến `3.3x` (ZCU104, 4 Tiles Full RTL) và `4x` đến `6x` (UltraScale+ lớn) so với IP soft-FPGA 4K60 thương mại. |
-| Thông lượng FPGA Full Inter | `Gen 3` và `Gen 4` (có Search Window Cache) | ZCU104 (1-2 nhân Tile): `4K @ 60-120 FPS`<br>UltraScale+ lớn: `4K @ 120+ FPS` | Xử lý thời gian thực 4K đầy đủ Inter P/B. |
-| Độ trễ và công suất | ZCU104 (1-pass CTU streaming) | Độ trễ từ đầu vào tới đầu ra `< 1 ms`; công suất khoảng `10-15 W` | Thấp hơn GPU rời (`15-30 ms`, `150-300 W`) từ `15x` đến `30x` về độ trễ và cao hơn về `FPS/Watt`. |
+| Tài nguyên FPGA | ZCU104 (`230K` LUT, `1,728` DSP, `312` BRAM) | LUT, DSP và BRAM mỗi loại `<= 75%` (tính dự phòng lệch tải giữa các Tile) | Kiểm chứng sau đặt và định tuyến (Post-Route). |
+| Độ trễ và công suất | Chế độ độ trễ thấp trên FPGA | Độ trễ `< 1 ms` (từ mẫu đầu vào đầu tiên đến byte dữ liệu CTU đầu tiên sau slice header); tối ưu `FPS/Watt` | Ghi riêng thời gian hoàn tất cả khung hình và đo công suất toàn bo. |
 
 ### `NFR-04`: Khả năng bảo trì và tái lập
 
@@ -118,11 +153,11 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 | Thành phần / Nút thắt | Ràng buộc và hướng xử lý |
 |---|---|
 | 1-pass CTU Streaming | Xử lý lệch pha biên `DBF(-4, -4)` và `SAO(-5, -5)` qua Line Buffer (BRAM/URAM), bỏ đọc/ghi khung ảnh tái tạo qua DDR ở chế độ All-Intra. |
-| Giới hạn chu kỳ/CTU | Để đạt `<= 2,500 chu kỳ/CTU` ở pha phần cứng All-Intra, thiết kế cần giới hạn `max TU/CTU <= 600-1,000` (cắt `TransformSkip` hoặc giới hạn `4x4 NxN`) hoặc bố trí `2-4` lane Transform-Quant song song. Mọi thay đổi rút gọn thuật toán (nếu áp dụng) phải được cập nhật ngay trong Golden Model C++ trước khi chuyển sang RTL để giữ khớp bit-exact. |
+| Giới hạn chu kỳ/CTU | Để đạt ngân sách chu kỳ/CTU ở pha phần cứng All-Intra (mục tiêu tham khảo `<= 2,500 chu kỳ/CTU` cần kiểm chứng bằng mô hình chu kỳ và tổng hợp RTL), các phương án kiến trúc dự kiến gồm giới hạn lượt thử `max TU/CTU` (cắt `TransformSkip` hoặc giới hạn `4x4 NxN`) hoặc bố trí nhiều lane Transform-Quant song song. Mọi thay đổi rút gọn thuật toán (nếu áp dụng) phải được cập nhật ngay trong Golden Model C++ trước khi chuyển sang RTL để giữ khớp bit-exact. |
 | Vòng phản hồi Intra (`4x4 SIZE_NxN`) | Hạn chế độ dài vòng lặp phụ thuộc điểm ảnh tái tạo trái/trên; nếu dùng điểm ảnh gốc cho tầng RMD để phá vòng lặp, cần đồng bộ trước ở Golden Model. |
 | Áp lực cổng BRAM (`ARRAY_PARTITION`) | Thu hẹp kiểu lưu trữ bộ đệm CTU theo `HW-02`; ưu tiên URAM cho Line Buffer và Search Window Cache. |
 | Đạt timing CABAC (`250-300 MHz`, `II = 1`) | Viết RTL tay (SystemVerilog) cho khối CABAC để tránh giới hạn vòng renormalization của HLS. |
-| Băng thông DDR4 ở Inter (`Gen 3` và `Gen 4`) | Dùng Search Window Cache trên URAM/BRAM để tái sử dụng vùng tìm kiếm giữa các CTU liền kề. |
+| Băng thông DDR4 cho LDP, LDB và RA | Dùng Search Window Cache trên URAM/BRAM để tái sử dụng vùng tìm kiếm giữa các CTU liền kề. |
 
 ## 5. Yêu cầu kiểm chứng và đánh giá (`VER`)
 
@@ -133,13 +168,16 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 | `VER-01.1` | Hồi quy Build và CLI | Release `ctest` (`ModelTests` và `CliIoRegression`) PASS 100%. |
 | `VER-01.2` | An toàn bộ nhớ và số học | Debug ASan/UBSan (`halt_on_error=1:detect_leaks=1`) PASS 100%, gồm ca biên `QP = 0` và `QP = 51`. |
 | `VER-01.3` | Giữ nguyên `--mode=exact` | Đối chiếu HM 20.0 đạt `6/6` ở `verify_standalone_all_intra.py` và 100% ca hợp lệ ở `verify_hm_matrix.py`. |
-| `VER-01.4` | Tuân thủ chuẩn `--mode=fast` | 100% ca chuẩn (`quick_9f` và `screen_content_9f` trên 4 QP) giải mã bằng HM 20.0 `TAppDecoderStatic` khớp từng byte `rec.yuv`. Khi đóng mỗi thế hệ (`Gen 1` đến `Gen 4`), phải chạy xác nhận thêm trên tập `full_90f` (90 frame/clip). |
-| `VER-01.5` | Báo cáo đo đạc | Ghi đủ `FPS`, `RAM`, `BD-Y`, `BD-YUV`, `avg/max TU/CTU`, `RDOQ/CTU`, `CABAC_est/CTU`, `estBit/CTU` (kèm đối chứng `x265` hoặc GPU cùng cấu hình khi có thiết bị) vào `docs/reports/`. |
+| `VER-01.4` | Tuân thủ chuẩn `--mode=fast` | 100% ca chuẩn giải mã bằng HM 20.0 `TAppDecoderStatic` khớp từng byte `rec.yuv` theo phân tầng 3 cấp dữ liệu tại `NFR-02` (`quick_9f` + `screen_content_9f` cho All-Intra; tập nhanh frame liên tiếp dự kiến bổ sung cho Inter; `full_90f` khi đóng từng thế hệ; `4k_evaluation` dự kiến bổ sung khi đánh giá phần cứng). |
+| `VER-01.5` | Báo cáo đo đạc | Ghi đủ `FPS`, `RAM`, `BD-Y`, `BD-YUV` (kèm BD-rate tính trực tiếp với đối thủ như `x265-medium`, `x265-slow` hoặc bộ mã hóa phần cứng đo cùng điều kiện), `RMD/CTU`, `avg/max SATD_pels/CTU`, `avg/max TU/CTU`, `TU_pels/CTU`, `RDOQ/CTU`, `CABAC_est/CTU`, `estBit/CTU` vào `docs/reports/`. |
+| `VER-01.6` | Hồi quy Inter ở QP cố định | So sánh từng byte bitstream và ảnh tái tạo của `exact` với HM 20.0 trên chuỗi frame liên tiếp dùng `encoder_lowdelay_P_main.cfg` (LDP), `encoder_lowdelay_main.cfg` (LDB), `encoder_randomaccess_main.cfg` (RA Main) và `encoder_randomaccess_main10.cfg` (RA Main 10 ở `Gen 4`). Với RA, dùng ít nhất `effectiveIntraPeriod + GOPSize + 1` khung hình. HM quy đổi `IntraPeriod = -32` theo tốc độ khung hình. Giải mã lại từ điểm truy cập ngẫu nhiên thứ hai và đối chiếu ảnh tại điểm đó cùng một GOP tiếp theo với kết quả giải mã từ đầu theo thứ tự hiển thị. |
 
 ### `VER-02`: Điều kiện chuyển sang phần cứng
 
 | Mã điều kiện | Điều kiện tiên quyết trước khi triển khai RTL/Hybrid | Tiêu chí đạt |
 |---|---|---|
-| `VER-02.1` | Chốt Golden Model C++ | Cố định thuật toán, độ rộng bit và vượt qua trọn bộ `VER-01` trên tập `full_90f`. |
+| `VER-02.1` | Chốt Golden Model C++ | Cố định thuật toán, độ rộng bit và vượt qua các tiêu chí `VER-01` thuộc phạm vi thế hệ tương ứng (mỗi tiêu chí chạy theo bộ ca riêng; `full_90f` áp dụng cho các phép đo và hồi quy cần tập đó; `VER-01.1` đến `VER-01.5` cho All-Intra `Gen 2`, bổ sung `VER-01.6` khi sang Inter `Gen 3` và `Gen 4`). |
 | `VER-02.2` | Hoàn thiện đặc tả giao diện `ARM-PL/DDR` | Hoàn thiện bản đồ thanh ghi điều khiển, định dạng descriptor Y/Cb/Cr, quy tắc stride/alignment, trạng thái phiên làm việc và xử lý lỗi/thử lại frame. |
 | `VER-02.3` | Mô phỏng đối chiếu từng khối (cosim) | Xuất bộ golden test vector từ Golden Model C++ theo từng tầng (`PreAnalysis -> RMD -> Intra/Inter -> TQ -> DBF -> SAO -> CABAC`) và xác minh khớp từng bit/byte trên QuestaSim / Vivado kết hợp `TAppDecoderStatic`. |
+
+Các khối tính toán lõi đã ổn định giao diện được phép triển khai RTL song song trước khi hoàn tất toàn bộ thế hệ. Kết quả tổng hợp phần cứng (`Fmax`, chu kỳ/CTU, LUT/DSP/BRAM) được phản hồi lại Golden Model C++ để điều chỉnh thuật toán và kiến trúc trước khi chốt tích hợp toàn nhân.
