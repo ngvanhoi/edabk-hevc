@@ -13,6 +13,7 @@ Measures on real YUV sequences from datasets/manifest.json:
 """
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -136,6 +137,8 @@ def polyfit_cubic(x, y):
         piv = max(range(col, n), key=lambda r: abs(A[r][col]))
         A[col], A[piv] = A[piv], A[col]
         b[col], b[piv] = b[piv], b[col]
+        if abs(A[col][col]) <= 1e-15:
+            return None
         for r in range(col + 1, n):
             factor = A[r][col] / A[col][col]
             for k in range(col, n):
@@ -143,6 +146,8 @@ def polyfit_cubic(x, y):
             b[r] -= factor * b[col]
     coeffs = [0.0] * n
     for r in range(n - 1, -1, -1):
+        if abs(A[r][r]) <= 1e-15:
+            return None
         s = b[r] - sum(A[r][k] * coeffs[k] for k in range(r + 1, n))
         coeffs[r] = s / A[r][r]
     return coeffs
@@ -163,8 +168,12 @@ def bjontegaard_bdrate(r1, psnr1, r2, psnr2):
     p2 = sorted(zip(psnr2, [math.log10(r) for r in r2]))
     x1, y1 = [t[0] for t in p1], [t[1] for t in p1]
     x2, y2 = [t[0] for t in p2], [t[1] for t in p2]
+    if len(set(x1)) < 4 or len(set(x2)) < 4:
+        return None
     c1 = polyfit_cubic(x1, y1)
     c2 = polyfit_cubic(x2, y2)
+    if c1 is None or c2 is None:
+        return None
     lo = max(min(x1), min(x2))
     hi = min(max(x1), max(x2))
     if hi <= lo:
@@ -221,7 +230,265 @@ def parse_bench_stats(stdout: str):
             "16x16": int(kv["max_TU_16x16/CTU"]),
             "32x32": int(kv["max_TU_32x32/CTU"]),
         }
+    if "RMD_cands/PU" in kv:
+        res["rmd_candidates_per_pu"] = float(kv["RMD_cands/PU"])
+    if "max_RMD_cands/PU" in kv:
+        res["max_rmd_candidates_per_pu"] = int(kv["max_RMD_cands/PU"])
     return res
+
+
+def validate_extra_enc_args(extra_args: list[str]) -> list[str]:
+    """Reject benchmark-managed mode/QP flags in --extra-args while allowing Tile/WPP/Slice/coding options."""
+    for tok in extra_args:
+        flag = tok.split("=", 1)[0].strip().lower()
+        if flag in ("-q", "--qp", "-qp") or (len(tok) > 2 and tok[:2].lower() == "-q" and tok[2:].isdigit()):
+            raise ValueError(
+                f"--extra-args cannot override benchmark-managed QP flag '{tok}' (use --qps instead)"
+            )
+        if flag in ("-m", "--mode", "-mode"):
+            raise ValueError(
+                f"--extra-args cannot override benchmark-managed mode flag '{tok}' (use --modes instead)"
+            )
+    return extra_args
+
+
+def compute_bdrate_vs_anchor(configs: dict, anchor_label: str, *, round_digits: int | None = 2) -> dict:
+    """Compute BD-rate Y/YUV independently against anchor_label for every 4-QP config."""
+    out = {}
+    anchor = configs.get(anchor_label)
+    if not isinstance(anchor, list) or len(anchor) != 4 or not all(isinstance(r, dict) for r in anchor):
+        return out
+    a_rates = [r.get("bitrate_kbps") for r in anchor]
+    a_y = [r.get("y_psnr_db") for r in anchor]
+    a_yuv = [r.get("yuv_psnr_db") for r in anchor]
+    for label, runs in configs.items():
+        if label == anchor_label or not isinstance(runs, list) or len(runs) != 4 or not all(isinstance(r, dict) for r in runs):
+            continue
+        t_rates = [r.get("bitrate_kbps") for r in runs]
+        bd_y = bjontegaard_bdrate(a_rates, a_y, t_rates, [r.get("y_psnr_db") for r in runs])
+        bd_yuv = bjontegaard_bdrate(a_rates, a_yuv, t_rates, [r.get("yuv_psnr_db") for r in runs])
+        if round_digits is None:
+            out[label] = {
+                "bd_rate_y_pct": bd_y,
+                "bd_rate_yuv_pct": bd_yuv,
+            }
+        else:
+            out[label] = {
+                "bd_rate_y_pct": round(bd_y, round_digits) if bd_y is not None else None,
+                "bd_rate_yuv_pct": round(bd_yuv, round_digits) if bd_yuv is not None else None,
+            }
+    return out
+
+
+def accumulate_bdrate(accum: dict, label: str, bd_y, bd_yuv) -> None:
+    """Accumulate BD-Y and BD-YUV independently so one degenerate metric does not drop the other."""
+    if bd_y is not None:
+        accum.setdefault(label, {"y": [], "yuv": []})["y"].append(bd_y)
+    if bd_yuv is not None:
+        accum.setdefault(label, {"y": [], "yuv": []})["yuv"].append(bd_yuv)
+
+
+def summarize_bdrate_accum(accum: dict) -> dict:
+    """Average unrounded BD-Y/BD-YUV buckets independently and report valid clip counts."""
+    out = {}
+    for label, buckets in accum.items():
+        ys = buckets.get("y", [])
+        yuvs = buckets.get("yuv", [])
+        if not ys and not yuvs:
+            continue
+        my = (sum(ys) / len(ys)) if ys else None
+        myuv = (sum(yuvs) / len(yuvs)) if yuvs else None
+        out[label] = {
+            "avg_bd_rate_y_pct": round(my, 2) if my is not None else None,
+            "avg_bd_rate_yuv_pct": round(myuv, 2) if myuv is not None else None,
+            "valid_clips_y": len(ys),
+            "valid_clips_yuv": len(yuvs),
+        }
+    return out
+
+
+def round_bdrate_map(raw_map: dict, digits: int = 2) -> dict:
+    """Round each BD-rate Y/YUV entry to digits while preserving None."""
+    return {
+        lbl: {
+            "bd_rate_y_pct": round(bd_pair["bd_rate_y_pct"], digits) if bd_pair["bd_rate_y_pct"] is not None else None,
+            "bd_rate_yuv_pct": round(bd_pair["bd_rate_yuv_pct"], digits) if bd_pair["bd_rate_yuv_pct"] is not None else None,
+        }
+        for lbl, bd_pair in raw_map.items()
+    }
+
+
+def merge_clip_profile_result(merged: dict | None, pdata: dict, cname: str, tile_configs: list[str], prof: str) -> dict:
+    """Merge one tile profile JSON payload for a clip and refresh bdrate_vs_x265_medium across all profiles."""
+    pclip = copy.deepcopy(pdata["clips"][cname])
+    if merged is None:
+        pclip["bdrate_vs_x265_medium"] = compute_bdrate_vs_anchor(pclip["configs"], "x265-medium (1T)")
+        return {
+            "dataset_set": pdata["dataset_set"],
+            "git_commit": pdata["git_commit"],
+            "compiler": pdata["compiler"],
+            "modes": pdata["modes"],
+            "qps": pdata["qps"],
+            "tile_configs": list(tile_configs),
+            "cfg_sha256": pdata.get("cfg_sha256"),
+            "x265_info": pdata.get("x265_info"),
+            "x265_runner": pdata.get("x265_runner"),
+            "x265_recon": pdata.get("x265_recon"),
+            "clips": {cname: pclip},
+        }
+
+    dst_clip = merged["clips"][cname]
+    if pclip.get("anchor_label") != dst_clip.get("anchor_label"):
+        raise ValueError(
+            f"Inconsistent anchor_label for clip '{cname}' profile '{prof}': "
+            f"expected '{dst_clip.get('anchor_label')}', got '{pclip.get('anchor_label')}'"
+        )
+    newly_added = set()
+    for k, v in pclip["configs"].items():
+        if k not in dst_clip["configs"]:
+            dst_clip["configs"][k] = v
+            newly_added.add(k)
+    dst_clip.setdefault("bdrate_vs_edabk", {})
+    for k, v in pclip.get("bdrate_vs_edabk", {}).items():
+        dst_clip["bdrate_vs_edabk"][k] = v
+    if "reused_configs" in pclip:
+        existing = set(dst_clip.get("reused_configs", []))
+        existing.update(k for k in pclip["reused_configs"] if k in newly_added)
+        if existing:
+            dst_clip["reused_configs"] = sorted(existing)
+    dst_clip["bdrate_vs_x265_medium"] = compute_bdrate_vs_anchor(dst_clip["configs"], "x265-medium (1T)")
+    return merged
+
+
+def _fmt_bd_pct(val) -> str:
+    return f"{val:+.2f}%" if val is not None else "—"
+
+
+def aggregate_full90f_clips(clip_entries: list[tuple[str, dict, list[str]]], commit_sha: str) -> tuple[dict, list[str]]:
+    """Aggregate per-clip full_90f results using unrounded per-clip BD-rates and independent Y/YUV buckets."""
+    merged = {
+        "dataset_set": "full_90f",
+        "commit_sha": commit_sha,
+        "modes": [],
+        "tile_configs": [],
+        "qps": [],
+        "anchor_label": None,
+        "cfg_sha256": None,
+        "x265_info": None,
+        "x265_runner": None,
+        "x265_recon": None,
+        "clips": {},
+        "summary": {"avg_bdrate_vs_edabk": {}, "avg_bdrate_vs_x265_medium": {}},
+        "runner_env": {},
+    }
+    anchor_labels = []
+    bd_accum = {}
+    bd_x265m_accum = {}
+    md_rows = []
+
+    for cname, data, env_lines in clip_entries:
+        if not merged["modes"]:
+            merged["modes"] = list(data["modes"])
+            merged["tile_configs"] = list(data.get("tile_configs", []))
+            merged["qps"] = list(data["qps"])
+        if merged["cfg_sha256"] is None and "cfg_sha256" in data:
+            merged["cfg_sha256"] = data["cfg_sha256"]
+        if merged["x265_info"] is None and "x265_info" in data:
+            merged["x265_info"] = data["x265_info"]
+        if merged["x265_runner"] is None and "x265_runner" in data:
+            merged["x265_runner"] = data["x265_runner"]
+        if merged["x265_recon"] is None and "x265_recon" in data:
+            merged["x265_recon"] = data["x265_recon"]
+
+        clip_res = copy.deepcopy(data["clips"][cname])
+        anchor_label = clip_res.get("anchor_label")
+        if not anchor_label:
+            raise ValueError(f"Missing anchor_label for clip '{cname}'")
+        if anchor_label not in anchor_labels:
+            anchor_labels.append(anchor_label)
+
+        raw_edabk = compute_bdrate_vs_anchor(clip_res["configs"], anchor_label, round_digits=None)
+        clip_res["bdrate_vs_edabk"] = round_bdrate_map(raw_edabk)
+        for label, bd_pair in raw_edabk.items():
+            accumulate_bdrate(bd_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"])
+
+        raw_x265m = compute_bdrate_vs_anchor(clip_res["configs"], "x265-medium (1T)", round_digits=None)
+        clip_res["bdrate_vs_x265_medium"] = round_bdrate_map(raw_x265m)
+        for label, bd_pair in raw_x265m.items():
+            accumulate_bdrate(bd_x265m_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"])
+
+        merged["clips"][cname] = clip_res
+        if env_lines:
+            merged["runner_env"][cname] = list(env_lines)
+
+        reused_set = set(clip_res.get("reused_configs", []))
+        for label, runs in clip_res["configs"].items():
+            r32 = next((r for r in runs if r["qp"] == 32), runs[0])
+            bd = clip_res["bdrate_vs_edabk"].get(label)
+            is_reused = label in reused_set
+            label_col = f"`{label}` (reused)" if is_reused else f"`{label}`"
+            fps_s = "—" if is_reused else f"{r32['fps']:.2f}"
+            ram_s = "—" if is_reused else f"{r32['peak_mib']:.1f}"
+            if label == anchor_label:
+                bdy_s, bdyuv_s = "+0.00%", "+0.00%"
+            elif bd:
+                bdy_s = _fmt_bd_pct(bd.get("bd_rate_y_pct"))
+                bdyuv_s = _fmt_bd_pct(bd.get("bd_rate_yuv_pct"))
+            else:
+                bdy_s, bdyuv_s = "—", "—"
+
+            hw = r32.get("hw_stats")
+            tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
+            max_tu_s = f"{hw['max_tu_calls_per_ctu']}" if (hw and hw.get("max_tu_calls_per_ctu") is not None) else "—"
+            cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
+            ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
+            md_rows.append(
+                f"| `{cname}` | {label_col} | {fps_s} | {ram_s} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bdy_s} | {bdyuv_s} | {tu_s} | {max_tu_s} | {cb_s} | {ceb_s} |"
+            )
+
+    if len(anchor_labels) != 1:
+        raise ValueError(f"Inconsistent anchor_label across clips: {anchor_labels}")
+    anchor_desc = anchor_labels[0]
+    merged["anchor_label"] = anchor_desc
+
+    avg_edabk = summarize_bdrate_accum(bd_accum)
+    merged["summary"]["avg_bdrate_vs_edabk"] = avg_edabk
+    avg_lines = [
+        "",
+        f"## Average BD-rate vs {anchor_desc}",
+        "",
+        "| Config | Avg BD-rate Y | Avg BD-rate YUV | Clips (Y/YUV) |",
+        "|---|---:|---:|---:|",
+    ]
+    for label, entry in avg_edabk.items():
+        avg_lines.append(
+            f"| `{label}` | {_fmt_bd_pct(entry['avg_bd_rate_y_pct'])} | {_fmt_bd_pct(entry['avg_bd_rate_yuv_pct'])} | {entry['valid_clips_y']}/{entry['valid_clips_yuv']} |"
+        )
+
+    avg_x265m = summarize_bdrate_accum(bd_x265m_accum)
+    merged["summary"]["avg_bdrate_vs_x265_medium"] = avg_x265m
+    if avg_x265m:
+        avg_lines.extend([
+            "",
+            "## Average BD-rate vs x265-medium (1T)",
+            "",
+            "| Config | Avg BD-rate Y | Avg BD-rate YUV | Clips (Y/YUV) |",
+            "|---|---:|---:|---:|",
+        ])
+        for label, entry in avg_x265m.items():
+            avg_lines.append(
+                f"| `{label}` | {_fmt_bd_pct(entry['avg_bd_rate_y_pct'])} | {_fmt_bd_pct(entry['avg_bd_rate_yuv_pct'])} | {entry['valid_clips_y']}/{entry['valid_clips_yuv']} |"
+            )
+
+    md_lines = [
+        f"# Full 90f Benchmark Report (`{merged['commit_sha'][:7]}`)",
+        "",
+        f"Anchor: `{anchor_desc}`",
+        "",
+        "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y | BD-rate YUV | avg TU/CTU | max TU/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ] + md_rows + avg_lines
+    return merged, md_lines
 
 
 def file_sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
@@ -527,7 +794,11 @@ def main() -> int:
         print("ERROR: --modes is empty", file=sys.stderr)
         return 2
     presets = [p.strip() for p in args.presets.split(",") if p.strip()]
-    extra_enc_args = shlex.split(args.extra_args) if args.extra_args else []
+    try:
+        extra_enc_args = validate_extra_enc_args(shlex.split(args.extra_args) if args.extra_args else [])
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     for m in modes:
         if m not in ("exact", "fast"):
             print(f"ERROR: Invalid mode '{m}' (expected exact or fast)", file=sys.stderr)
@@ -616,11 +887,20 @@ def main() -> int:
         md_rows = []
         anchor_labels = []
         bd_accum = {}
+        bd_x265m_accum = {}
         for clip in entries:
             cname = clip["name"]
             yuv = Path(clip["file"])
             w, h, fps, frames = clip["width"], clip["height"], clip["fps"], clip["frames"]
-            clip_res = {"width": w, "height": h, "fps": fps, "frames": frames, "configs": {}, "bdrate_vs_edabk": {}}
+            clip_res = {
+                "width": w,
+                "height": h,
+                "fps": fps,
+                "frames": frames,
+                "configs": {},
+                "bdrate_vs_edabk": {},
+                "bdrate_vs_x265_medium": {},
+            }
             if clip.get("sha256"):
                 clip_res["sha256"] = clip["sha256"]
             anchor_clip = anchor_data["clips"][cname] if anchor_data else None
@@ -721,9 +1001,12 @@ def main() -> int:
                         rmd_str = (
                             f" RMD/CTU={hw_stats['rmd_calls_per_ctu']:.1f}"
                             f" SATD_pels/CTU={hw_stats['satd_samples_per_ctu']:.0f}"
+                            f" maxSATD/CTU={hw_stats['max_satd_samples_per_ctu']}"
                             f" TU_pels/CTU={hw_stats['tu_samples_per_ctu']:.0f}"
                             if "rmd_calls_per_ctu" in hw_stats else ""
                         )
+                        if "rmd_candidates_per_pu" in hw_stats:
+                            rmd_str += f" RMD_cands/PU={hw_stats['rmd_candidates_per_pu']:.2f} maxCands/PU={hw_stats['max_rmd_candidates_per_pu']}"
                         hw_str = (
                             f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f}"
                             f"{max_tu_str}"
@@ -740,24 +1023,18 @@ def main() -> int:
             if anchor_label not in anchor_labels:
                 anchor_labels.append(anchor_label)
             clip_res["anchor_label"] = anchor_label
-            anchor = clip_res["configs"][anchor_label]
-            a_rates = [r["bitrate_kbps"] for r in anchor]
-            a_y = [r["y_psnr_db"] for r in anchor]
-            a_yuv = [r["yuv_psnr_db"] for r in anchor]
+            raw_edabk = compute_bdrate_vs_anchor(clip_res["configs"], anchor_label, round_digits=None)
+            clip_res["bdrate_vs_edabk"] = round_bdrate_map(raw_edabk)
+            for label, bd_pair in raw_edabk.items():
+                accumulate_bdrate(bd_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"])
 
             reused_set = set(reused_configs)
             for label, runs in clip_res["configs"].items():
                 if label == anchor_label:
                     bd_y, bd_yuv = 0.0, 0.0
-                elif len(runs) == 4 and len(anchor) == 4:
-                    bd_y = bjontegaard_bdrate(a_rates, a_y, [r["bitrate_kbps"] for r in runs], [r["y_psnr_db"] for r in runs])
-                    bd_yuv = bjontegaard_bdrate(a_rates, a_yuv, [r["bitrate_kbps"] for r in runs], [r["yuv_psnr_db"] for r in runs])
-                    clip_res["bdrate_vs_edabk"][label] = {
-                        "bd_rate_y_pct": round(bd_y, 2) if bd_y is not None else None,
-                        "bd_rate_yuv_pct": round(bd_yuv, 2) if bd_yuv is not None else None,
-                    }
-                    if bd_y is not None and bd_yuv is not None:
-                        bd_accum.setdefault(label, []).append((bd_y, bd_yuv))
+                elif label in raw_edabk:
+                    bd_y = raw_edabk[label]["bd_rate_y_pct"]
+                    bd_yuv = raw_edabk[label]["bd_rate_yuv_pct"]
                 else:
                     bd_y = bd_yuv = None
 
@@ -782,6 +1059,11 @@ def main() -> int:
                     f"| `{cname}` | {label_col} | {fps_s} | {ram_s} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {rmd_s} | {satd_s} | {max_satd_s} | {tup_s} | {cb_s} | {ceb_s} |"
                 )
 
+            raw_x265m = compute_bdrate_vs_anchor(clip_res["configs"], "x265-medium (1T)", round_digits=None)
+            clip_res["bdrate_vs_x265_medium"] = round_bdrate_map(raw_x265m)
+            for lbl, bd_pair in raw_x265m.items():
+                accumulate_bdrate(bd_x265m_accum, lbl, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"])
+
             report["clips"][cname] = clip_res
 
         anchor_desc = ", ".join(anchor_labels) if anchor_labels else "anchor"
@@ -794,14 +1076,22 @@ def main() -> int:
             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ] + md_rows
 
-        avg_bd = {}
+        avg_bd = summarize_bdrate_accum(bd_accum)
         print(f"\n=== AVERAGE BD-RATE vs {anchor_desc} (0.00%) ===")
-        for label, vals in bd_accum.items():
-            my = sum(v[0] for v in vals) / len(vals)
-            myuv = sum(v[1] for v in vals) / len(vals)
-            avg_bd[label] = {"avg_bd_rate_y_pct": round(my, 2), "avg_bd_rate_yuv_pct": round(myuv, 2)}
-            print(f"  {label:20s}: Y={my:+.2f}%, YUV={myuv:+.2f}%")
+        for label, entry in avg_bd.items():
+            my_s = f"{entry['avg_bd_rate_y_pct']:+.2f}%" if entry["avg_bd_rate_y_pct"] is not None else "—"
+            myuv_s = f"{entry['avg_bd_rate_yuv_pct']:+.2f}%" if entry["avg_bd_rate_yuv_pct"] is not None else "—"
+            print(f"  {label:20s}: Y={my_s} (n={entry['valid_clips_y']}), YUV={myuv_s} (n={entry['valid_clips_yuv']})")
         report["summary"]["avg_bdrate_vs_edabk"] = avg_bd
+
+        avg_bd_x265m = summarize_bdrate_accum(bd_x265m_accum)
+        if avg_bd_x265m:
+            print("\n=== AVERAGE BD-RATE vs x265-medium (1T) (0.00%) ===")
+            for label, entry in avg_bd_x265m.items():
+                my_s = f"{entry['avg_bd_rate_y_pct']:+.2f}%" if entry["avg_bd_rate_y_pct"] is not None else "—"
+                myuv_s = f"{entry['avg_bd_rate_yuv_pct']:+.2f}%" if entry["avg_bd_rate_yuv_pct"] is not None else "—"
+                print(f"  {label:20s}: Y={my_s} (n={entry['valid_clips_y']}), YUV={myuv_s} (n={entry['valid_clips_yuv']})")
+        report["summary"]["avg_bdrate_vs_x265_medium"] = avg_bd_x265m
 
         if args.json_out:
             Path(args.json_out).write_text(json.dumps(report, indent=2), encoding="utf-8")

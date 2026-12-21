@@ -772,6 +772,386 @@ class BenchmarkUtilsTest(unittest.TestCase):
             self.assertNotIn("Missing x265 binary", p_reused.stderr)
             self.assertIn("rc=99", p_reused.stderr)
 
+    def test_parse_bench_stats_rmd_candidates_backwards_compatible(self):
+        legacy = (
+            "BenchStats: CTUs=10 TU_calls=100 TU_calls/CTU=10.00 max_TU_calls/CTU=20 "
+            "RDOQ_calls=50 RDOQ_calls/CTU=5.00 CABAC_est_calls=0 CABAC_est_calls/CTU=0.00 "
+            "CABAC_estBit_calls=0 CABAC_estBit_calls/CTU=0.00 RMD_calls=100 RMD_calls/CTU=10.00 "
+            "max_RMD_calls/CTU=341 SATD_samples=160000 SATD_samples/CTU=16000.00 "
+            "max_SATD_samples/CTU=245760 TU_samples=6400 TU_samples/CTU=640.00 "
+            "max_TU_samples/CTU=1024 TU_4x4=40 TU_8x8=30 TU_16x16=20 TU_32x32=10 "
+            "max_TU_4x4/CTU=8 max_TU_8x8/CTU=6 max_TU_16x16/CTU=4 max_TU_32x32/CTU=2\n"
+        )
+        r_old = bm.parse_bench_stats(legacy)
+        self.assertIsNotNone(r_old)
+        self.assertNotIn("rmd_candidates_per_pu", r_old)
+
+        extended = legacy.strip() + " RMD_cands/PU=11.25 max_RMD_cands/PU=12\n"
+        r_new = bm.parse_bench_stats(extended)
+        self.assertIsNotNone(r_new)
+        self.assertAlmostEqual(r_new["rmd_candidates_per_pu"], 11.25)
+        self.assertEqual(r_new["max_rmd_candidates_per_pu"], 12)
+
+    def test_compute_bdrate_vs_anchor_x265_medium(self):
+        configs = {
+            "x265-medium (1T)": [
+                {"qp": 22, "bitrate_kbps": 1000.0, "y_psnr_db": 40.0, "yuv_psnr_db": 41.0},
+                {"qp": 27, "bitrate_kbps": 500.0, "y_psnr_db": 38.0, "yuv_psnr_db": 39.0},
+                {"qp": 32, "bitrate_kbps": 250.0, "y_psnr_db": 36.0, "yuv_psnr_db": 37.0},
+                {"qp": 37, "bitrate_kbps": 125.0, "y_psnr_db": 34.0, "yuv_psnr_db": 35.0},
+            ],
+            "edabk-fast (1T)": [
+                {"qp": 22, "bitrate_kbps": 900.0, "y_psnr_db": 40.0, "yuv_psnr_db": 41.0},
+                {"qp": 27, "bitrate_kbps": 450.0, "y_psnr_db": 38.0, "yuv_psnr_db": 39.0},
+                {"qp": 32, "bitrate_kbps": 225.0, "y_psnr_db": 36.0, "yuv_psnr_db": 37.0},
+                {"qp": 37, "bitrate_kbps": 112.5, "y_psnr_db": 34.0, "yuv_psnr_db": 35.0},
+            ],
+            "x265-medium (MT)": [
+                {"qp": 32, "bitrate_kbps": 250.0, "y_psnr_db": 36.0, "yuv_psnr_db": 37.0},
+            ],
+        }
+        res = bm.compute_bdrate_vs_anchor(configs, "x265-medium (1T)")
+        self.assertIn("edabk-fast (1T)", res)
+        self.assertNotIn("x265-medium (1T)", res)
+        self.assertNotIn("x265-medium (MT)", res)
+        self.assertAlmostEqual(res["edabk-fast (1T)"]["bd_rate_y_pct"], -10.0, places=2)
+        self.assertAlmostEqual(res["edabk-fast (1T)"]["bd_rate_yuv_pct"], -10.0, places=2)
+
+    def test_bjontegaard_bdrate_duplicate_psnr_returns_none(self):
+        rates = [1000.0, 500.0, 250.0, 125.0]
+        dup_psnr = [40.0, 38.0, 38.0, 34.0]
+        ok_psnr = [40.0, 38.0, 36.0, 34.0]
+        self.assertIsNone(bm.bjontegaard_bdrate(rates, dup_psnr, rates, ok_psnr))
+        self.assertIsNone(bm.bjontegaard_bdrate(rates, ok_psnr, rates, dup_psnr))
+
+        configs = {
+            "x265-medium (1T)": [
+                {"qp": qp, "bitrate_kbps": r, "y_psnr_db": p, "yuv_psnr_db": p + 1.0}
+                for qp, r, p in zip([22, 27, 32, 37], rates, dup_psnr)
+            ],
+            "edabk-fast (1T)": [
+                {"qp": qp, "bitrate_kbps": r * 0.9, "y_psnr_db": p, "yuv_psnr_db": p + 1.0}
+                for qp, r, p in zip([22, 27, 32, 37], rates, ok_psnr)
+            ],
+        }
+        res = bm.compute_bdrate_vs_anchor(configs, "x265-medium (1T)")
+        self.assertIsNone(res["edabk-fast (1T)"]["bd_rate_y_pct"])
+        self.assertIsNone(res["edabk-fast (1T)"]["bd_rate_yuv_pct"])
+
+    def test_compute_bdrate_vs_anchor_unrounded_precision(self):
+        configs = {
+            "x265-medium (1T)": [
+                {"qp": 22, "bitrate_kbps": 1000.0, "y_psnr_db": 40.0, "yuv_psnr_db": 41.0},
+                {"qp": 27, "bitrate_kbps": 500.0, "y_psnr_db": 38.0, "yuv_psnr_db": 39.0},
+                {"qp": 32, "bitrate_kbps": 250.0, "y_psnr_db": 36.0, "yuv_psnr_db": 37.0},
+                {"qp": 37, "bitrate_kbps": 125.0, "y_psnr_db": 34.0, "yuv_psnr_db": 35.0},
+            ],
+            "edabk-fast (1T)": [
+                {"qp": 22, "bitrate_kbps": 987.654, "y_psnr_db": 40.0, "yuv_psnr_db": 41.0},
+                {"qp": 27, "bitrate_kbps": 493.827, "y_psnr_db": 38.0, "yuv_psnr_db": 39.0},
+                {"qp": 32, "bitrate_kbps": 246.9135, "y_psnr_db": 36.0, "yuv_psnr_db": 37.0},
+                {"qp": 37, "bitrate_kbps": 123.45675, "y_psnr_db": 34.0, "yuv_psnr_db": 35.0},
+            ],
+        }
+        raw = bm.compute_bdrate_vs_anchor(configs, "x265-medium (1T)", round_digits=None)
+        rnd = bm.compute_bdrate_vs_anchor(configs, "x265-medium (1T)")
+        self.assertAlmostEqual(raw["edabk-fast (1T)"]["bd_rate_y_pct"], -1.2346, places=4)
+        self.assertNotEqual(raw["edabk-fast (1T)"]["bd_rate_y_pct"], rnd["edabk-fast (1T)"]["bd_rate_y_pct"])
+        self.assertEqual(rnd["edabk-fast (1T)"]["bd_rate_y_pct"], -1.23)
+
+    def test_summarize_bdrate_accum_independent_metrics(self):
+        accum = {}
+        bm.accumulate_bdrate(accum, "cfg_a", 1.50, None)
+        bm.accumulate_bdrate(accum, "cfg_a", -0.50, -2.00)
+        bm.accumulate_bdrate(accum, "cfg_yuv_only", None, -1.25)
+
+        summary = bm.summarize_bdrate_accum(accum)
+        self.assertEqual(summary["cfg_a"]["avg_bd_rate_y_pct"], 0.50)
+        self.assertEqual(summary["cfg_a"]["valid_clips_y"], 2)
+        self.assertEqual(summary["cfg_a"]["avg_bd_rate_yuv_pct"], -2.00)
+        self.assertEqual(summary["cfg_a"]["valid_clips_yuv"], 1)
+
+        self.assertIsNone(summary["cfg_yuv_only"]["avg_bd_rate_y_pct"])
+        self.assertEqual(summary["cfg_yuv_only"]["valid_clips_y"], 0)
+        self.assertEqual(summary["cfg_yuv_only"]["avg_bd_rate_yuv_pct"], -1.25)
+        self.assertEqual(summary["cfg_yuv_only"]["valid_clips_yuv"], 1)
+
+    def _make_rd_runs(self, scale: float, y_psnrs=None, yuv_psnrs=None, extra=None):
+        y_vals = y_psnrs if y_psnrs is not None else [40.0, 38.0, 36.0, 34.0]
+        yuv_vals = yuv_psnrs if yuv_psnrs is not None else [41.0, 39.0, 37.0, 35.0]
+        base_rates = [1000.0, 500.0, 250.0, 125.0]
+        runs = []
+        for qp, rate, py, pyuv in zip((22, 27, 32, 37), base_rates, y_vals, yuv_vals):
+            row = {
+                "qp": qp,
+                "fps": 1.5,
+                "peak_mib": 20.0,
+                "bitrate_kbps": rate * scale,
+                "y_psnr_db": py,
+                "yuv_psnr_db": pyuv,
+            }
+            if extra:
+                row.update(extra)
+            runs.append(row)
+        return runs
+
+    def test_merge_clip_profile_result_computes_x265m_for_all_tile_profiles(self):
+        cname = "FourPeople_720p60"
+        prof0 = {
+            "dataset_set": "full_90f",
+            "git_commit": "abc1234",
+            "compiler": "g++ 15.2.0",
+            "modes": ["fast"],
+            "qps": [22, 27, 32, 37],
+            "x265_info": bm.X265_INFO_ENABLED,
+            "x265_runner": bm.X265_RUNNER,
+            "x265_recon": bm.X265_WRITE_RECON,
+            "clips": {
+                cname: {
+                    "anchor_label": "edabk-exact (1T)",
+                    "configs": {
+                        "edabk-exact (1T)": self._make_rd_runs(1.0),
+                        "x265-medium (1T)": self._make_rd_runs(1.05, extra=bm.X265_REUSE_CHECKS),
+                        "edabk-fast (1T)": self._make_rd_runs(1.02),
+                    },
+                    "bdrate_vs_edabk": {
+                        "edabk-fast (1T)": {"bd_rate_y_pct": 2.0, "bd_rate_yuv_pct": 2.0},
+                    },
+                    "reused_configs": ["edabk-exact (1T)", "x265-medium (1T)"],
+                }
+            },
+        }
+        prof1 = {
+            "clips": {
+                cname: {
+                    "anchor_label": "edabk-exact (1T)",
+                    "configs": {
+                        "edabk-exact (1T)": self._make_rd_runs(1.0),
+                        "edabk-fast-t2x1-lf0 (1T)": self._make_rd_runs(1.03),
+                    },
+                    "bdrate_vs_edabk": {
+                        "edabk-fast-t2x1-lf0 (1T)": {"bd_rate_y_pct": 3.0, "bd_rate_yuv_pct": 3.0},
+                    },
+                    "reused_configs": ["edabk-exact (1T)"],
+                }
+            }
+        }
+        prof2 = {
+            "clips": {
+                cname: {
+                    "anchor_label": "edabk-exact (1T)",
+                    "configs": {
+                        "edabk-exact (1T)": self._make_rd_runs(1.0),
+                        "edabk-fast-t2x2-lf0 (1T)": self._make_rd_runs(1.04),
+                    },
+                    "bdrate_vs_edabk": {
+                        "edabk-fast-t2x2-lf0 (1T)": {"bd_rate_y_pct": 4.0, "bd_rate_yuv_pct": 4.0},
+                    },
+                    "reused_configs": ["edabk-exact (1T)"],
+                }
+            }
+        }
+
+        tile_configs = ["1x1", "2x1-lf0", "2x2-lf0"]
+        merged = bm.merge_clip_profile_result(None, prof0, cname, tile_configs, "1x1")
+        merged = bm.merge_clip_profile_result(merged, prof1, cname, tile_configs, "2x1-lf0")
+        merged = bm.merge_clip_profile_result(merged, prof2, cname, tile_configs, "2x2-lf0")
+
+        bd_x = merged["clips"][cname]["bdrate_vs_x265_medium"]
+        self.assertEqual(merged["tile_configs"], tile_configs)
+        for lbl in ("edabk-exact (1T)", "edabk-fast (1T)", "edabk-fast-t2x1-lf0 (1T)", "edabk-fast-t2x2-lf0 (1T)"):
+            self.assertIn(lbl, bd_x)
+            self.assertIsNotNone(bd_x[lbl]["bd_rate_y_pct"])
+            self.assertIsNotNone(bd_x[lbl]["bd_rate_yuv_pct"])
+        self.assertAlmostEqual(bd_x["edabk-fast-t2x1-lf0 (1T)"]["bd_rate_y_pct"], (1.03 / 1.05 - 1.0) * 100.0, places=2)
+        self.assertAlmostEqual(bd_x["edabk-fast-t2x2-lf0 (1T)"]["bd_rate_y_pct"], (1.04 / 1.05 - 1.0) * 100.0, places=2)
+
+        bad_prof = {"clips": {cname: {"anchor_label": "wrong", "configs": {}}}}
+        with self.assertRaisesRegex(ValueError, "Inconsistent anchor_label"):
+            bm.merge_clip_profile_result(merged, bad_prof, cname, tile_configs, "2x2-lf1")
+
+    def test_aggregate_full90f_clips_unrounded_and_independent(self):
+        # Construct 2 clips where averaging pre-rounded BD-Y vs unrounded BD-Y differs by 0.01 pp:
+        #   clip1 scale 1.0114 -> +1.14% (raw +1.14%), clip2 scale 1.0114 -> +1.14%? Better:
+        #   clip1: +1.004% (rounds to +1.00%), clip2: +1.004% (rounds to +1.00%); unrounded avg = +1.008% -> +1.01%?
+        #   Actually for equal-weight mean of 2: (1.004 + 1.004)/2 = 1.004. Use 1.004 and 1.014 -> raw 1.009 (1.01) vs rounded (1.00 + 1.01)/2 = 1.005 (1.00 with banker's rounding).
+        def make_clip(cname, fast_scale, yuv_psnrs=None, poisoned_rounded_bd=None):
+            bdr_stub = {}
+            if poisoned_rounded_bd is not None:
+                bdr_stub["edabk-fast (1T)"] = {"bd_rate_y_pct": poisoned_rounded_bd, "bd_rate_yuv_pct": poisoned_rounded_bd}
+            return (
+                cname,
+                {
+                    "modes": ["fast"],
+                    "tile_configs": ["1x1", "2x1-lf0"],
+                    "qps": [22, 27, 32, 37],
+                    "x265_info": False,
+                    "x265_runner": bm.X265_RUNNER,
+                    "x265_recon": True,
+                    "clips": {
+                        cname: {
+                            "anchor_label": "edabk-exact (1T)",
+                            "configs": {
+                                "edabk-exact (1T)": self._make_rd_runs(1.0),
+                                "x265-medium (1T)": self._make_rd_runs(1.05),
+                                "edabk-fast (1T)": self._make_rd_runs(fast_scale, yuv_psnrs=yuv_psnrs),
+                                "edabk-fast-t2x1-lf0 (1T)": self._make_rd_runs(fast_scale + 0.01),
+                            },
+                            "bdrate_vs_edabk": bdr_stub,
+                            "bdrate_vs_x265_medium": bdr_stub,
+                            "reused_configs": ["edabk-exact (1T)", "x265-medium (1T)"],
+                        }
+                    },
+                },
+                ["env=ok"],
+            )
+
+        c1 = make_clip("FourPeople_720p60", 1.01004, yuv_psnrs=[41.0, 39.0, 39.0, 35.0], poisoned_rounded_bd=99.99)
+        c2 = make_clip("KristenAndSara_720p60", 1.01014, poisoned_rounded_bd=-99.99)
+        # Check the rounding drift premise:
+        #   raw clip1 vs exact = +1.004%, raw clip2 vs exact = +1.014%, avg = +1.009% -> +1.01%
+        #   pre-rounded: 1.00 and 1.01, avg = 1.005 -> round(1.005, 2) = 1.00 (different from 1.01).
+        self.assertEqual(round((round(1.004, 2) + round(1.014, 2)) / 2.0, 2), 1.0)
+        self.assertEqual(round((1.004 + 1.014) / 2.0, 2), 1.01)
+
+        merged, md_lines = bm.aggregate_full90f_clips([c1, c2], "deadbeef1234567")
+        avg_e = merged["summary"]["avg_bdrate_vs_edabk"]
+        avg_x = merged["summary"]["avg_bdrate_vs_x265_medium"]
+
+        # Unrounded recomputation overrides poisoned pre-rounded JSON fields.
+        self.assertEqual(avg_e["edabk-fast (1T)"]["avg_bd_rate_y_pct"], 1.01)
+        self.assertEqual(avg_e["edabk-fast (1T)"]["valid_clips_y"], 2)
+        self.assertEqual(avg_e["edabk-fast (1T)"]["valid_clips_yuv"], 1)
+        self.assertAlmostEqual(avg_e["edabk-fast (1T)"]["avg_bd_rate_yuv_pct"], 1.01, places=2)
+
+        self.assertIn("edabk-fast-t2x1-lf0 (1T)", avg_x)
+        self.assertEqual(avg_x["edabk-fast (1T)"]["valid_clips_y"], 2)
+        self.assertEqual(avg_x["edabk-fast (1T)"]["valid_clips_yuv"], 1)
+        expected_x_y = round((((1.01004 / 1.05) - 1.0) * 100.0 + ((1.01014 / 1.05) - 1.0) * 100.0) / 2.0, 2)
+        self.assertEqual(avg_x["edabk-fast (1T)"]["avg_bd_rate_y_pct"], expected_x_y)
+        self.assertIn("edabk-fast-t2x1-lf0 (1T)", merged["clips"]["FourPeople_720p60"]["bdrate_vs_x265_medium"])
+        self.assertIn("## Average BD-rate vs x265-medium (1T)", md_lines)
+        self.assertIn("Clips (Y/YUV)", "\n".join(md_lines))
+
+    def test_extra_args_rejects_managed_mode_and_qp_allows_tile_wpp_slice_tools(self):
+        with tempfile.TemporaryDirectory() as td:
+            dummy_enc, dummy_cfg, dummy_manifest = self._create_cli_fixture(Path(td), "quick_9f", 9)
+            base_cmd = [
+                sys.executable,
+                str(TEST_DIR / "benchmark_edabk.py"),
+                "--manifest", str(dummy_manifest),
+                "--set", "quick_9f",
+                "--encoder", str(dummy_enc),
+                "--cfg", str(dummy_cfg),
+                "--no-x265",
+                "--no-verify-decode",
+                "--modes", "fast",
+                "--qps", "32",
+            ]
+            bad_cases = (
+                "-q 22",
+                "-Q 22",
+                "-q=22",
+                "-q22",
+                "--qp 22",
+                "--QP=22",
+                "--mode=exact",
+                "--Mode fast",
+                "-m exact",
+                "-m=exact",
+                "--NumTileColumnsMinus1=1 --qp=27",
+                "--SAO=0 --mode=exact",
+            )
+            for extra in bad_cases:
+                with self.subTest(extra_args=extra):
+                    p = subprocess.run(base_cmd + [f"--extra-args={extra}"], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(p.returncode, 2, msg=f"stderr={p.stderr}")
+                    self.assertIn("ERROR:", p.stderr)
+                    self.assertNotIn("rc=99", p.stderr)
+
+            valid_extra = (
+                "--NumTileColumnsMinus1=1 --LFCrossTileBoundaryFlag=0 "
+                "--WaveFrontSynchro=1 --SliceMode=1 --SliceArgument=4 --SAO=0 --TransformSkip=0"
+            )
+            p_ok = subprocess.run(base_cmd + [f"--extra-args={valid_extra}"], capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(p_ok.returncode, 2, msg=f"stderr={p_ok.stderr}")
+            self.assertIn("rc=99", p_ok.stderr)
+
+    def test_compute_bdrate_vs_anchor_independent_metric_validation(self):
+        # Case A: test config has invalid yuv_psnr_db (NaN, None, missing), valid y_psnr_db
+        for bad_kind in ("nan", "none", "missing"):
+            with self.subTest(bad_yuv=bad_kind):
+                test_runs = self._make_rd_runs(0.9)
+                if bad_kind == "nan":
+                    test_runs[1]["yuv_psnr_db"] = float("nan")
+                elif bad_kind == "none":
+                    test_runs[1]["yuv_psnr_db"] = None
+                else:
+                    del test_runs[1]["yuv_psnr_db"]
+                configs = {
+                    "edabk-exact (1T)": self._make_rd_runs(1.0),
+                    "edabk-fast (1T)": test_runs,
+                }
+                res = bm.compute_bdrate_vs_anchor(configs, "edabk-exact (1T)")
+                self.assertIn("edabk-fast (1T)", res)
+                self.assertAlmostEqual(res["edabk-fast (1T)"]["bd_rate_y_pct"], -10.0, places=2)
+                self.assertIsNone(res["edabk-fast (1T)"]["bd_rate_yuv_pct"])
+
+        # Case B: test config has invalid y_psnr_db (inf), valid yuv_psnr_db
+        inf_y_runs = self._make_rd_runs(0.9)
+        inf_y_runs[2]["y_psnr_db"] = float("inf")
+        res_b = bm.compute_bdrate_vs_anchor(
+            {"edabk-exact (1T)": self._make_rd_runs(1.0), "edabk-fast (1T)": inf_y_runs},
+            "edabk-exact (1T)",
+        )
+        self.assertIn("edabk-fast (1T)", res_b)
+        self.assertIsNone(res_b["edabk-fast (1T)"]["bd_rate_y_pct"])
+        self.assertAlmostEqual(res_b["edabk-fast (1T)"]["bd_rate_yuv_pct"], -10.0, places=2)
+
+        # Case C: anchor has invalid yuv_psnr_db (NaN) on 1 QP, valid y_psnr_db
+        anc_nan_yuv = self._make_rd_runs(1.0)
+        anc_nan_yuv[0]["yuv_psnr_db"] = float("nan")
+        res_c = bm.compute_bdrate_vs_anchor(
+            {"edabk-exact (1T)": anc_nan_yuv, "edabk-fast (1T)": self._make_rd_runs(0.9)},
+            "edabk-exact (1T)",
+        )
+        self.assertIn("edabk-fast (1T)", res_c)
+        self.assertAlmostEqual(res_c["edabk-fast (1T)"]["bd_rate_y_pct"], -10.0, places=2)
+        self.assertIsNone(res_c["edabk-fast (1T)"]["bd_rate_yuv_pct"])
+
+        # Case D: local compute_bdrate_vs_anchor matches CI aggregate_full90f_clips
+        cname = "FourPeople_720p60"
+        nan_yuv_runs = self._make_rd_runs(0.9)
+        nan_yuv_runs[1]["yuv_psnr_db"] = float("nan")
+        clip_entry = (
+            cname,
+            {
+                "modes": ["exact", "fast"],
+                "tile_configs": ["1x1"],
+                "qps": [22, 27, 32, 37],
+                "clips": {
+                    cname: {
+                        "anchor_label": "edabk-exact (1T)",
+                        "configs": {
+                            "edabk-exact (1T)": self._make_rd_runs(1.0),
+                            "edabk-fast (1T)": nan_yuv_runs,
+                        },
+                        "bdrate_vs_edabk": {},
+                    }
+                },
+            },
+            [],
+        )
+        merged, _ = bm.aggregate_full90f_clips([clip_entry], "abc1234567")
+        clip_bd = merged["clips"][cname]["bdrate_vs_edabk"]["edabk-fast (1T)"]
+        avg_bd = merged["summary"]["avg_bdrate_vs_edabk"]["edabk-fast (1T)"]
+        self.assertAlmostEqual(clip_bd["bd_rate_y_pct"], -10.0, places=2)
+        self.assertIsNone(clip_bd["bd_rate_yuv_pct"])
+        self.assertAlmostEqual(avg_bd["avg_bd_rate_y_pct"], -10.0, places=2)
+        self.assertIsNone(avg_bd["avg_bd_rate_yuv_pct"])
+        self.assertEqual(avg_bd["valid_clips_y"], 1)
+        self.assertEqual(avg_bd["valid_clips_yuv"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

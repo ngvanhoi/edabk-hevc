@@ -705,7 +705,7 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
 
   if (cfg.mode == EncMode::Fast)
   {
-    m_impl->flatEncCu = std::make_unique<FlatEncCu>(m_impl->trQuant, m_impl->staticRateTable, true);
+    m_impl->flatEncCu = std::make_unique<FlatEncCu>(m_impl->trQuant, m_impl->staticRateTable, true, cfg.fastRmdMode);
     m_impl->staticRateTableQp = -1;
     m_impl->ctuStreamPipeline = std::make_unique<CtuStreamPipeline>();
     m_impl->ctuStreamPipeline->init(m_impl->sps, m_impl->pps, cfg);

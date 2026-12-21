@@ -218,10 +218,12 @@ void copyCuMetadataWithoutRqt(const CodingUnit& src, CodingUnit& dst)
 
 FlatEncCu::FlatEncCu(TrQuant&               trQuant,
                      const StaticRateTable& rateTable,
-                     bool                   enableAllZeroEarlyStop)
+                     bool                   enableAllZeroEarlyStop,
+                     FastRmdMode            fastRmdMode)
   : m_trQuant(trQuant)
   , m_rateTable(rateTable)
   , m_enableAllZeroEarlyStop(enableAllZeroEarlyStop)
+  , m_fastRmdMode(fastRmdMode)
 {
   m_ctuOrig.lumaWidth = MAX_CU_SIZE;
   for (uint32_t d = 0; d < kMaxCuDepth; ++d)
@@ -646,6 +648,218 @@ void FlatEncCu::initIntraPattern(const Picture&    pic,
   }
 }
 
+namespace
+{
+constexpr uint32_t kAngleMid64[8] = { 2u, 7u, 14u, 22u, 30u, 38u, 47u, 58u };
+constexpr UInt     kGradFallback[7] = { 10u, 26u, 18u, 6u, 14u, 22u, 30u };
+
+static inline uint32_t findAngleIdx(uint32_t minor, uint32_t major)
+{
+  const uint32_t scaled = minor << 6;
+  for (uint32_t i = 0u; i < 8u; ++i)
+  {
+    if (scaled < kAngleMid64[i] * major)
+    {
+      return i;
+    }
+  }
+  return 8u;
+}
+
+static inline void appendUniqueMode(UInt mode, bool used[35], UInt* outModes, Int& count, Int limit)
+{
+  if (mode < 35u && !used[mode] && count < limit)
+  {
+    used[mode]        = true;
+    outModes[count++] = mode;
+  }
+}
+
+static inline uint32_t modeToRingBin(UInt mode)
+{
+  // HEVC angular modes 2 and 34 share the same 45-degree "/" orientation; collapse onto 32-bin ring [0..31].
+  return (mode == 34u) ? 0u : (mode - 2u);
+}
+
+static inline void appendBinModes(uint32_t bin, bool used[35], UInt* outModes, Int& count, Int limit)
+{
+  if (bin == 0u)
+  {
+    appendUniqueMode(34u, used, outModes, count, limit);
+    appendUniqueMode(2u, used, outModes, count, limit);
+  }
+  else
+  {
+    appendUniqueMode(bin + 2u, used, outModes, count, limit);
+  }
+}
+} // namespace
+
+Int FlatEncCu::selectGradientAngularModes(const int16_t* edgeX,
+                                          const int16_t* edgeY,
+                                          uint32_t       clipW,
+                                          uint32_t       clipH,
+                                          const Area&    localPuArea,
+                                          Int            maxAngular,
+                                          UInt           outAng[35])
+{
+  std::array<uint32_t, 32> rawHist{};
+  uint64_t                 totalMag = 0u;
+
+  const uint32_t lx0 = static_cast<uint32_t>(localPuArea.x);
+  const uint32_t ly0 = static_cast<uint32_t>(localPuArea.y);
+  const uint32_t pw  = std::min<uint32_t>(localPuArea.width, (lx0 < clipW) ? (clipW - lx0) : 0u);
+  const uint32_t ph  = std::min<uint32_t>(localPuArea.height, (ly0 < clipH) ? (clipH - ly0) : 0u);
+
+  for (uint32_t dy = 0u; dy < ph; ++dy)
+  {
+    const size_t rowOff = static_cast<size_t>(ly0 + dy) * MAX_CU_SIZE + lx0;
+    for (uint32_t dx = 0u; dx < pw; ++dx)
+    {
+      const int32_t  e0  = static_cast<int32_t>(edgeX[rowOff + dx]);
+      const int32_t  e1  = static_cast<int32_t>(edgeY[rowOff + dx]);
+      const uint32_t ax  = static_cast<uint32_t>((e0 < 0) ? -e0 : e0);
+      const uint32_t ay  = static_cast<uint32_t>((e1 < 0) ? -e1 : e1);
+      const uint32_t mag = ax + ay;
+      if (mag == 0u)
+      {
+        continue;
+      }
+      totalMag += mag;
+      const bool sameSign = ((e0 >= 0 && e1 >= 0) || (e0 < 0 && e1 < 0));
+      UInt       angMode  = 26u;
+      if (ax >= ay)
+      {
+        const uint32_t angIdx = findAngleIdx(ay, ax);
+        angMode               = sameSign ? (26u + angIdx) : (26u - angIdx);
+      }
+      else
+      {
+        const uint32_t angIdx = findAngleIdx(ax, ay);
+        angMode               = sameSign ? (10u - angIdx) : (10u + angIdx);
+      }
+      rawHist[modeToRingBin(angMode)] += mag;
+    }
+  }
+
+  bool used[35]{};
+  Int  count = 0;
+  if (totalMag == 0u)
+  {
+    for (Int i = 0; i < 7 && count < maxAngular; ++i)
+    {
+      appendUniqueMode(kGradFallback[i], used, outAng, count, maxAngular);
+    }
+    return count;
+  }
+
+  std::array<uint32_t, 32> hist{};
+  for (uint32_t b = 0u; b < 32u; ++b)
+  {
+    hist[b] = rawHist[(b + 31u) & 31u] + (rawHist[b] << 1) + rawHist[(b + 1u) & 31u];
+  }
+
+  // Select peaks deterministically (strict > keeps lowest bin index on ties).
+  auto findBestBin = [&](const bool skip[32]) -> int
+  {
+    int      bestIdx = -1;
+    uint32_t bestVal = 0u;
+    for (uint32_t b = 0u; b < 32u; ++b)
+    {
+      if (!skip[b] && hist[b] > bestVal)
+      {
+        bestVal = hist[b];
+        bestIdx = static_cast<int>(b);
+      }
+    }
+    return bestIdx;
+  };
+
+  bool      masked[32]{};
+  const int p1 = findBestBin(masked);
+  if (p1 >= 0)
+  {
+    const uint32_t b1 = static_cast<uint32_t>(p1);
+    appendBinModes(b1, used, outAng, count, maxAngular);
+    appendBinModes((b1 + 31u) & 31u, used, outAng, count, maxAngular);
+    appendBinModes((b1 + 1u) & 31u, used, outAng, count, maxAngular);
+    masked[b1]               = true;
+    masked[(b1 + 31u) & 31u] = true;
+    masked[(b1 + 1u) & 31u]  = true;
+  }
+
+  if (count < maxAngular)
+  {
+    const int p2 = findBestBin(masked);
+    if (p2 >= 0)
+    {
+      const uint32_t b2 = static_cast<uint32_t>(p2);
+      appendBinModes(b2, used, outAng, count, maxAngular);
+      masked[b2]               = true;
+      masked[(b2 + 31u) & 31u] = true;
+      masked[(b2 + 1u) & 31u]  = true;
+    }
+  }
+
+  // Fill any remaining fixed angular quota with highest remaining bins, then fallback defaults.
+  while (count < maxAngular)
+  {
+    bool usedBin[32]{};
+    for (UInt i = 0u; i < 32u; ++i)
+    {
+      usedBin[i] = (i == 0u) ? (used[2u] && used[34u]) : used[i + 2u];
+    }
+    const int pn = findBestBin(usedBin);
+    if (pn < 0)
+    {
+      break;
+    }
+    appendBinModes(static_cast<uint32_t>(pn), used, outAng, count, maxAngular);
+  }
+  for (Int i = 0; i < 7 && count < maxAngular; ++i)
+  {
+    appendUniqueMode(kGradFallback[i], used, outAng, count, maxAngular);
+  }
+  return count;
+}
+
+Int FlatEncCu::buildGradientRmdCandidateList(const int16_t* edgeX,
+                                              const int16_t* edgeY,
+                                              uint32_t       clipW,
+                                              uint32_t       clipH,
+                                              const Area&    localPuArea,
+                                              const Int      mpm[NUM_MOST_PROBABLE_MODES],
+                                              UInt           outModes[kMaxGradientRmdCandidates])
+{
+  bool used[35]{};
+  Int  count     = 0;
+  auto tryAppend = [&](UInt uiMode)
+  {
+    appendUniqueMode(uiMode, used, outModes, count, static_cast<Int>(kMaxGradientRmdCandidates));
+  };
+
+  // Quota separation for #31 readiness: Planar(0) + DC(1) + fixed 5 angular modes (independent of MPM),
+  // then append non-duplicate MPM slots (<= 3) without backfilling overlaps into angular (total <= 10).
+  tryAppend(0u);
+  tryAppend(1u);
+
+  UInt      angList[35]{};
+  const Int angCount = selectGradientAngularModes(
+    edgeX, edgeY, clipW, clipH, localPuArea, static_cast<Int>(kMaxGradientAngularCandidates), angList);
+  for (Int i = 0; i < angCount; ++i)
+  {
+    tryAppend(angList[i]);
+  }
+  for (UInt i = 0; i < NUM_MOST_PROBABLE_MODES; ++i)
+  {
+    if (mpm[i] >= 0 && mpm[i] < 35)
+    {
+      tryAppend(static_cast<UInt>(mpm[i]));
+    }
+  }
+  return count;
+}
+
 Int FlatEncCu::selectLumaRoughModesTopK(const Picture& pic,
                                          const Slice&   slice,
                                          const Area&    puArea,
@@ -653,8 +867,7 @@ Int FlatEncCu::selectLumaRoughModesTopK(const Picture& pic,
                                          UInt           outModes[FAST_UDI_MAX_RDMODE_NUM],
                                          Int            outMpm[NUM_MOST_PROBABLE_MODES])
 {
-  const Int numModesAvailable = 35;
-  const Int k                 = getRmdCandidateCount(puArea.width);
+  const Int k = getRmdCandidateCount(puArea.width);
 
   EDABK_BENCH_INC_RMD();
   initIntraPattern(pic, slice, COMPONENT_Y, puArea, m_trialCu.ctuRsAddr, true, m_trialCu);
@@ -681,21 +894,43 @@ Int FlatEncCu::selectLumaRoughModesTopK(const Picture& pic,
     outMpm[i] = mpm[i];
   }
 
-  for (Int modeIdx = 0; modeIdx < numModesAvailable; ++modeIdx)
+  Int  triedCount = 0;
+  auto evalMode   = [&](UInt uiMode)
   {
-    const UInt uiMode     = UInt(modeIdx);
     const Bool bUseFilter = shouldFilterIntraReferences(COMPONENT_Y, uiMode, puArea.width, puArea.height,
                                                         pic.chromaFormat, slice.sps.intraSmoothingDisabled);
     predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf, uiMode, CHANNEL_TYPE_LUMA, bitDepth, true);
-
     EDABK_BENCH_ADD_SATD_SAMPLES(puArea.width, puArea.height);
     const Distortion uiSad        = RdCost::calcHad(bitDepth, origPu, predBuf);
     const uint32_t   modeFracBits = StaticRateEstimator::estimateLumaModeFracBits(m_rateTable, uiMode, outMpm);
     const uint64_t   cost         = FixedPointRdCost::calcRmdCostFracBitsQ12(uiSad, modeFracBits, slice.sliceQp);
-
     updateCandList(uiMode, cost, UInt(k), outModes, candCostList);
+    ++triedCount;
+  };
+
+  if (m_fastRmdMode == FastRmdMode::Full35)
+  {
+    for (Int modeIdx = 0; modeIdx < 35; ++modeIdx)
+    {
+      evalMode(UInt(modeIdx));
+    }
+    EDABK_BENCH_ADD_RMD_CANDIDATES(static_cast<uint32_t>(triedCount));
+    return k;
   }
 
+  const Area localPuArea(puArea.x - m_streamCtuOrig.x,
+                         puArea.y - m_streamCtuOrig.y,
+                         puArea.width,
+                         puArea.height);
+  UInt      candModes[kMaxGradientRmdCandidates]{};
+  const Int candCount = buildGradientRmdCandidateList(
+    m_ctuLocalEdge[0].data(), m_ctuLocalEdge[1].data(), m_ctuClipW, m_ctuClipH, localPuArea, outMpm, candModes);
+  for (Int i = 0; i < candCount; ++i)
+  {
+    evalMode(candModes[i]);
+  }
+
+  EDABK_BENCH_ADD_RMD_CANDIDATES(static_cast<uint32_t>(triedCount));
   return k;
 }
 

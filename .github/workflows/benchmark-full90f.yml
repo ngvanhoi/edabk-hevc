@@ -183,7 +183,11 @@ jobs:
           import json
           import os
           import subprocess
+          import sys
           from pathlib import Path
+
+          sys.path.insert(0, "test")
+          import benchmark_edabk as bm
 
           PROFILE_MAP = {
               "1x1": ("", ""),
@@ -269,40 +273,10 @@ jobs:
               subprocess.run(cmd, check=True)
 
               pdata = json.loads(prof_json.read_text(encoding="utf-8"))
-              pclip = pdata["clips"][cname]
-              if merged is None:
-                  merged = {
-                      "dataset_set": pdata["dataset_set"],
-                      "git_commit": pdata["git_commit"],
-                      "compiler": pdata["compiler"],
-                      "modes": pdata["modes"],
-                      "qps": pdata["qps"],
-                      "tile_configs": configs,
-                      "cfg_sha256": pdata.get("cfg_sha256"),
-                      "x265_info": pdata.get("x265_info"),
-                      "x265_runner": pdata.get("x265_runner"),
-                      "x265_recon": pdata.get("x265_recon"),
-                      "clips": {cname: pclip},
-                  }
-              else:
-                  dst_clip = merged["clips"][cname]
-                  if pclip.get("anchor_label") != dst_clip.get("anchor_label"):
-                      raise SystemExit(
-                          f"ERROR: Inconsistent anchor_label for clip '{cname}' profile '{prof}': "
-                          f"expected '{dst_clip.get('anchor_label')}', got '{pclip.get('anchor_label')}'"
-                      )
-                  newly_added = set()
-                  for k, v in pclip["configs"].items():
-                      if k not in dst_clip["configs"]:
-                          dst_clip["configs"][k] = v
-                          newly_added.add(k)
-                  for k, v in pclip.get("bdrate_vs_edabk", {}).items():
-                      dst_clip["bdrate_vs_edabk"][k] = v
-                  if "reused_configs" in pclip:
-                      existing = set(dst_clip.get("reused_configs", []))
-                      existing.update(k for k in pclip["reused_configs"] if k in newly_added)
-                      if existing:
-                          dst_clip["reused_configs"] = sorted(existing)
+              try:
+                  merged = bm.merge_clip_profile_result(merged, pdata, cname, configs, prof)
+              except ValueError as exc:
+                  raise SystemExit(f"ERROR: {exc}")
 
               lines = prof_md.read_text(encoding="utf-8").splitlines()
               if not md_parts:
@@ -332,6 +306,9 @@ jobs:
     timeout-minutes: 15
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download per-clip artifacts
         uses: actions/download-artifact@v4
         with:
@@ -343,7 +320,11 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
+          import sys
           from pathlib import Path
+
+          sys.path.insert(0, "test")
+          import benchmark_edabk as bm
 
           clip_order = [
               "FourPeople_720p60",
@@ -352,112 +333,20 @@ jobs:
               "Tractor_1080p25",
           ]
           collected = Path("collected")
-          merged = {
-              "dataset_set": "full_90f",
-              "commit_sha": "${{ github.sha }}",
-              "modes": [],
-              "tile_configs": [],
-              "qps": [],
-              "anchor_label": None,
-              "cfg_sha256": None,
-              "x265_info": None,
-              "x265_runner": None,
-              "x265_recon": None,
-              "clips": {},
-              "summary": {"avg_bdrate_vs_edabk": {}},
-              "runner_env": {},
-          }
-          anchor_labels = []
-          bd_accum = {}
-          md_rows = []
-
+          clip_entries = []
           for cname in clip_order:
               jpath = collected / f"out_{cname}.json"
               if not jpath.is_file():
                   raise FileNotFoundError(f"Missing {jpath}")
               data = json.loads(jpath.read_text(encoding="utf-8"))
-              if not merged["modes"]:
-                  merged["modes"] = data["modes"]
-                  merged["tile_configs"] = data.get("tile_configs", [])
-                  merged["qps"] = data["qps"]
-              if merged["cfg_sha256"] is None and "cfg_sha256" in data:
-                  merged["cfg_sha256"] = data["cfg_sha256"]
-              if merged["x265_info"] is None and "x265_info" in data:
-                  merged["x265_info"] = data["x265_info"]
-              if merged["x265_runner"] is None and "x265_runner" in data:
-                  merged["x265_runner"] = data["x265_runner"]
-              if merged["x265_recon"] is None and "x265_recon" in data:
-                  merged["x265_recon"] = data["x265_recon"]
-              clip_res = data["clips"][cname]
-              merged["clips"][cname] = clip_res
-
               env_path = collected / f"env_{cname}.txt"
-              if env_path.is_file():
-                  merged["runner_env"][cname] = env_path.read_text(encoding="utf-8").splitlines()
+              env_lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+              clip_entries.append((cname, data, env_lines))
 
-              for label, bd in clip_res.get("bdrate_vs_edabk", {}).items():
-                  if bd.get("bd_rate_y_pct") is not None and bd.get("bd_rate_yuv_pct") is not None:
-                      bd_accum.setdefault(label, []).append((bd["bd_rate_y_pct"], bd["bd_rate_yuv_pct"]))
-
-              anchor_label = clip_res.get("anchor_label")
-              if not anchor_label:
-                  raise SystemExit(f"ERROR: Missing anchor_label for clip '{cname}' in {jpath}")
-              if anchor_label not in anchor_labels:
-                  anchor_labels.append(anchor_label)
-              reused_set = set(clip_res.get("reused_configs", []))
-              for label, runs in clip_res["configs"].items():
-                  r32 = next((r for r in runs if r["qp"] == 32), runs[0])
-                  bd = clip_res.get("bdrate_vs_edabk", {}).get(label)
-                  is_reused = label in reused_set
-                  label_col = f"`{label}` (reused)" if is_reused else f"`{label}`"
-                  fps_s = "—" if is_reused else f"{r32['fps']:.2f}"
-                  ram_s = "—" if is_reused else f"{r32['peak_mib']:.1f}"
-                  if label == anchor_label:
-                      bdy_s, bdyuv_s = "+0.00%", "+0.00%"
-                  elif bd and bd.get("bd_rate_y_pct") is not None:
-                      bdy_s = f"{bd['bd_rate_y_pct']:+.2f}%"
-                      bdyuv_s = f"{bd['bd_rate_yuv_pct']:+.2f}%"
-                  else:
-                      bdy_s, bdyuv_s = "—", "—"
-
-                  hw = r32.get("hw_stats")
-                  tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
-                  max_tu_s = f"{hw['max_tu_calls_per_ctu']}" if (hw and hw.get("max_tu_calls_per_ctu") is not None) else "—"
-                  cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
-                  ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
-                  md_rows.append(
-                      f"| `{cname}` | {label_col} | {fps_s} | {ram_s} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bdy_s} | {bdyuv_s} | {tu_s} | {max_tu_s} | {cb_s} | {ceb_s} |"
-                  )
-
-          if len(anchor_labels) != 1:
-              raise SystemExit(f"ERROR: Inconsistent anchor_label across clips: {anchor_labels}")
-          anchor_desc = anchor_labels[0]
-          merged["anchor_label"] = anchor_desc
-
-          avg_lines = [
-              "",
-              f"## Average BD-rate vs {anchor_desc}",
-              "",
-              "| Config | Avg BD-rate Y | Avg BD-rate YUV | Clips |",
-              "|---|---:|---:|---:|",
-          ]
-          for label, vals in bd_accum.items():
-              my = sum(v[0] for v in vals) / len(vals)
-              myuv = sum(v[1] for v in vals) / len(vals)
-              merged["summary"]["avg_bdrate_vs_edabk"][label] = {
-                  "avg_bd_rate_y_pct": round(my, 2),
-                  "avg_bd_rate_yuv_pct": round(myuv, 2),
-              }
-              avg_lines.append(f"| `{label}` | {my:+.2f}% | {myuv:+.2f}% | {len(vals)} |")
-
-          md_lines = [
-              f"# Full 90f Benchmark Report (`{merged['commit_sha'][:7]}`)",
-              "",
-              f"Anchor: `{anchor_desc}`",
-              "",
-              "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y | BD-rate YUV | avg TU/CTU | max TU/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
-              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-          ] + md_rows + avg_lines
+          try:
+              merged, md_lines = bm.aggregate_full90f_clips(clip_entries, "${{ github.sha }}")
+          except ValueError as exc:
+              raise SystemExit(f"ERROR: {exc}")
 
           (collected / "full90f_results.json").write_text(json.dumps(merged, indent=2), encoding="utf-8")
           (collected / "full90f_summary.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")

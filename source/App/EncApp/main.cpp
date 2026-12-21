@@ -235,7 +235,8 @@ int main(int argc, char* argv[])
   {
     const BenchCounters& bc   = BenchCounters::instance();
     const double         ctus = (bc.ctuCalls > 0u) ? static_cast<double>(bc.ctuCalls) : 1.0;
-    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f max_TU_calls/CTU=%llu RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f CABAC_estBit_calls=%llu CABAC_estBit_calls/CTU=%.2f RMD_calls=%llu RMD_calls/CTU=%.2f max_RMD_calls/CTU=%llu SATD_samples=%llu SATD_samples/CTU=%.2f max_SATD_samples/CTU=%llu TU_samples=%llu TU_samples/CTU=%.2f max_TU_samples/CTU=%llu TU_4x4=%llu TU_8x8=%llu TU_16x16=%llu TU_32x32=%llu max_TU_4x4/CTU=%llu max_TU_8x8/CTU=%llu max_TU_16x16/CTU=%llu max_TU_32x32/CTU=%llu\n",
+    const double         rmds = (bc.rmdCalls > 0u) ? static_cast<double>(bc.rmdCalls) : 1.0;
+    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f max_TU_calls/CTU=%llu RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f CABAC_estBit_calls=%llu CABAC_estBit_calls/CTU=%.2f RMD_calls=%llu RMD_calls/CTU=%.2f max_RMD_calls/CTU=%llu SATD_samples=%llu SATD_samples/CTU=%.2f max_SATD_samples/CTU=%llu TU_samples=%llu TU_samples/CTU=%.2f max_TU_samples/CTU=%llu TU_4x4=%llu TU_8x8=%llu TU_16x16=%llu TU_32x32=%llu max_TU_4x4/CTU=%llu max_TU_8x8/CTU=%llu max_TU_16x16/CTU=%llu max_TU_32x32/CTU=%llu RMD_cands/PU=%.2f max_RMD_cands/PU=%llu\n",
                 static_cast<unsigned long long>(bc.ctuCalls),
                 static_cast<unsigned long long>(bc.tuCalls),
                 static_cast<double>(bc.tuCalls) / ctus,
@@ -262,7 +263,9 @@ int main(int argc, char* argv[])
                 static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[0]),
                 static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[1]),
                 static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[2]),
-                static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[3]));
+                static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[3]),
+                static_cast<double>(bc.rmdCandidateCount) / rmds,
+                static_cast<unsigned long long>(bc.maxRmdCandidatesPerPu));
   }
 #endif
   return 0;

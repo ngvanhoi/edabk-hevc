@@ -22,6 +22,8 @@ struct BenchCounters
   uint64_t rmdCalls             = 0;
   uint64_t curCtuRmdCalls       = 0;
   uint64_t maxRmdCallsPerCtu    = 0;
+  uint64_t rmdCandidateCount    = 0;
+  uint64_t maxRmdCandidatesPerPu = 0;
   uint64_t satdSamples          = 0;
   uint64_t curCtuSatdSamples    = 0;
   uint64_t maxSatdSamplesPerCtu = 0;
@@ -50,6 +52,8 @@ struct BenchCounters
     rmdCalls             = 0;
     curCtuRmdCalls       = 0;
     maxRmdCallsPerCtu    = 0;
+    rmdCandidateCount    = 0;
+    maxRmdCandidatesPerPu = 0;
     satdSamples          = 0;
     curCtuSatdSamples    = 0;
     maxSatdSamplesPerCtu = 0;
@@ -121,6 +125,15 @@ struct BenchCounters
     }
   }
 
+  void addRmdCandidates(uint32_t count)
+  {
+    rmdCandidateCount += static_cast<uint64_t>(count);
+    if (static_cast<uint64_t>(count) > maxRmdCandidatesPerPu)
+    {
+      maxRmdCandidatesPerPu = static_cast<uint64_t>(count);
+    }
+  }
+
   void addSatdSamples(uint32_t width, uint32_t height)
   {
     const uint64_t samples = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
@@ -139,6 +152,7 @@ struct BenchCounters
 #define EDABK_BENCH_INC_CABAC_EST()          (++BenchCounters::instance().cabacEstCalls)
 #define EDABK_BENCH_INC_CABAC_ESTBIT()       (++BenchCounters::instance().cabacEstBitCalls)
 #define EDABK_BENCH_INC_RMD()                (BenchCounters::instance().incRmd())
+#define EDABK_BENCH_ADD_RMD_CANDIDATES(n)    (BenchCounters::instance().addRmdCandidates((n)))
 #define EDABK_BENCH_ADD_SATD_SAMPLES(w, h)   (BenchCounters::instance().addSatdSamples((w), (h)))
 #else
 #define EDABK_BENCH_INC_CTU()                ((void)0)
@@ -147,6 +161,7 @@ struct BenchCounters
 #define EDABK_BENCH_INC_CABAC_EST()          ((void)0)
 #define EDABK_BENCH_INC_CABAC_ESTBIT()       ((void)0)
 #define EDABK_BENCH_INC_RMD()                ((void)0)
+#define EDABK_BENCH_ADD_RMD_CANDIDATES(n)    ((void)0)
 #define EDABK_BENCH_ADD_SATD_SAMPLES(w, h)   ((void)0)
 #endif
 
