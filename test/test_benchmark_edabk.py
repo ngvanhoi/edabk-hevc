@@ -1033,6 +1033,125 @@ class BenchmarkUtilsTest(unittest.TestCase):
         self.assertIn("## Average BD-rate vs x265-medium (1T)", md_lines)
         self.assertIn("Clips (Y/YUV)", "\n".join(md_lines))
 
+    def test_extra_args_rejects_managed_mode_and_qp_allows_tile_wpp_slice_tools(self):
+        with tempfile.TemporaryDirectory() as td:
+            dummy_enc, dummy_cfg, dummy_manifest = self._create_cli_fixture(Path(td), "quick_9f", 9)
+            base_cmd = [
+                sys.executable,
+                str(TEST_DIR / "benchmark_edabk.py"),
+                "--manifest", str(dummy_manifest),
+                "--set", "quick_9f",
+                "--encoder", str(dummy_enc),
+                "--cfg", str(dummy_cfg),
+                "--no-x265",
+                "--no-verify-decode",
+                "--modes", "fast",
+                "--qps", "32",
+            ]
+            bad_cases = (
+                "-q 22",
+                "-Q 22",
+                "-q=22",
+                "-q22",
+                "--qp 22",
+                "--QP=22",
+                "--mode=exact",
+                "--Mode fast",
+                "-m exact",
+                "-m=exact",
+                "--NumTileColumnsMinus1=1 --qp=27",
+                "--SAO=0 --mode=exact",
+            )
+            for extra in bad_cases:
+                with self.subTest(extra_args=extra):
+                    p = subprocess.run(base_cmd + [f"--extra-args={extra}"], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(p.returncode, 2, msg=f"stderr={p.stderr}")
+                    self.assertIn("ERROR:", p.stderr)
+                    self.assertNotIn("rc=99", p.stderr)
+
+            valid_extra = (
+                "--NumTileColumnsMinus1=1 --LFCrossTileBoundaryFlag=0 "
+                "--WaveFrontSynchro=1 --SliceMode=1 --SliceArgument=4 --SAO=0 --TransformSkip=0"
+            )
+            p_ok = subprocess.run(base_cmd + [f"--extra-args={valid_extra}"], capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(p_ok.returncode, 2, msg=f"stderr={p_ok.stderr}")
+            self.assertIn("rc=99", p_ok.stderr)
+
+    def test_compute_bdrate_vs_anchor_independent_metric_validation(self):
+        # Case A: test config has invalid yuv_psnr_db (NaN, None, missing), valid y_psnr_db
+        for bad_kind in ("nan", "none", "missing"):
+            with self.subTest(bad_yuv=bad_kind):
+                test_runs = self._make_rd_runs(0.9)
+                if bad_kind == "nan":
+                    test_runs[1]["yuv_psnr_db"] = float("nan")
+                elif bad_kind == "none":
+                    test_runs[1]["yuv_psnr_db"] = None
+                else:
+                    del test_runs[1]["yuv_psnr_db"]
+                configs = {
+                    "edabk-exact (1T)": self._make_rd_runs(1.0),
+                    "edabk-fast (1T)": test_runs,
+                }
+                res = bm.compute_bdrate_vs_anchor(configs, "edabk-exact (1T)")
+                self.assertIn("edabk-fast (1T)", res)
+                self.assertAlmostEqual(res["edabk-fast (1T)"]["bd_rate_y_pct"], -10.0, places=2)
+                self.assertIsNone(res["edabk-fast (1T)"]["bd_rate_yuv_pct"])
+
+        # Case B: test config has invalid y_psnr_db (inf), valid yuv_psnr_db
+        inf_y_runs = self._make_rd_runs(0.9)
+        inf_y_runs[2]["y_psnr_db"] = float("inf")
+        res_b = bm.compute_bdrate_vs_anchor(
+            {"edabk-exact (1T)": self._make_rd_runs(1.0), "edabk-fast (1T)": inf_y_runs},
+            "edabk-exact (1T)",
+        )
+        self.assertIn("edabk-fast (1T)", res_b)
+        self.assertIsNone(res_b["edabk-fast (1T)"]["bd_rate_y_pct"])
+        self.assertAlmostEqual(res_b["edabk-fast (1T)"]["bd_rate_yuv_pct"], -10.0, places=2)
+
+        # Case C: anchor has invalid yuv_psnr_db (NaN) on 1 QP, valid y_psnr_db
+        anc_nan_yuv = self._make_rd_runs(1.0)
+        anc_nan_yuv[0]["yuv_psnr_db"] = float("nan")
+        res_c = bm.compute_bdrate_vs_anchor(
+            {"edabk-exact (1T)": anc_nan_yuv, "edabk-fast (1T)": self._make_rd_runs(0.9)},
+            "edabk-exact (1T)",
+        )
+        self.assertIn("edabk-fast (1T)", res_c)
+        self.assertAlmostEqual(res_c["edabk-fast (1T)"]["bd_rate_y_pct"], -10.0, places=2)
+        self.assertIsNone(res_c["edabk-fast (1T)"]["bd_rate_yuv_pct"])
+
+        # Case D: local compute_bdrate_vs_anchor matches CI aggregate_full90f_clips
+        cname = "FourPeople_720p60"
+        nan_yuv_runs = self._make_rd_runs(0.9)
+        nan_yuv_runs[1]["yuv_psnr_db"] = float("nan")
+        clip_entry = (
+            cname,
+            {
+                "modes": ["exact", "fast"],
+                "tile_configs": ["1x1"],
+                "qps": [22, 27, 32, 37],
+                "clips": {
+                    cname: {
+                        "anchor_label": "edabk-exact (1T)",
+                        "configs": {
+                            "edabk-exact (1T)": self._make_rd_runs(1.0),
+                            "edabk-fast (1T)": nan_yuv_runs,
+                        },
+                        "bdrate_vs_edabk": {},
+                    }
+                },
+            },
+            [],
+        )
+        merged, _ = bm.aggregate_full90f_clips([clip_entry], "abc1234567")
+        clip_bd = merged["clips"][cname]["bdrate_vs_edabk"]["edabk-fast (1T)"]
+        avg_bd = merged["summary"]["avg_bdrate_vs_edabk"]["edabk-fast (1T)"]
+        self.assertAlmostEqual(clip_bd["bd_rate_y_pct"], -10.0, places=2)
+        self.assertIsNone(clip_bd["bd_rate_yuv_pct"])
+        self.assertAlmostEqual(avg_bd["avg_bd_rate_y_pct"], -10.0, places=2)
+        self.assertIsNone(avg_bd["avg_bd_rate_yuv_pct"])
+        self.assertEqual(avg_bd["valid_clips_y"], 1)
+        self.assertEqual(avg_bd["valid_clips_yuv"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

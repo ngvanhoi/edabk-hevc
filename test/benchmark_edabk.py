@@ -237,24 +237,36 @@ def parse_bench_stats(stdout: str):
     return res
 
 
+def validate_extra_enc_args(extra_args: list[str]) -> list[str]:
+    """Reject benchmark-managed mode/QP flags in --extra-args while allowing Tile/WPP/Slice/coding options."""
+    for tok in extra_args:
+        flag = tok.split("=", 1)[0].strip().lower()
+        if flag in ("-q", "--qp", "-qp") or (len(tok) > 2 and tok[:2].lower() == "-q" and tok[2:].isdigit()):
+            raise ValueError(
+                f"--extra-args cannot override benchmark-managed QP flag '{tok}' (use --qps instead)"
+            )
+        if flag in ("-m", "--mode", "-mode"):
+            raise ValueError(
+                f"--extra-args cannot override benchmark-managed mode flag '{tok}' (use --modes instead)"
+            )
+    return extra_args
+
+
 def compute_bdrate_vs_anchor(configs: dict, anchor_label: str, *, round_digits: int | None = 2) -> dict:
-    """Compute BD-rate Y/YUV directly against anchor_label for every 4-QP config."""
+    """Compute BD-rate Y/YUV independently against anchor_label for every 4-QP config."""
     out = {}
     anchor = configs.get(anchor_label)
-    if not isinstance(anchor, list) or len(anchor) != 4:
+    if not isinstance(anchor, list) or len(anchor) != 4 or not all(isinstance(r, dict) for r in anchor):
         return out
-    if not all(isinstance(r, dict) and has_valid_rd_metrics(r) for r in anchor):
-        return out
-    a_rates = [r["bitrate_kbps"] for r in anchor]
-    a_y = [r["y_psnr_db"] for r in anchor]
-    a_yuv = [r["yuv_psnr_db"] for r in anchor]
+    a_rates = [r.get("bitrate_kbps") for r in anchor]
+    a_y = [r.get("y_psnr_db") for r in anchor]
+    a_yuv = [r.get("yuv_psnr_db") for r in anchor]
     for label, runs in configs.items():
-        if label == anchor_label or not isinstance(runs, list) or len(runs) != 4:
+        if label == anchor_label or not isinstance(runs, list) or len(runs) != 4 or not all(isinstance(r, dict) for r in runs):
             continue
-        if not all(isinstance(r, dict) and has_valid_rd_metrics(r) for r in runs):
-            continue
-        bd_y = bjontegaard_bdrate(a_rates, a_y, [r["bitrate_kbps"] for r in runs], [r["y_psnr_db"] for r in runs])
-        bd_yuv = bjontegaard_bdrate(a_rates, a_yuv, [r["bitrate_kbps"] for r in runs], [r["yuv_psnr_db"] for r in runs])
+        t_rates = [r.get("bitrate_kbps") for r in runs]
+        bd_y = bjontegaard_bdrate(a_rates, a_y, t_rates, [r.get("y_psnr_db") for r in runs])
+        bd_yuv = bjontegaard_bdrate(a_rates, a_yuv, t_rates, [r.get("yuv_psnr_db") for r in runs])
         if round_digits is None:
             out[label] = {
                 "bd_rate_y_pct": bd_y,
@@ -782,7 +794,11 @@ def main() -> int:
         print("ERROR: --modes is empty", file=sys.stderr)
         return 2
     presets = [p.strip() for p in args.presets.split(",") if p.strip()]
-    extra_enc_args = shlex.split(args.extra_args) if args.extra_args else []
+    try:
+        extra_enc_args = validate_extra_enc_args(shlex.split(args.extra_args) if args.extra_args else [])
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     for m in modes:
         if m not in ("exact", "fast"):
             print(f"ERROR: Invalid mode '{m}' (expected exact or fast)", file=sys.stderr)
@@ -1007,23 +1023,18 @@ def main() -> int:
             if anchor_label not in anchor_labels:
                 anchor_labels.append(anchor_label)
             clip_res["anchor_label"] = anchor_label
-            anchor = clip_res["configs"][anchor_label]
-            a_rates = [r["bitrate_kbps"] for r in anchor]
-            a_y = [r["y_psnr_db"] for r in anchor]
-            a_yuv = [r["yuv_psnr_db"] for r in anchor]
+            raw_edabk = compute_bdrate_vs_anchor(clip_res["configs"], anchor_label, round_digits=None)
+            clip_res["bdrate_vs_edabk"] = round_bdrate_map(raw_edabk)
+            for label, bd_pair in raw_edabk.items():
+                accumulate_bdrate(bd_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"])
 
             reused_set = set(reused_configs)
             for label, runs in clip_res["configs"].items():
                 if label == anchor_label:
                     bd_y, bd_yuv = 0.0, 0.0
-                elif len(runs) == 4 and len(anchor) == 4:
-                    bd_y = bjontegaard_bdrate(a_rates, a_y, [r["bitrate_kbps"] for r in runs], [r["y_psnr_db"] for r in runs])
-                    bd_yuv = bjontegaard_bdrate(a_rates, a_yuv, [r["bitrate_kbps"] for r in runs], [r["yuv_psnr_db"] for r in runs])
-                    clip_res["bdrate_vs_edabk"][label] = {
-                        "bd_rate_y_pct": round(bd_y, 2) if bd_y is not None else None,
-                        "bd_rate_yuv_pct": round(bd_yuv, 2) if bd_yuv is not None else None,
-                    }
-                    accumulate_bdrate(bd_accum, label, bd_y, bd_yuv)
+                elif label in raw_edabk:
+                    bd_y = raw_edabk[label]["bd_rate_y_pct"]
+                    bd_yuv = raw_edabk[label]["bd_rate_yuv_pct"]
                 else:
                     bd_y = bd_yuv = None
 
