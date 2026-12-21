@@ -1,55 +1,81 @@
-# Mục tiêu thiết kế EDABK HEVC trên ZCU104
+# EDABK HEVC — Mục tiêu thiết kế và lộ trình phát triển
 
-Tài liệu này tóm tắt bảng đối chiếu tham chiếu và cụ thể hóa các chỉ tiêu kỹ thuật cho giai đoạn Gen 2.1 sang `M3` của bộ mã hóa **HEVC All-Intra** (Main 8-bit, YUV 4:2:0, CTU `64×64`) trên bo mạch ZCU104 (ZU7EV). Mọi yêu cầu cấp hệ thống (`DG`, `NFR`, `HW`, `VER`) tiếp tục lấy [docs/PROJECT_SPEC.md](PROJECT_SPEC.md) làm nguồn chuẩn duy nhất: mốc vận hành tối thiểu là `4K60` với 2 nhân và mục tiêu mở rộng là `4K @ 100–200 FPS` với 2–4 nhân theo `NFR-03`.
+## 1. Mục tiêu nghiên cứu
 
-## 1. Đối chiếu bốn bộ mã hóa
+Phát triển bộ mã hóa HEVC/H.265 có thể chạy song song trên nhiều nhân và nhiều FPGA. Mục tiêu nghiên cứu là đạt **4K480 trên một luồng video duy nhất**, đồng thời **đạt hiệu quả nén vượt đối thủ thương mại ngay tại chính cấu hình đo thông lượng** ở cùng điều kiện thử nghiệm.
 
-| Bộ mã hóa | Nền tảng & Chế độ | CTU / LCU | Thông lượng tham chiếu | Hiệu quả nén / Tài nguyên / Công suất |
-|---|---|---|---|---|
-| [XK Silicon xkHEVC-Lite K2.ie](http://xklogic.com/product/2) | Soft-IP RTL trên ZCU102, All-Intra | `16×16` | `1080p50` tại `135 MHz` (quy đổi theo số pixel tương đương ~`12,5 FPS` ở 4K) | `85.810 LUT` và `439 DSP`; chưa có số BD-rate đối chứng trực tiếp |
-| [AMD VCU](https://www.amd.com/en/products/adaptive-socs-and-fpgas/evaluation-boards/zcu104.html) | Khối ASIC cứng tích hợp trong ZU7EV (ZCU104), không nêu rõ All-Intra | Chưa xác minh | `H.265` đến `4K60` | `0 LUT` FPGA; tài liệu bo mạch chưa công bố BD-rate All-Intra |
-| [NVIDIA NVENC](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-application-note/) | ASIC 4nm trên GeForce RTX 4090, `P5 CBR Low-Latency` | Chưa xác minh | `343 FPS` ở `1080p` mỗi bộ NVENC | Tài liệu SDK 13.1 chưa xác nhận cấu trúc GOP, BD-rate All-Intra hay độ trễ/công suất cùng điều kiện |
-| [x265 CLI (`medium` / `slow`)](reports/gen2-baseline-x265cli-full90f.md) | Phần mềm CPU (`AMD EPYC 9V74`, 1T, AVX2), All-Intra `--tune psnr --no-info --recon` | `64×64` | `medium`: `1,61–1,78 FPS`; `slow`: `1,18–1,19 FPS` ở `1080p`, `QP = 32` | `medium`: `+5,63%` BD-Y / `+5,58%` BD-YUV (`42,6–79,2 MiB`); `slow`: `+0,41%` BD-Y / `+1,41%` BD-YUV (`42,6–79,3 MiB`) |
+Mốc kiểm chứng đầu tiên là **4K60 trên một ZCU104** với hai nhân RTL, chế độ All-Intra, Main 8-bit, YUV 4:2:0 và CTU 64×64. Sau khi kiểm chứng RTL trên FPGA, nhóm có thể đánh giá khả năng triển khai ASIC.
 
-Lý do phát triển soft-IP FPGA bên cạnh khối cứng AMD VCU và GPU NVENC:
-- Hỗ trợ đầy đủ cây phân hoạch CTU `64×64` (vượt giới hạn kích thước khối của các soft-IP gọn dùng LCU `16×16`) để đạt hiệu quả nén cạnh tranh ở độ phân giải 4K.
-- Kiến trúc 1-pass CTU streaming không đệm khung DDR hướng tới độ trễ dưới `1 ms` khi kết hợp cấu trúc slice độc lập, mở rộng đa nhân Tile từ mốc `4K60` lên `4K @ 100–200 FPS`, triển khai được trên các dòng FPGA UltraScale+ không có VCU cứng và dễ mở rộng sang `Main10`, `4:2:2` ở các thế hệ sau.
+### Các đối tượng tham chiếu
 
-## 2. Kết luận thiết kế từ mốc chuẩn Gen 2 (`x265` CLI)
+| Bộ mã hóa | Nền tảng | Công nghệ | Thông lượng | Mục đích đối chiếu |
+|---|---|---|---:|---|
+| [HM 20.0][cpu] | CPU | Phần mềm tham chiếu | — | Mốc BD-rate và kiểm tra thuật toán |
+| [x265 medium / slow][cpu] | CPU | Phần mềm | — | Hiệu quả nén |
+| [AMD VCU][amd] | ZCU104 | IP cứng | 4K60 | Thông lượng trên cùng SoC |
+| [Kvazaar HW][kv] | CPU và 2 FPGA Arria 10 | FPGA, HLS | Tới 4K120 | Kiến trúc All-Intra đa FPGA |
+| [NVIDIA NVENC][nv] | RTX 6000 Ada | Phần cứng chuyên dụng | 8K60 | Mã hóa song song theo vùng ảnh |
+| [Chips&Media WAVE663][wave] | IP hai nhân | ASIC, 1 GHz | 4K240 | Thông lượng IP thương mại |
+| **EDABK HEVC** | **Một hoặc nhiều FPGA** | **RTL** | **≥ 4K480** | **Mục tiêu nghiên cứu** |
 
-Trên [tệp kết quả `full_90f` chuẩn](reports/data/gen2-baseline-full90f-results.json) (4 chuỗi 90 frame, QP `{22, 27, 32, 37}`, trong mỗi clip toàn bộ encoder được đo mới trên cùng runner còn 4 clip chạy trong 4 job CI riêng biệt, mốc `exact = 0,00%`):
-- **Hiệu quả nén của Gen 2 `edabk-fast`:** `+4,27%` BD-Y (`+3,33%` BD-YUV) với 1 tile (`1×1`), `+4,75%` (`+3,83%`) với 2 tile độc lập (`2×1-lf0`), và `+5,47%` (`+4,55%`) với 4 tile độc lập (`2×2-lf0`). Theo `NFR-02`, các cấu hình này đạt ngưỡng trần so với HM 20.0 (`<= +8,0%..+8,5%`), nhưng **mục tiêu cạnh tranh với `x265-slow` hiện chưa đạt** (`+3,84%` đến `+5,05%` BD-Y trực tiếp). Riêng khi so với `x265-medium`, `edabk-fast` chỉ thấp hơn khi xét **trung bình 4 clip** (`-1,25%` đến `-0,13%` BD-Y trực tiếp), còn theo từng chuỗi vẫn cao hơn trên `FourPeople` (`+0,36%..+1,54%` BD-Y) và trên `KristenAndSara` ở 2–4 tile (`+0,57%..+1,50%` BD-Y):
+4K480 gấp đôi mức 4K240 mà Chips&Media công bố cho WAVE663. Các hãng sử dụng điều kiện đo khác nhau. Chỉ so sánh trực tiếp khi có kết quả cùng điều kiện theo mục 4.
 
-| Config (`edabk-fast`, `1T`) | vs `x265-medium (1T)` (TB 4 clip Y / YUV) | vs `x265-slow (1T)` (TB 4 clip Y / YUV) |
-|---|---:|---:|
-| `edabk-fast (1T)` (`1×1`) | **`-1,25% / -2,12%`** | **`+3,84% / +1,88%`** |
-| `edabk-fast-t2x1-lf0 (1T)` (`2×1`) | **`-0,80% / -1,64%`** | **`+4,32% / +2,38%`** |
-| `edabk-fast-t2x2-lf0 (1T)` (`2×2`) | **`-0,13% / -0,96%`** | **`+5,05% / +3,10%`** |
+## 2. Mục tiêu thiết kế
 
-- **Bộ nhớ đỉnh thực tế:** `14,8–15,2 MiB` ở `720p` và `24,5–25,1 MiB` ở `1080p`, gọn hơn `x265` CLI (`41,3–43,1 MiB` và `77,6–79,3 MiB`, 1T) khoảng `2,8×` ở `720p` và `3,1–3,2×` ở `1080p`.
-- **Tải phần cứng nền (`#28`, `QP = 32`):** `edabk-fast` giảm lượng TU xuống còn `791–1.595` khối/CTU (`max = 2.040`, `TU_pels/CTU = 59,4K–82,1K`), nhưng `max SATD_pels/CTU` vẫn chạm trần `716.800` bằng `edabk-exact`. Vì vậy trọng tâm của Gen 2.1 (`#29 -> #31 -> #32`) là cắt số mode Intra đánh giá ở RMD và tách tầng `IntraPreAnalysis` khỏi dữ liệu tái tạo/MPM của `IntraRdoSearch` (giữ mặc định 1-pass `SATD`), đồng thời dùng số phân bố kích thước TU (`4×4 / 8×8 / 16×16 / 32×32`) cho `#17` (Transform/Quant) và `#16` (CABAC).
+| Thông số | Mốc kiểm chứng ban đầu | Mục tiêu phát triển | Mục tiêu nghiên cứu |
+|---|---|---|---|
+| Độ phân giải | 3840×2160 | 3840×2160 | 3840×2160 |
+| Thông lượng (một luồng duy nhất) | **4K60** | **4K120–240** | **≥ 4K480** |
+| Nền tảng | ZCU104 | FPGA hiệu năng cao | Một hoặc nhiều FPGA, có thể mở rộng sang ASIC |
+| Tần số mục tiêu trên FPGA | 250 MHz | 250–300 MHz | ≥ 300 MHz |
+| Profile | Main | Main | Main, Main 10 (`Gen 4`) |
+| Lấy mẫu màu | 4:2:0 | 4:2:0 | 4:2:0, tùy chọn 4:2:2 với profile phù hợp |
+| Cấu trúc mã hóa | All-Intra (AI) | Low-Delay P (LDP), Low-Delay B (LDB) | AI, LDP, LDB, Random Access (RA) |
+| Điều khiển tốc độ bit | QP cố định (CQP) | CQP, CBR | CQP, CBR, VBR |
+| Hiệu quả nén | Ngang hoặc hơn x265 medium | Tiệm cận x265 slow | Vượt x265 slow và các bộ mã hóa phần cứng được đo trực tiếp cùng điều kiện (BD-Y < 0%) |
+| Tài nguyên FPGA | LUT, DSP, BRAM mỗi loại ≤ 75% | Tăng FPS/LUT | Tăng FPS/LUT trên cùng họ FPGA |
+| Hiệu suất năng lượng | Đo công suất toàn bo | Tăng FPS/W | Vượt đối thủ về FPS/W |
+| Độ trễ | Đo đầu cuối | < 1 ms ở chế độ độ trễ thấp | Tối ưu theo ứng dụng |
 
-## 3. Mục tiêu đề xuất và cách kiểm chứng
+Trong cột `Mốc kiểm chứng ban đầu`, yêu cầu bắt buộc cho `Gen 2 FPGA` tại [PROJECT_SPEC.md][spec] gồm `4K60` trên `ZCU104`, hai nhân RTL và trần tài nguyên `≤ 75%` mỗi loại (LUT, DSP, BRAM); các thông số còn lại cùng hai cột `Mục tiêu phát triển` và `Mục tiêu nghiên cứu` là mục tiêu đề xuất cần kiểm chứng thực nghiệm. Yêu cầu chính thức, tiêu chí hoàn thành và phân định trách nhiệm tài liệu được quy định tại [PROJECT_SPEC.md][spec]. Cần kiểm tra ngân sách chu kỳ/CTU, băng thông bộ nhớ và tài nguyên sau đặt và định tuyến trước khi đo trên bo mạch.
 
-Các chỉ tiêu dưới đây cụ thể hóa `NFR-02`, `NFR-03` và `HW-03` trong [docs/PROJECT_SPEC.md](PROJECT_SPEC.md) cho giai đoạn Gen 2.1 và `M3` (các thông số phần cứng phải được xác nhận lại sau tổng hợp và Place & Route trên Vivado):
+## 3. Lộ trình phát triển
 
-- **Hiệu quả nén (đồng bộ `NFR-02`):**
-  1. **Ngưỡng BD-Y so với HM 20.0 (`NFR-02`, đang đạt):** `<= +8,0%..+8,5%` trên 4 chuỗi tự nhiên (2–4 tiles) và `<= +9,0%` trên Screen Content Class F (`BasketballDrillText`), với 100% bitstream giải mã qua HM 20.0 `TAppDecoderStatic` khớp từng byte `rec.yuv`.
-  2. **Mục tiêu ngắn hạn (Gen 2.1):** giữ `2×1-lf0` ở mức `<= +6%` BD-Y so với `exact` trên `full_90f` và giữ mức BD-rate trung bình 4 clip tốt hơn `x265-medium` (`+5,63%` BD-Y / `+5,58%` BD-YUV).
-  3. **Mục tiêu cạnh tranh theo `NFR-02` (`x265-slow`, hiện chưa đạt):** mốc Gen 2 hiện cách `x265-slow` `+3,84%` đến `+5,05%` BD-Y trực tiếp (`+1,88%` đến `+3,10%` BD-YUV), tiếp tục được giữ làm mục tiêu nghiên cứu dài hạn sau Gen 2.1.
+**AI → LDP → LDB → RA.** Gen 3 tách việc bổ sung dự đoán hai chiều khỏi việc thay đổi thứ tự mã hóa ở Gen 4.
 
-- **Thông lượng và ngân sách chu kỳ:**
-  - Ảnh `3840×2160` (`CTU 64×64`) có `60 × 34 = 2.040 CTU/khung hình` (`1.020 CTU/nhân` với 2 tile, `510 CTU/nhân` với 4 tile). Kiểm chứng tuần tự từ `1080p60` (1 nhân) lên `4K` ở `250 MHz`.
-  - Mốc tối thiểu `4K60` với 2 nhân tại `250 MHz`: thông lượng lý thuyết tối đa `4.085 chu kỳ/CTU`, tương đương thông lượng duy trì thực tế ~`3.470 chu kỳ/CTU` nếu tính `15%` lệch tải giữa hai tile.
-  - Mục tiêu `HW-03` (`<= 2.500 chu kỳ/CTU`) tại `250 MHz` với 2 nhân tương ứng thông lượng duy trì thực tế ~`83–98 FPS` ở 4K (tùy mức lệch tải tile `0–15%`), làm nền tảng mở rộng lên `4K @ 100–200 FPS` khi dùng 2–4 nhân ở `250–300 MHz` theo `NFR-03`.
+| Giai đoạn | Trọng tâm | Nội dung triển khai | Mốc kiểm chứng |
+|---|---|---|---|
+| **Gen 2.1** | Tối ưu All-Intra | Chọn mode sơ bộ (RMD), MPM, ước lượng số bit, `IntraPreAnalysis` và `IntraRdoSearch` | Đạt [tiêu chí hoàn thành Gen 2.1 tại PROJECT_SPEC.md][spec]. Mục tiêu nâng cao (cùng giao thức đo): `≤ 204.800` mẫu SATD tối đa/CTU (giảm `≥ 71%` so với `716.800`), `BD-Y ≤ +3,5%` (`1x1`) và `≤ +4,0%` (`2x1-lf0`) so với HM, `≤ −1,5%` trực tiếp so với x265 medium (`2x1-lf0`). Gen 2.1 ưu tiên giảm độ phức tạp và duy trì hiệu quả nén; vượt chất lượng Gen 2 cần cải tiến thuật toán bổ sung ngoài cắt giảm RMD. |
+| **Gen 2 FPGA** | Tích hợp phần cứng | Transform/Quant, CABAC, Deblocking, SAO, xử lý tuần tự theo CTU, AXI/DDR | Mã hóa đầu cuối 4K60 trên ZCU104. Đo tài nguyên, độ trễ và công suất. |
+| **Gen 3.1** | Low-Delay P | P-slice, DPB/RPS, L0, tìm kiếm và bù chuyển động, Merge/AMVP, RDO và lọc biên Inter | Đối chiếu với HM ở QP cố định trước khi thêm CBR/VBR. Đo ở 4K60 rồi thử 4K120. |
+| **Gen 3.2** | Low-Delay B | B-slice, dự đoán hai chiều với L0 và L1 chỉ chứa ảnh quá khứ | Kiểm tra thứ tự mã hóa trùng thứ tự hiển thị. So sánh BD-Y, độ trễ và băng thông DDR với LDP. |
+| **Gen 4** | Random Access | GOP phân cấp, tham chiếu ảnh tương lai, sắp xếp lại khung hình, phân tích trước, phát hiện chuyển cảnh và Main 10 | Kiểm tra điểm truy cập ngẫu nhiên và thứ tự hiển thị. Kiểm chứng 4K240 trước khi đánh giá 4K480. |
 
-- **Tài nguyên trên ZCU104 (ZU7EV: `230.400 LUT`, mức dự kiến trước tổng hợp `M3`):**
-  - Khống chế tổng tài nguyên toàn hệ thống sau Place & Route ở mức `<= 75%` cho từng loại (`LUT`, `DSP`, `BRAM`), chừa biên cho hạ tầng PS, DMA và AXI interconnect.
-  - Phân tách rõ ngân sách tạm tính theo cấu hình đa nhân:
-    - **Cấu hình 2 nhân:** dự kiến ~`65.000 LUT` và `~300 DSP` mỗi nhân (tổng lõi nén ~`130.000 LUT`, khả thi trong trần `75%` của ZU7EV).
-    - **Cấu hình 4 nhân:** mức `65.000 LUT/nhân` vượt quá giới hạn `75%` của ZU7EV (~`172.800 LUT` toàn hệ thống), nên khi nhân rộng lên 4 nhân bắt buộc phải tối ưu kiến trúc RTL để đưa diện tích mỗi nhân về khoảng `35.000–38.000 LUT` (xác nhận sau tổng hợp và Place & Route ở `M3`).
+### Phân công triển khai song song
 
-- **Độ trễ dưới `1 ms` và phụ thuộc Slice Header:**
-  - **Ràng buộc hiện tại của `CtuStreamPipeline` và `VLCWriter`:** Khi nhiều Tile nằm chung một Slice (hoặc khi bật WPP), `VLCWriter::codeSliceHeader` cần trước trường `substreamSizes` để ghi `entry_point_offset_minus1`, nên phải xử lý xong gần như cả khung hình trước khi phát được header slice (độ trễ đầu ra tiệm cận 1 chu kỳ khung hình, tức `16,67 ms` ở `4K60`).
-  - **Điều kiện đạt `< 1 ms` trên RTL:** Độ trễ được đo từ **mẫu đầu tiên của hàng CTU 0 đến byte đầu tiên của dữ liệu CTU thực sự** trong gói NAL slice đầu tiên (tính đủ phần header đầu khung, không chỉ đo tới header NAL). Việc đặt **1 Slice độc lập cho mỗi Tile** (`--SliceMode=3 --SliceArgument=1`, `num_entry_point_offsets=0`) chỉ loại bỏ được phụ thuộc `entry_point_offset_minus1` ở mức cú pháp bitstream **khi tắt WPP (`WaveFrontSynchro=0`)**; để thực sự đạt độ trễ dưới `1 ms`, thiết kế RTL ở `M3` còn phải hỗ trợ **phát Slice Header và đẩy byte CABAC streaming ngay khi CTU đầu tiên hoàn tất** thay vì đệm cả slice, đồng thời nghiên cứu thêm phương án chia Slice theo hàng CTU / Tile ngang và đánh giá lại BD-rate.
-  - Phân biệt rõ hai kịch bản nạp đầu vào: nạp burst qua DDR DMA và streaming trực tiếp theo dòng quét video (riêng thời gian thu đủ 64 hàng pixel đầu tiên ở `4K60` đã mất ~`0,494 ms`). Mục tiêu công suất toàn bo mạch là `10–15 W` khi chạy `4K60`.
+| Giai đoạn | `ngvanhoi` — Thuật toán và mô hình tham chiếu C++ | `nbaduc311` — RTL và FPGA |
+|---|---|---|
+| Gen 2.1 | Tối ưu thuật toán Intra | Triển khai CABAC và Transform/Quant |
+| Gen 3.1 | Phát triển LDP và điều khiển tốc độ bit | Tích hợp All-Intra trên ZCU104, triển khai DPB và bộ đệm cửa sổ tìm kiếm |
+| Gen 3.2 | Bổ sung LDB, kiểm chứng dự đoán hai chiều | Tích hợp LDP, mở rộng đường dữ liệu cho L0/L1 |
+| Gen 4 | Phát triển RA và đánh giá hiệu quả nén | Tích hợp RA, đa nhân và đa FPGA |
+
+**Vòng phản hồi RTL → Golden Model.** Kết quả tổng hợp và đặt định tuyến (`Fmax`, chu kỳ/CTU, LUT/DSP/BRAM, băng thông bộ nhớ) của từng khối lõi và bản tích hợp được dùng để rà soát, điều chỉnh thuật toán và kiến trúc trên Golden Model C++ trước khi đóng băng RTL.
+
+## 4. Phương pháp đánh giá
+
+- **Bộ dữ liệu phân tầng.** Áp dụng [phân tầng 3 cấp dữ liệu tại PROJECT_SPEC.md][spec]; với Inter (`LDP`, `LDB`, `RA`), bắt buộc dùng chuỗi **frame liên tiếp** để bảo toàn tương quan thời gian. `4k_evaluation` là tập dữ liệu dự kiến bổ sung vào công cụ benchmark.
+- **Hiệu quả nén.** Đo riêng từng cấu hình AI, LDP, LDB và RA. So sánh BD-rate Y/YUV, PSNR và VMAF trên cùng tập video, profile, GOP và chế độ điều khiển tốc độ bit. Tính BD-Y trực tiếp với từng đối thủ ngay tại cấu hình đạt thông lượng báo cáo.
+- **Thông lượng và độ trễ.** Đo số khung hình hoàn chỉnh mỗi giây trên **một luồng video liên tục duy nhất**; mục tiêu `4K480` chỉ tính trên một luồng đơn và phải đồng thời đạt mục tiêu hiệu quả nén tại chính cấu hình đó. Báo cáo riêng tổng FPS đa luồng. Với mục tiêu < 1 ms, đo từ mẫu đầu vào đầu tiên đến byte dữ liệu CTU đầu tiên sau phần đầu slice. Ghi riêng thời gian hoàn tất cả khung hình.
+- **Phần cứng.** Báo cáo Fmax, LUT, FF, DSP, BRAM và URAM sau đặt và định tuyến. Đo chu kỳ/CTU và băng thông DDR trên bo mạch.
+- **Năng lượng.** Đo công suất, FPS/W và năng lượng mỗi khung hình trên cùng phạm vi hệ thống, tính đủ các bo tham gia mã hóa.
+- **Tính chính xác.** Đối chiếu từng khối RTL với mô hình C++. Giải mã bitstream bằng HM Decoder và FFmpeg, so sánh từng mẫu với ảnh tái tạo của encoder.
+
+**Hướng mở rộng ASIC.** Khi có bộ thiết kế công nghệ (PDK), thư viện cell và mô hình SRAM, đánh giá công suất, hiệu năng và diện tích sau đặt và định tuyến. Ghi rõ tiến trình, điện áp và nhiệt độ. Báo cáo riêng kết quả ước tính và số đo trên chip thực.
+
+[cpu]: reports/gen2-baseline-x265cli-full90f.md
+[amd]: https://www.amd.com/en/products/adaptive-socs-and-fpgas/evaluation-boards/zcu104.html
+[kv]: https://researchportal.tuni.fi/en/publications/fpga-powered-4k120p-hevc-intra-encoder/
+[nv]: https://developer.nvidia.com/blog/video-encoding-at-8k60-with-split-frame-encoding-and-nvidia-ada-lovelace-architecture/
+[wave]: https://chipsnmedia.com/en/products/video
+[spec]: PROJECT_SPEC.md
