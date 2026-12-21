@@ -336,6 +336,7 @@ Int IntraSearch::selectLumaRoughModes(const Picture&     pic,
   }
 
   EDABK_BENCH_INC_RMD();
+  EDABK_BENCH_ADD_RMD_CANDIDATES(static_cast<uint32_t>(numModesAvailable));
   for (Int modeIdx = 0; modeIdx < numModesAvailable; ++modeIdx)
   {
     const UInt uiMode     = UInt(modeIdx);

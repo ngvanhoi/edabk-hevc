@@ -12,6 +12,7 @@
 #include "CommonLib/CommonDef.h"
 #include "CommonLib/FixedPointQuant.h"
 #include "CommonLib/Unit.h"
+#include "EncLib.h"
 
 #include <array>
 #include <cstdint>
@@ -44,7 +45,32 @@ public:
 
   FlatEncCu(TrQuant&               trQuant,
             const StaticRateTable& rateTable,
-            bool                   enableAllZeroEarlyStop = true);
+            bool                   enableAllZeroEarlyStop = true,
+            FastRmdMode            fastRmdMode            = FastRmdMode::Gradient10);
+
+  static constexpr uint32_t kMaxGradientAngularCandidates = 5u;
+  static constexpr uint32_t kMaxGradientRmdCandidates     = 10u;
+
+  /// Pure integer gradient-guided angular mode selector (0 div, 0 float, 0 heap).
+  /// Reads edgeX = I(x-1,y) - I(x+1,y) and edgeY = I(x,y-1) - I(x,y+1) inside localPuArea.
+  static Int selectGradientAngularModes(const int16_t* edgeX,
+                                        const int16_t* edgeY,
+                                        uint32_t       clipW,
+                                        uint32_t       clipH,
+                                        const Area&    localPuArea,
+                                        Int            maxAngular,
+                                        UInt           outAng[35]);
+
+  /// Builds the Gradient10 RMD candidate list with strict MPM-independent angular quota:
+  /// Planar(0), DC(1), fixed kMaxGradientAngularCandidates angular modes, then unique valid
+  /// mpm[0..2] slots without backfilling overlaps into angular (7 <= count <= 10).
+  static Int buildGradientRmdCandidateList(const int16_t* edgeX,
+                                           const int16_t* edgeY,
+                                           uint32_t       clipW,
+                                           uint32_t       clipH,
+                                           const Area&    localPuArea,
+                                           const Int      mpm[NUM_MOST_PROBABLE_MODES],
+                                           UInt           outModes[kMaxGradientRmdCandidates]);
 
   void compressCtuStreaming(Picture&                                      pic,
                             UInt                                          ctuRsAddr,
@@ -266,6 +292,7 @@ private:
   TrQuant&               m_trQuant;
   const StaticRateTable& m_rateTable;
   bool                   m_enableAllZeroEarlyStop = true;
+  FastRmdMode            m_fastRmdMode            = FastRmdMode::Gradient10;
 
   std::array<CuStackFrame, kMaxCuDepth>   m_stack{};
   YuvBlock                                m_ctuOrig{};

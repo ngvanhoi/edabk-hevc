@@ -24,6 +24,12 @@ enum class EncMode : uint8_t
   Fast  = 1,
 };
 
+enum class FastRmdMode : uint8_t
+{
+  Full35     = 0,
+  Gradient10 = 1,
+};
+
 struct EncCfg
 {
   Int         sourceWidth                  = 0;
@@ -80,6 +86,7 @@ struct EncCfg
   std::string        profile                      = "main";
   std::string level                        = "none";
   EncMode     mode                         = EncMode::Exact;
+  FastRmdMode fastRmdMode                  = FastRmdMode::Gradient10;
 };
 
 struct EncFrameStats
