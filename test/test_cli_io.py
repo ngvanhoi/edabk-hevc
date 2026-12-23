@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Exhaustive CLI & I/O Regression Suite for edabk-hevc (181 cases).
+Exhaustive CLI & I/O Regression Suite for edabk-hevc (189 cases).
 
 Covers:
   - BASE (11): path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
@@ -11,7 +11,7 @@ Covers:
   - DIM  (11): 4:2:0 even/padding/CTU/MinCU boundary dimensions
   - MODE (6) : --mode=exact|fast validation and TAppDecoder bit-exact recon check
   - TILE (25): Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
-  - FAST (16): --mode=fast multi-level SIZE_NxN RQT matrix, tool flags, QP extremes, multi-frame reuse
+  - FAST (24): --mode=fast multi-level SIZE_NxN RQT matrix, tool flags, QP extremes, multi-frame reuse
 """
 
 import argparse
@@ -100,7 +100,7 @@ def verify_hm_decode(hm_dec: str, case_dir: Path, bs_path: Path, recon_path: Pat
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run 181-case CLI & I/O regression suite for edabk-hevc.")
+    parser = argparse.ArgumentParser(description="Run 189-case CLI & I/O regression suite for edabk-hevc.")
     parser.add_argument("--encoder", default=str(EDABK_ROOT / "build/bin/EncApp"))
     parser.add_argument("--hm-decoder", default=find_default_hm_decoder())
     parser.add_argument("--no-hm-decoder", action="store_true", help="Skip external HM decoder verification")
@@ -682,7 +682,7 @@ def main() -> int:
         ], start=21):
             run_std_case(f"TILE-{idx:02d}", "TILE", desc, extra, expect_rc_zero=True, w=w, h=h, in_file=yf, verify_hm=True)
 
-        # 9. FAST (16)
+        # 9. FAST (24)
         chk_64 = bytearray()
         for y in range(64):
             for x in range(64):
@@ -724,6 +724,18 @@ def main() -> int:
             ("--mode=fast 3-frame reuse SAO=1 HM exact",                           ["--mode=fast", "--SAO=1"],                                           True,  64,  64, 3, 32, yuv_64_3f,  ""),
         ], start=7):
             run_std_case(f"FAST-{idx:02d}", "FAST", desc, extra, expect_rc_zero=ok, w=w, h=h, frames=frames, qp=qp_val, in_file=yf, verify_hm=ok, expect_err_substr=err_sub)
+
+        # B + LUT H on 838abd9. Include partial CTUs and state reuse across two frames.
+        d, rc, _, _ = run_std_case("FAST-STAGES", "FAST", "Gradient10 clipped CTUs",
+                                   ["--mode=fast", "--ConformanceWindowMode=1"],
+                                   w=130, h=98, frames=2, qp=27, verify_hm=True)
+        if rc == 0:
+            for name, expected in [
+                ("str.bin", "b01f579557e1ad48bd140a3895d2ed63b01866da8d7fe9b85a86470363b72e8e"),
+                ("rec.yuv", "b84b14d45edc86326fb90b92fddc517e9602ed7d63807bb8d4ea63138873b2b3"),
+            ]:
+                actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"
+                add_result(f"FAST-STAGES-{name}", "FAST", f"B + LUT H {name}", actual == expected, expected, actual)
 
         for qp in (21, 23, 29, 36, 38):
             run_std_case(f"FAST-LUT-{qp}", "FAST", f"Header LUT QP={qp}", ["--mode=fast"],

@@ -996,6 +996,9 @@ def main() -> int:
                         "y_psnr_db": round(y_psnr, 3),
                         "yuv_psnr_db": round(yuv_psnr, 3),
                     }
+                    if kind == "edabk":
+                        row["bitstream_sha256"] = file_sha256(bs)
+                        row["recon_sha256"] = file_sha256(rec)
                     if hw_stats:
                         row["hw_stats"] = hw_stats
                     if kind == "x265":

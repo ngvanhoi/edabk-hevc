@@ -137,6 +137,20 @@ Mốc hoàn thành bắt buộc cho **Gen 2 FPGA** là `4K60` trên `ZCU104` v�
 | `HW-01.4` | Tách CABAC khỏi vòng RDO | `CABAC_est/CTU = 0` và `CABAC_estBit/CTU = 0` trong pha chọn CU, TU, Quant và SAO; CABAC chỉ chạy 1 lần khi xuất bitstream. |
 | `HW-01.5` | Không phụ thuộc liên CTU ở tiền phân tích | Tầng tiền phân tích ảnh gốc chỉ đọc pixel bên trong CTU hiện tại, không phụ thuộc CTU bên trái. |
 
+#### Giao diện Intra giữa hai tầng của Fast Gradient10
+
+[IntraPreAnalysis](../source/Lib/EncoderLib/IntraPreAnalysis.h) nhận luma gốc và stride, kích thước CTU và vùng hợp lệ, độ sâu CU, kích thước TU tối thiểu, bit depth, chroma format, QP và hai cờ smoothing. Tầng này tính bốn bản đồ cạnh, quyết định cắt nhánh theo cạnh và đánh giá bảy mode cơ sở (G7) trên reference gốc nội CTU. Không đọc ảnh tái tạo, PCS hay MPM thực.
+
+| Dữ liệu trong `CtuPreAnalysisTable` | Quy ước Golden Model |
+|---|---|
+| Vị trí PU | Tọa độ luma nội CTU `lx, ly` và cạnh `s` dùng `uint32_t`. Với `s = 64, 32, 16, 8, 4`, chỉ số bằng `base + (ly / s) × (64 / s) + lx / s`, với `base = 0, 1, 5, 21, 85` tương ứng. Tổng cộng 341 vị trí. |
+| `puFlags` và `skipCuSplitByEdge` | Mỗi phần tử là `uint8_t`. Bit 0 của cờ PU cho biết dữ liệu hợp lệ. Bit 1 chỉ ghi nhận việc sử dụng khi bật bộ đếm. Chỉ đọc mode và SATD tại vị trí hợp lệ. Cờ cắt nhánh có 85 vị trí cho CU từ 64 đến 8. |
+| `angModes` và `satd` | Mỗi PU lưu 5 hướng góc `uint8_t` từ 2 đến 34 và 7 SATD thô `uint32_t` theo thứ tự Planar, DC rồi 5 hướng đã chọn. Bảng và luma gốc còn hiệu lực đến khi bắt đầu CTU kế tiếp. |
+
+[IntraRdoSearch](../source/Lib/EncoderLib/IntraRdoSearch.cpp) lấy MPM thực, xếp hạng lại G7 rồi xét tối đa ba MPM còn thiếu theo thứ tự danh sách. Chỉ các MPM bổ sung cần SATD muộn, dùng lại luma gốc và quy tắc biên của tầng đầu. Chi phí RMD dùng `uint64_t` (Q12). Khi bằng điểm, mode xét trước đứng trước. Full RDO dùng reference tái tạo và thử 3 mode cho PU 8×8, 2 mode cho các cỡ khác.
+
+`IntraRdoSearch` là nơi duy nhất dựng RQT thử và quyết định TU cho từng partition. `FlatEncCu` điều phối cây CU, so sánh chi phí, lưu kết quả thắng trước lượt thử kế tiếp, khôi phục trạng thái và công bố kết quả vào PCS. Hai tầng dùng chung bộ đệm dự đoán theo thứ tự tuần tự trong C++. Giao diện này quy định dữ liệu logic, không ấn định cách đóng gói hay lịch chạy RTL.
+
 ### `HW-02`: Miền giá trị và độ rộng bit dữ liệu (`B` thuộc `{8, 10}`)
 
 | Dữ liệu | Phạm vi tổng quát (`B`-bit) | Giá trị 8-bit (`Main`) | Kiểu lưu trữ phần cứng |
@@ -154,7 +168,8 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 |---|---|
 | 1-pass CTU Streaming | Xử lý lệch pha biên `DBF(-4, -4)` và `SAO(-5, -5)` qua Line Buffer (BRAM/URAM), bỏ đọc/ghi khung ảnh tái tạo qua DDR ở chế độ All-Intra. |
 | Giới hạn chu kỳ/CTU | Để đạt ngân sách chu kỳ/CTU ở pha phần cứng All-Intra (mục tiêu tham khảo `<= 2,500 chu kỳ/CTU` cần kiểm chứng bằng mô hình chu kỳ và tổng hợp RTL), các phương án kiến trúc dự kiến gồm giới hạn lượt thử `max TU/CTU` (cắt `TransformSkip` hoặc giới hạn `4x4 NxN`) hoặc bố trí nhiều lane Transform-Quant song song. Mọi thay đổi rút gọn thuật toán (nếu áp dụng) phải được cập nhật ngay trong Golden Model C++ trước khi chuyển sang RTL để giữ khớp bit-exact. |
-| Vòng phản hồi Intra (`4x4 SIZE_NxN`) | Hạn chế độ dài vòng lặp phụ thuộc điểm ảnh tái tạo trái/trên; nếu dùng điểm ảnh gốc cho tầng RMD để phá vòng lặp, cần đồng bộ trước ở Golden Model. |
+| Tải RMD | Tách SATD tính trước và SATD muộn theo MPM thực. Tổng gồm cả hai phần. SATD đã tính cho PU bị loại là tập con của phần tính trước. |
+| Tải TQ và vòng phản hồi Intra | Đếm lượt thử và số mẫu TU theo kích thước, kể cả TransformSkip, cùng lượt RDOQ. Full RDO vẫn phụ thuộc biên tái tạo và mode PU trước. Cần đo II và chu kỳ chờ trên RTL để suy ra thông lượng. |
 | Áp lực cổng BRAM (`ARRAY_PARTITION`) | Thu hẹp kiểu lưu trữ bộ đệm CTU theo `HW-02`; ưu tiên URAM cho Line Buffer và Search Window Cache. |
 | Đạt timing CABAC (`250-300 MHz`, `II = 1`) | Viết RTL tay (SystemVerilog) cho khối CABAC để tránh giới hạn vòng renormalization của HLS. |
 | Băng thông DDR4 cho LDP, LDB và RA | Dùng Search Window Cache trên URAM/BRAM để tái sử dụng vùng tìm kiếm giữa các CTU liền kề. |

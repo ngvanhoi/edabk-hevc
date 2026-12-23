@@ -2964,9 +2964,9 @@ void testFastRmdGradientEdgeCases()
     return false;
   };
 
-  const Int maxAng = static_cast<Int>(FlatEncCu::kMaxGradientAngularCandidates);
-  std::array<int16_t, FlatEncCu::kCtuLumaPels> ex{};
-  std::array<int16_t, FlatEncCu::kCtuLumaPels> ey{};
+  const Int maxAng = static_cast<Int>(IntraPreAnalysis::kMaxGradientAngularCandidates);
+  std::array<int16_t, IntraPreAnalysis::kCtuLumaPels> ex{};
+  std::array<int16_t, IntraPreAnalysis::kCtuLumaPels> ey{};
   const Area pu16(0, 0, 16u, 16u);
   UInt       ang[35]{};
 
@@ -2974,7 +2974,7 @@ void testFastRmdGradientEdgeCases()
   {
     ex.fill(0);
     ey.fill(0);
-    const Int n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    const Int n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(n == maxAng);
     TEST_CHECK(containsMode(ang, n, 10u) && containsMode(ang, n, 26u));
@@ -2984,7 +2984,7 @@ void testFastRmdGradientEdgeCases()
   {
     ex.fill(120);
     ey.fill(0);
-    const Int n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    const Int n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(ang[0] == 26u);
   }
@@ -2993,7 +2993,7 @@ void testFastRmdGradientEdgeCases()
   {
     ex.fill(0);
     ey.fill(-120);
-    const Int n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    const Int n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(ang[0] == 10u);
   }
@@ -3002,7 +3002,7 @@ void testFastRmdGradientEdgeCases()
   {
     ex.fill(100);
     ey.fill(-100);
-    const Int n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    const Int n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(ang[0] == 18u);
   }
@@ -3011,7 +3011,7 @@ void testFastRmdGradientEdgeCases()
   {
     ex.fill(-100);
     ey.fill(-100);
-    const Int n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    const Int n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(containsMode(ang, n, 34u) && containsMode(ang, n, 2u));
   }
@@ -3021,25 +3021,25 @@ void testFastRmdGradientEdgeCases()
     const Area clippedPu(60, 60, 8u, 8u);
     ex.fill(32767);
     ey.fill(-32767);
-    Int n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, clippedPu, maxAng, ang);
+    Int n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, clippedPu, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(containsMode(ang, n, 18u));
 
     ex.fill(INT16_MIN);
     ey.fill(INT16_MIN);
-    n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(containsMode(ang, n, 34u) && containsMode(ang, n, 2u));
 
     ex.fill(INT16_MIN);
     ey.fill(0);
-    n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(ang[0] == 26u);
 
     ex.fill(INT16_MIN);
     ey.fill(32767);
-    n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
   }
 
@@ -3051,7 +3051,7 @@ void testFastRmdGradientEdgeCases()
     ey[0] = 100; // mode 10 -> bin 8
     ex[1] = 100;
     ey[1] = 0;   // mode 26 -> bin 24
-    const Int n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    const Int n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(ang[0] == 10u && containsMode(ang, n, 26u));
   }
@@ -3064,7 +3064,7 @@ void testFastRmdGradientEdgeCases()
     ey[0] = 50; // sameSign, 50*64 in [47*64, 58*64) -> mode 33 -> bin 31, mag=114
     ex[1] = 50;
     ey[1] = 64; // sameSign -> mode 3 -> bin 1, mag=114
-    const Int n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    const Int n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(n >= 2 && ang[0] == 34u && ang[1] == 2u);
   }
@@ -3073,31 +3073,31 @@ void testFastRmdGradientEdgeCases()
   {
     ex.fill(64);
     ey.fill(1); // 1*64 < 2*64 -> angIdx=0 -> mode 26
-    Int n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    Int n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(ang[0] == 26u);
 
     ex.fill(64);
     ey.fill(2); // 2*64 !< 2*64 -> angIdx=1 -> mode 27 (sameSign)
-    n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(ang[0] == 27u);
 
     ex.fill(64);
     ey.fill(-2); // angIdx=1 -> mode 25 (opposite sign)
-    n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(ang[0] == 25u);
 
     ex.fill(64);
     ey.fill(57); // 57*64 < 58*64 -> angIdx=7 -> mode 33
-    n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(ang[0] == 33u);
 
     ex.fill(64);
     ey.fill(58); // 58*64 !< 58*64 -> angIdx=8 -> mode 34 (bin 0 -> 34 & 2)
-    n = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    n = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     checkAngularList(ang, n, maxAng);
     TEST_CHECK(n >= 2 && ang[0] == 34u && ang[1] == 2u);
   }
@@ -3106,7 +3106,7 @@ void testFastRmdGradientEdgeCases()
   {
     auto verifyCandidateList = [](const UInt* cands, Int count)
     {
-      TEST_CHECK(count >= 7 && count <= static_cast<Int>(FlatEncCu::kMaxGradientRmdCandidates));
+      TEST_CHECK(count >= 7 && count <= static_cast<Int>(IntraRdoSearch::kMaxGradientRmdCandidates));
       TEST_CHECK(count >= 3); // Always enough candidates for Top-K (K=3 at 8x8, K=2 otherwise).
       bool seen[35]{};
       for (Int i = 0; i < count; ++i)
@@ -3138,14 +3138,14 @@ void testFastRmdGradientEdgeCases()
 
     ex.fill(120);
     ey.fill(0);
-    const Int angCount = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    const Int angCount = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     TEST_CHECK(angCount == maxAng);
-    std::array<uint8_t, FlatEncCu::kPreAnalysisAngModes> angles{};
+    std::array<uint8_t, IntraPreAnalysis::kPreAnalysisAngModes> angles{};
     std::copy_n(ang, angles.size(), angles.begin());
     UInt novel[3]{};
     findNovelModes(ang, angCount, novel);
 
-    UInt cands[FlatEncCu::kMaxGradientRmdCandidates]{};
+    UInt cands[IntraRdoSearch::kMaxGradientRmdCandidates]{};
     auto checkBasePrefix = [&](Int count)
     {
       TEST_CHECK(count >= 7);
@@ -3158,46 +3158,46 @@ void testFastRmdGradientEdgeCases()
 
     // All 3 MPMs overlap Planar/DC/angular -> exactly 7, no angular backfill.
     const Int mpmAllBase[NUM_MOST_PROBABLE_MODES] = { 0, 1, static_cast<Int>(ang[0]) };
-    Int       n                                   = FlatEncCu::buildGradientRmdCandidateList(angles, mpmAllBase, cands);
+    Int       n                                   = IntraRdoSearch::buildGradientRmdCandidateList(angles, mpmAllBase, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 7);
     checkBasePrefix(n);
 
     // All 3 MPMs overlap angular modes -> exactly 7, no angular backfill.
     const Int mpmAllAng[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(ang[0]), static_cast<Int>(ang[1]), static_cast<Int>(ang[2]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmAllAng, cands);
+    n = IntraRdoSearch::buildGradientRmdCandidateList(angles, mpmAllAng, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 7);
     checkBasePrefix(n);
 
     // Partial overlaps and duplicate MPM entries.
     const Int mpmPlanarDcNovel[NUM_MOST_PROBABLE_MODES] = { 0, 1, static_cast<Int>(novel[0]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmPlanarDcNovel, cands);
+    n = IntraRdoSearch::buildGradientRmdCandidateList(angles, mpmPlanarDcNovel, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 8 && cands[7] == novel[0]);
     checkBasePrefix(n);
 
     const Int mpmAngTwoNovel[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(ang[0]), static_cast<Int>(novel[0]), static_cast<Int>(novel[1]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmAngTwoNovel, cands);
+    n = IntraRdoSearch::buildGradientRmdCandidateList(angles, mpmAngTwoNovel, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 9 && cands[7] == novel[0] && cands[8] == novel[1]);
     checkBasePrefix(n);
 
     const Int mpmDupBase[NUM_MOST_PROBABLE_MODES] = { 0, 0, 1 };
-    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmDupBase, cands);
+    n = IntraRdoSearch::buildGradientRmdCandidateList(angles, mpmDupBase, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 7);
     checkBasePrefix(n);
 
     const Int mpmDupNovel[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(novel[0]), static_cast<Int>(novel[0]), static_cast<Int>(ang[1]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmDupNovel, cands);
+    n = IntraRdoSearch::buildGradientRmdCandidateList(angles, mpmDupNovel, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 8 && cands[7] == novel[0]);
     checkBasePrefix(n);
 
     // Disjoint MPMs -> exactly 10, exact order {0, 1, ang[0..4], novel[0..2]}.
     const Int mpmAllNovel[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(novel[0]), static_cast<Int>(novel[1]), static_cast<Int>(novel[2]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmAllNovel, cands);
+    n = IntraRdoSearch::buildGradientRmdCandidateList(angles, mpmAllNovel, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 10 && cands[7] == novel[0] && cands[8] == novel[1] && cands[9] == novel[2]);
     checkBasePrefix(n);
@@ -3205,21 +3205,21 @@ void testFastRmdGradientEdgeCases()
     // Flat block (totalMag == 0): identical angular prefix [2..6] regardless of MPMs.
     ex.fill(0);
     ey.fill(0);
-    const Int flatAngCount = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
+    const Int flatAngCount = IntraPreAnalysis::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     TEST_CHECK(flatAngCount == maxAng);
     std::copy_n(ang, angles.size(), angles.begin());
     UInt flatNovel[3]{};
     findNovelModes(ang, flatAngCount, flatNovel);
 
-    UInt      candsOverlap[FlatEncCu::kMaxGradientRmdCandidates]{};
+    UInt      candsOverlap[IntraRdoSearch::kMaxGradientRmdCandidates]{};
     const Int mpmFlatOverlap[NUM_MOST_PROBABLE_MODES] = { 0, 1, static_cast<Int>(ang[0]) };
-    const Int nOverlap = FlatEncCu::buildGradientRmdCandidateList(angles, mpmFlatOverlap, candsOverlap);
+    const Int nOverlap = IntraRdoSearch::buildGradientRmdCandidateList(angles, mpmFlatOverlap, candsOverlap);
     verifyCandidateList(candsOverlap, nOverlap);
     TEST_CHECK(nOverlap == 7);
 
-    UInt      candsDisjoint[FlatEncCu::kMaxGradientRmdCandidates]{};
+    UInt      candsDisjoint[IntraRdoSearch::kMaxGradientRmdCandidates]{};
     const Int mpmFlatDisjoint[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(flatNovel[0]), static_cast<Int>(flatNovel[1]), static_cast<Int>(flatNovel[2]) };
-    const Int nDisjoint = FlatEncCu::buildGradientRmdCandidateList(angles, mpmFlatDisjoint, candsDisjoint);
+    const Int nDisjoint = IntraRdoSearch::buildGradientRmdCandidateList(angles, mpmFlatDisjoint, candsDisjoint);
     verifyCandidateList(candsDisjoint, nDisjoint);
     TEST_CHECK(nDisjoint == 10);
     TEST_CHECK(candsOverlap[0] == 0u && candsOverlap[1] == 1u && candsDisjoint[0] == 0u && candsDisjoint[1] == 1u);
@@ -3320,13 +3320,13 @@ void testFastRmdGradientEdgeCases()
 
 void testIssue31PreAnalysisDecoupling()
 {
-  auto tablesEqual = [](const FlatEncCu::CtuPreAnalysisTable& a, const FlatEncCu::CtuPreAnalysisTable& b) -> bool
+  auto tablesEqual = [](const IntraPreAnalysis::CtuPreAnalysisTable& a, const IntraPreAnalysis::CtuPreAnalysisTable& b) -> bool
   {
     if (a.puFlags != b.puFlags || a.skipCuSplitByEdge != b.skipCuSplitByEdge)
     {
       return false;
     }
-    for (uint32_t s = 0u; s < FlatEncCu::kMaxPreAnalysisPus; ++s)
+    for (uint32_t s = 0u; s < IntraPreAnalysis::kMaxPreAnalysisPus; ++s)
     {
       if (a.isValid(s) && (a.angModes[s] != b.angModes[s] || a.satd[s] != b.satd[s]))
       {
@@ -3357,14 +3357,14 @@ void testIssue31PreAnalysisDecoupling()
   };
 
   // 1. Stage 1 independence: identical CTU original luma yields byte-exact identical pre-analysis table
-  //    before and after encoding unrelated frames that populate m_ctuRecCanvasY / internal buffers.
+  //    before and after another CTU, with no encoder, PCS or reconstruction in scope.
   {
     std::vector<Pel> y0, u0, v0;
     fillTexture(64, 64, 1337u, y0, u0, v0);
     std::vector<Pel> y1, u1, v1;
     fillTexture(128, 128, 9999u, y1, u1, v1);
 
-    FlatEncCu::CtuPreAnalysisCfg preCfg{};
+    IntraPreAnalysis::CtuPreAnalysisCfg preCfg{};
     preCfg.ctuWidth              = 64u;
     preCfg.ctuHeight             = 64u;
     preCfg.clipW                 = 64u;
@@ -3373,79 +3373,48 @@ void testIssue31PreAnalysisDecoupling()
     preCfg.quadtreeTULog2MinSize = 2u;
     preCfg.qp                    = 22;
 
-    TrQuant trQuant;
-    trQuant.init(32u, false, false, false, true);
-    trQuant.setUseScalingList(false);
-    BitDepths bd;
-    bd.recon[CHANNEL_TYPE_LUMA]   = 8;
-    bd.recon[CHANNEL_TYPE_CHROMA] = 8;
-    Int maxLog2[MAX_NUM_CHANNEL_TYPE] = { 15, 15 };
-    trQuant.setFlatScalingList(maxLog2, bd);
-
-    StaticRateTable rateTable;
-    rateTable.initForIntraQp(22);
-
-    FlatEncCu flat(trQuant, rateTable, true, FastRmdMode::Gradient10);
-    flat.runCtuPreAnalysis(preCfg, y0.data(), 64);
-    const FlatEncCu::CtuPreAnalysisTable cleanTable = flat.preAnalysisTable();
+    IntraPredictionScratch scratch;
+    IntraPreAnalysis pre;
+    pre.runCtuPreAnalysis(preCfg, y0.data(), 64, scratch);
+    const IntraPreAnalysis::CtuPreAnalysisTable cleanTable = pre.preAnalysisTable();
 
     // All four 4x4 PUs at the CTU corner use original samples, including the clamped top-left.
     for (uint32_t y : { 0u, 4u })
     {
       for (uint32_t x : { 0u, 4u })
       {
-        const auto slot = FlatEncCu::CtuPreAnalysisTable::puSlotIndex(x, y, 4u);
+        const auto slot = IntraPreAnalysis::CtuPreAnalysisTable::puSlotIndex(x, y, 4u);
         TEST_CHECK(cleanTable.isValid(slot));
         TEST_CHECK(cleanTable.satd[slot][DC_IDX] > 0u);
       }
     }
 
-    // Pollute FlatEncCu internal reconstructed canvases and PCS via an unrelated 128x128 encode.
-    EncCfg dummyCfg;
-    dummyCfg.mode              = EncMode::Fast;
-    dummyCfg.sourceWidth       = 128;
-    dummyCfg.sourceHeight      = 128;
-    dummyCfg.framesToBeEncoded = 1;
-    dummyCfg.qp                = 0;
-    EncLib      encMeta;
-    std::string errMsg;
-    TEST_CHECK(encMeta.init(dummyCfg, &errMsg));
-    Picture pic;
-    pic.createStreaming(encMeta.sps(), encMeta.pps());
-    pic.slices.resize(1u);
-    pic.slices[0].sps                         = encMeta.sps();
-    pic.slices[0].pps                         = encMeta.pps();
-    pic.slices[0].sliceType                   = I_SLICE;
-    pic.slices[0].sliceQp                     = 0;
-    pic.slices[0].sliceSegmentCurEndCtuTsAddr = pic.numCtus;
-    pic.ctuSliceIdx.assign(pic.numCtus, 0u);
-    CtuStreamPipeline pipe;
-    pipe.init(encMeta.sps(), encMeta.pps(), dummyCfg);
-    EncSlice                   encSlice;
-    BinEncoder                 binEncoder;
-    std::vector<NalUnitPacket> au;
-    Picture                    rec;
-    std::size_t                bins  = 0u;
-    std::size_t                bytes = 0u;
-    const std::array<CPelBuf, MAX_NUM_COMPONENT> org1 = {
-      CPelBuf(y1.data(), 128, 128u, 128u),
-      CPelBuf(u1.data(), 64, 64u, 64u),
-      CPelBuf(v1.data(), 64, 64u, 64u),
-    };
-    pipe.encodeFrame(pic, org1, flat, encSlice, binEncoder, rateTable, au, rec, bins, bytes);
-    encMeta.destroy();
-
-    flat.runCtuPreAnalysis(preCfg, y0.data(), 64);
-    const FlatEncCu::CtuPreAnalysisTable dirtyTable = flat.preAnalysisTable();
+    // Reuse the same state for a different CTU, including a non-contiguous input stride.
+    pre.runCtuPreAnalysis(preCfg, y1.data(), 128, scratch);
+    TEST_CHECK(!tablesEqual(cleanTable, pre.preAnalysisTable()));
+    pre.runCtuPreAnalysis(preCfg, y0.data(), 64, scratch);
+    const IntraPreAnalysis::CtuPreAnalysisTable dirtyTable = pre.preAnalysisTable();
     TEST_CHECK(tablesEqual(cleanTable, dirtyTable));
 
     // Clipped CTU (40x32) independence check as well.
     preCfg.clipW = 40u;
     preCfg.clipH = 32u;
-    FlatEncCu flatCleanClip(trQuant, rateTable, true, FastRmdMode::Gradient10);
-    flatCleanClip.runCtuPreAnalysis(preCfg, y0.data(), 64);
-    flat.runCtuPreAnalysis(preCfg, y0.data(), 64);
-    TEST_CHECK(tablesEqual(flatCleanClip.preAnalysisTable(), flat.preAnalysisTable()));
+    IntraPreAnalysis cleanClip;
+    cleanClip.runCtuPreAnalysis(preCfg, y0.data(), 64, scratch);
+    // Poison padding and temporary prediction buffers. Only the clipped rectangle is input.
+    for (uint32_t y = 0; y < 64; ++y)
+    {
+      for (uint32_t x = 0; x < 64; ++x)
+      {
+        if (x >= preCfg.clipW || y >= preCfg.clipH) y0[y * 64 + x] ^= 255;
+      }
+    }
+    scratch.pred.fill(255);
+    scratch.unfilteredRef.fill(255);
+    scratch.filteredRef.fill(255);
+    pre.runCtuPreAnalysis(preCfg, y0.data(), 64, scratch);
+    TEST_CHECK(tablesEqual(cleanClip.preAnalysisTable(), pre.preAnalysisTable()));
+    TEST_CHECK(!pre.preAnalysisTable().isValid(0u));
   }
 
   auto checkFrame = [&](const EncCfg& baseCfg, Int srcW, Int srcH, uint32_t seed)
