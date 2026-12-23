@@ -400,9 +400,13 @@ CtuStreamPipeline::CtuContext CtuStreamPipeline::makeCtuContext(const Picture& p
   ctx.crossRightDbf = (ctx.cx + 1u < m_widthInCtus) && crossesLoopFilterBoundary(pic, ctx.ctuRsAddr, ctx.ctuRsAddr + 1u);
   ctx.crossAboveDbf = (ctx.cy > 0u) && crossesLoopFilterBoundary(pic, ctx.ctuRsAddr - m_widthInCtus, ctx.ctuRsAddr);
   ctx.crossBelowDbf = (ctx.cy + 1u < m_heightInCtus) && crossesLoopFilterBoundary(pic, ctx.ctuRsAddr, ctx.ctuRsAddr + m_widthInCtus);
-  ctx.crossBelowLeftDbf = ctx.crossLeftDbf && !ctx.isLeftOfTile && (ctx.cy + 1u < m_heightInCtus) &&
+  // At a tile-row boundary the below-left CTU can still be pending across a vertical
+  // tile seam. Save the corner only for a later CTU in tile scan, and load it symmetrically.
+  ctx.crossBelowLeftDbf = ctx.crossLeftDbf && (ctx.cy + 1u < m_heightInCtus) &&
+                          pic.ctuRsToTsAddrMap[ctx.ctuRsAddr + m_widthInCtus - 1u] > ctuTsAddr &&
                           crossesLoopFilterBoundary(pic, ctx.ctuRsAddr - 1u, ctx.ctuRsAddr - 1u + m_widthInCtus);
-  ctx.crossAboveRightDbf = ctx.crossAboveDbf && !ctx.isRightOfTile && (ctx.cx + 1u < m_widthInCtus) &&
+  ctx.crossAboveRightDbf = ctx.crossAboveDbf && (ctx.cx + 1u < m_widthInCtus) &&
+                           pic.ctuRsToTsAddrMap[ctx.ctuRsAddr - m_widthInCtus + 1u] < ctuTsAddr &&
                            crossesLoopFilterBoundary(pic, ctx.ctuRsAddr - m_widthInCtus, ctx.ctuRsAddr - m_widthInCtus + 1u);
   ctx.deferRightDbf = ctx.crossRightDbf;
   ctx.deferBelowDbf = ctx.crossBelowDbf;
@@ -1261,7 +1265,7 @@ void CtuStreamPipeline::runStage4SaoRecon(const Picture&     pic,
       m_deferredBlCorner[ctx.cx].valid = false;
     }
 
-    if (!ctx.isLeftOfTile && !ctx.deferBelowDbf && ctx.crossBelowLeftDbf)
+    if (!ctx.deferBelowDbf && ctx.crossBelowLeftDbf)
     {
       DeferredCornerSao& nextPending = m_deferredBlCorner[ctx.cx - 1u];
       nextPending.valid              = true;
