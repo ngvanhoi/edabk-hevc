@@ -23,7 +23,7 @@ Trong script Cloud, cả A và B bật `DIAG_REFB`. A bật thêm `DIAG_HB2`, B 
 
 ### Vì sao không cần chạy thêm đối chứng giá MPM ở Stage 1?
 
-Với cùng luma, hình học và cấu hình, [Stage 1](../../source/Lib/EncoderLib/FlatEncCu.cpp#L971-L1090) lưu đủ bảy cặp mode và SATD thô theo thứ tự G7. Việc cắt nhánh theo cạnh cũng không dùng giá mode. Gọi M là danh sách MPM thực. [Stage 2](../../source/Lib/EncoderLib/FlatEncCu.cpp#L1142-L1193) xét G7 rồi nối các phần tử của M chưa có, theo thứ tự M. Giá dùng để chọn Top-K là `calcRmdCostFracBitsQ12(SATD, estimateLumaModeFracBits(table, mode, M), QP)`.
+Với cùng luma, hình học và cấu hình, [Stage 1](../../source/Lib/EncoderLib/IntraPreAnalysis.cpp#L569-L678) lưu đủ bảy cặp mode và SATD thô theo thứ tự G7. Việc cắt nhánh theo cạnh cũng không dùng giá mode. Gọi M là danh sách MPM thực. [Stage 2](../../source/Lib/EncoderLib/IntraRdoSearch.cpp#L392-L445) xét G7 rồi nối các phần tử của M chưa có, theo thứ tự M. Giá dùng để chọn Top-K là `calcRmdCostFracBitsQ12(SATD, estimateLumaModeFracBits(table, mode, M), QP)`.
 
 Nếu gán tạm giá cố định hoặc giá theo MPM ước lượng ở Stage 1, cả hai đều bị bỏ trước khi xếp hạng. Với cùng M và cùng bảng giá, danh sách, SATD, chi phí cuối và thứ tự xử lý hòa điểm đều giống nhau. Do đó Top-K không đổi. Đây là suy luận từ luồng dữ liệu, không phải kết quả của hai lượt encode riêng. Lập luận mất hiệu lực nếu dùng giá tạm để loại hoặc sắp lại ứng viên, cắt nhánh CU hay chuyển chi phí tạm sang Stage 2. Việc thay LUT dùng thật ở Stage 2 và RDO vẫn có thể đổi quyết định.
 
