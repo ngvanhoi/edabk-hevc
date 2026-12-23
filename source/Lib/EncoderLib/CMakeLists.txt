@@ -12,6 +12,8 @@ set( SRC_FILES
   IntraSearch.cpp
   NALWriter.cpp
   FlatEncCu.cpp
+  IntraPreAnalysis.cpp
+  IntraRdoSearch.cpp
   StaticRateEstimator.cpp
   VLCWriter.cpp
 )
@@ -28,6 +30,8 @@ set( INC_FILES
   IntraSearch.h
   NALWriter.h
   FlatEncCu.h
+  IntraPreAnalysis.h
+  IntraRdoSearch.h
   StaticRateEstimator.h
   VLCWriter.h
 )
