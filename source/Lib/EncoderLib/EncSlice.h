@@ -16,18 +16,12 @@ class OutputBitstream;
 class Picture;
 class Slice;
 
-class CtuCompressor
-{
-public:
-  virtual ~CtuCompressor() = default;
-  virtual bool usesCabacRdState() const { return true; }
-  virtual void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) = 0;
-};
+class EncCu;
 
 class EncSlice
 {
 public:
-  void compressSlice(Picture& pic, size_t sliceIdx, CtuCompressor& ctuCompressor, CabacRdState& cabacRd);
+  void compressSlice(Picture& pic, size_t sliceIdx, EncCu& encCu, CabacRdState& cabacRd);
 
   void countCtuBits(const Picture& pic, UInt ctuRsAddr, const Slice& slice, BinEncIf& coder) const;
 

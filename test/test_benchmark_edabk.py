@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -430,12 +431,17 @@ class BenchmarkUtilsTest(unittest.TestCase):
                 for qp in (22, 27, 32, 37)
             ]
             doc_with_sha = self._make_anchor_doc(valid_runs)
+            doc_with_sha["cfg_sha256"] = "old"
             doc_with_sha["clips"]["FourPeople_720p60"]["sha256"] = "deadbeef"
             sha_anchor_path = Path(td) / "sha_anchor.json"
             sha_anchor_path.write_text(json.dumps(doc_with_sha), encoding="utf-8")
 
             entry_match = [dict(self._make_sample_entry()[0], sha256="deadbeef")]
             self.assertIsNotNone(bm.load_anchor_json(sha_anchor_path, "full_90f", entry_match, [22, 27, 32, 37]))
+
+            with self.assertRaisesRegex(ValueError, "cfg_sha256 mismatch"):
+                bm.load_anchor_json(sha_anchor_path, "full_90f", entry_match, [22, 27, 32, 37], cfg_sha256="new")
+            self.assertIsNotNone(bm.load_anchor_json(sha_anchor_path, "full_90f", entry_match, cfg_sha256="new"))
 
             entry_mismatch = [dict(self._make_sample_entry()[0], sha256="cafebabe")]
             with self.assertRaisesRegex(ValueError, "sha256 mismatch"):
@@ -983,10 +989,6 @@ class BenchmarkUtilsTest(unittest.TestCase):
             bm.merge_clip_profile_result(merged, bad_prof, cname, tile_configs, "2x2-lf1")
 
     def test_aggregate_full90f_clips_unrounded_and_independent(self):
-        # Construct 2 clips where averaging pre-rounded BD-Y vs unrounded BD-Y differs by 0.01 pp:
-        #   clip1 scale 1.0114 -> +1.14% (raw +1.14%), clip2 scale 1.0114 -> +1.14%? Better:
-        #   clip1: +1.004% (rounds to +1.00%), clip2: +1.004% (rounds to +1.00%); unrounded avg = +1.008% -> +1.01%?
-        #   Actually for equal-weight mean of 2: (1.004 + 1.004)/2 = 1.004. Use 1.004 and 1.014 -> raw 1.009 (1.01) vs rounded (1.00 + 1.01)/2 = 1.005 (1.00 with banker's rounding).
         def make_clip(cname, fast_scale, yuv_psnrs=None, poisoned_rounded_bd=None):
             bdr_stub = {}
             if poisoned_rounded_bd is not None:
@@ -1045,7 +1047,24 @@ class BenchmarkUtilsTest(unittest.TestCase):
         self.assertIn("## Average BD-rate vs x265-medium (1T)", md_lines)
         self.assertIn("Clips (Y/YUV)", "\n".join(md_lines))
 
-    def test_extra_args_rejects_managed_mode_and_qp_allows_tile_wpp_slice_tools(self):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_psnr_ignores_unencoded_tail(self):
+        with tempfile.TemporaryDirectory() as td:
+            orig, rec = Path(td) / "orig.yuv", Path(td) / "rec.yuv"
+            n = 64 * 64 * 3 // 2
+            rec.write_bytes(bytes([100]) * n)
+            orig.write_bytes(bytes([99]) * n + bytes([230]) * n)
+            for value in bm.compute_psnr(orig, rec, 64, 64):
+                self.assertAlmostEqual(value, 48.130804, places=4)
+
+    def test_report_shows_actual_qp_when_32_absent(self):
+        label = "edabk-fast (1T)"
+        clip = {"anchor_label": label, "configs": {label: self._make_rd_runs(1.0)[:1]}}
+        data = {"modes": ["fast"], "qps": [22], "clips": {"sample": clip}}
+        _, md = bm.aggregate_full90f_clips([("sample", data, [])], "abc1234")
+        self.assertIn("| `sample` | `edabk-fast (1T)` | 22 |", "\n".join(md))
+
+    def test_extra_args_rejects_managed_flags_allows_tile_wpp_slice_tools(self):
         with tempfile.TemporaryDirectory() as td:
             dummy_enc, dummy_cfg, dummy_manifest = self._create_cli_fixture(Path(td), "quick_9f", 9)
             base_cmd = [
@@ -1061,6 +1080,10 @@ class BenchmarkUtilsTest(unittest.TestCase):
                 "--qps", "32",
             ]
             bad_cases = (
+                "-c other.cfg",
+                "-fs 1",
+                "--FramesToBeEncoded=3",
+                "--InputFile other.yuv",
                 "-q 22",
                 "-Q 22",
                 "-q=22",
@@ -1088,6 +1111,32 @@ class BenchmarkUtilsTest(unittest.TestCase):
             p_ok = subprocess.run(base_cmd + [f"--extra-args={valid_extra}"], capture_output=True, text=True, timeout=15)
             self.assertNotEqual(p_ok.returncode, 2, msg=f"stderr={p_ok.stderr}")
             self.assertIn("rc=99", p_ok.stderr)
+
+    def test_cli_preflight_rejects_invalid_qps_missing_decoder_and_wrong_input_hash(self):
+        with tempfile.TemporaryDirectory() as td:
+            enc, cfg, dummy_manifest = self._create_cli_fixture(Path(td), "quick_9f", 9)
+            cmd = [sys.executable, str(TEST_DIR / "benchmark_edabk.py"), "--manifest", str(dummy_manifest),
+                   "--set", "quick_9f", "--encoder", str(enc), "--cfg", str(cfg), "--no-x265"]
+            cases = [
+                (["--hm-decoder", ""], "--hm-decoder"),
+                (["--no-verify-decode", "--qps", "32,32"], "--qps"),
+                (["--no-verify-decode", "--qps", "52"], "--qps"),
+                (["--no-verify-decode", "--qps", "22,foo"], "integers"),
+                (["--no-verify-decode", "--stats-qps", "51"], "--stats-qps"),
+            ]
+            for args, diagnostic in cases:
+                with self.subTest(args=args):
+                    p = subprocess.run(cmd + args, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(p.returncode, 2)
+                    self.assertIn(diagnostic, p.stderr)
+
+            doc = json.loads(dummy_manifest.read_text())
+            doc["quick_9f"][0]["sha256"] = "0" * 64
+            (Path(td) / "clip.yuv").write_bytes(b"wrong input")
+            dummy_manifest.write_text(json.dumps(doc))
+            p = subprocess.run(cmd + ["--no-verify-decode"], capture_output=True, text=True, timeout=15)
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("sha256 mismatch", p.stderr)
 
     def test_compute_bdrate_vs_anchor_independent_metric_validation(self):
         # Case A: test config has invalid yuv_psnr_db (NaN, None, missing), valid y_psnr_db

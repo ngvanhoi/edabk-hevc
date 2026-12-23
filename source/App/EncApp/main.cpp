@@ -45,14 +45,16 @@ bool areSameFilePath(const std::string& pathA, const std::string& pathB)
       return true;
     }
   }
-  std::error_code ecCanonA, ecCanonB;
-  const auto      canonA = std::filesystem::weakly_canonical(pathA, ecCanonA);
-  const auto      canonB = std::filesystem::weakly_canonical(pathB, ecCanonB);
-  if (!ecCanonA && !ecCanonB && canonA == canonB)
+  // A new filename without an existing prefix can stay relative under weakly_canonical.
+  const auto absA = std::filesystem::absolute(pathA, ecA);
+  const auto absB = std::filesystem::absolute(pathB, ecB);
+  if (ecA || ecB)
   {
-    return true;
+    return false;
   }
-  return false;
+  const auto canonA = std::filesystem::weakly_canonical(absA, ecA);
+  const auto canonB = std::filesystem::weakly_canonical(absB, ecB);
+  return !ecA && !ecB && canonA == canonB;
 }
 
 bool canOpenOutputPath(const std::string& path)
@@ -63,6 +65,11 @@ bool canOpenOutputPath(const std::string& path)
   }
   std::error_code             ec;
   const std::filesystem::path fsPath(path);
+  // Two distinct names can still create the same target through a dangling symlink.
+  if (std::filesystem::is_symlink(fsPath, ec) && !std::filesystem::exists(fsPath, ec))
+  {
+    return false;
+  }
   if (std::filesystem::is_directory(fsPath, ec))
   {
     return false;
@@ -106,6 +113,11 @@ int main(int argc, char* argv[])
   {
     printUsage(argv[0]);
     return 0;
+  }
+
+  if (opts.enc.mode == EncMode::Fast && (!opts.enc.useRDOQ || !opts.enc.useRDOQTS))
+  {
+    std::cerr << "Warning: --mode=fast always uses integer RDOQ. RDOQ and RDOQTS only control --mode=exact.\n";
   }
 
   const bool writeRecon = !opts.reconFile.empty();

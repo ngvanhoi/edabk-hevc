@@ -110,7 +110,7 @@ def compute_psnr(orig_yuv: Path, rec_yuv: Path, w: int, h: int):
         "ffmpeg", "-hide_banner",
         "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-i", str(rec_yuv),
         "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-i", str(orig_yuv),
-        "-lavfi", "psnr", "-f", "null", "-",
+        "-lavfi", "psnr=shortest=1", "-f", "null", "-",
     ]
     p = subprocess.run(cmd, capture_output=True, text=True, check=True)
     y_psnr = u_psnr = v_psnr = avg_psnr = 0.0
@@ -247,9 +247,12 @@ def parse_bench_stats(stdout: str):
 
 
 def validate_extra_enc_args(extra_args: list[str]) -> list[str]:
-    """Reject benchmark-managed mode/QP flags in --extra-args while allowing Tile/WPP/Slice/coding options."""
+    """Keep the measured input, configuration, mode and QP under benchmark control."""
     for tok in extra_args:
         flag = tok.split("=", 1)[0].strip().lower()
+        if flag in ("-c", "-i", "-wdt", "-hgt", "-fr", "-fs", "-f", "--inputfile", "--sourcewidth",
+                    "--sourceheight", "--framerate", "--frameskip", "--framestobeencoded"):
+            raise ValueError(f"--extra-args cannot override benchmark-managed input or config flag '{tok}'")
         if flag in ("-q", "--qp", "-qp") or (len(tok) > 2 and tok[:2].lower() == "-q" and tok[2:].isdigit()):
             raise ValueError(
                 f"--extra-args cannot override benchmark-managed QP flag '{tok}' (use --qps instead)"
@@ -432,12 +435,12 @@ def aggregate_full90f_clips(clip_entries: list[tuple[str, dict, list[str]]], com
 
         reused_set = set(clip_res.get("reused_configs", []))
         for label, runs in clip_res["configs"].items():
-            r32 = next((r for r in runs if r["qp"] == 32), runs[0])
+            sample = next((r for r in runs if r["qp"] == 32), runs[0])
             bd = clip_res["bdrate_vs_edabk"].get(label)
             is_reused = label in reused_set
             label_col = f"`{label}` (reused)" if is_reused else f"`{label}`"
-            fps_s = "—" if is_reused else f"{r32['fps']:.2f}"
-            ram_s = "—" if is_reused else f"{r32['peak_mib']:.1f}"
+            fps_s = "—" if is_reused else f"{sample['fps']:.2f}"
+            ram_s = "—" if is_reused else f"{sample['peak_mib']:.1f}"
             if label == anchor_label:
                 bdy_s, bdyuv_s = "+0.00%", "+0.00%"
             elif bd:
@@ -446,13 +449,13 @@ def aggregate_full90f_clips(clip_entries: list[tuple[str, dict, list[str]]], com
             else:
                 bdy_s, bdyuv_s = "—", "—"
 
-            hw = r32.get("hw_stats")
+            hw = sample.get("hw_stats")
             tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
             max_tu_s = f"{hw['max_tu_calls_per_ctu']}" if (hw and hw.get("max_tu_calls_per_ctu") is not None) else "—"
             cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
             ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
             md_rows.append(
-                f"| `{cname}` | {label_col} | {fps_s} | {ram_s} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bdy_s} | {bdyuv_s} | {tu_s} | {max_tu_s} | {cb_s} | {ceb_s} |"
+                f"| `{cname}` | {label_col} | {sample['qp']} | {fps_s} | {ram_s} | {sample['bitrate_kbps']:.1f} | {sample['y_psnr_db']:.3f} | {bdy_s} | {bdyuv_s} | {tu_s} | {max_tu_s} | {cb_s} | {ceb_s} |"
             )
 
     if len(anchor_labels) != 1:
@@ -494,8 +497,8 @@ def aggregate_full90f_clips(clip_entries: list[tuple[str, dict, list[str]]], com
         "",
         f"Anchor: `{anchor_desc}`",
         "",
-        "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y | BD-rate YUV | avg TU/CTU | max TU/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Clip | Config | QP | FPS | Peak MiB | kbps | Y-PSNR (dB) | BD-rate Y | BD-rate YUV | avg TU/CTU | max TU/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ] + md_rows + avg_lines
     return merged, md_lines
 
@@ -560,8 +563,10 @@ def has_valid_rd_metrics(run: dict) -> bool:
     return find_invalid_rd_metric(run) is None
 
 
-def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list, require_exact_qps=None):
+def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list, require_exact_qps=None, *, cfg_sha256=None):
     anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+    if require_exact_qps and cfg_sha256 and anchor.get("cfg_sha256") and anchor["cfg_sha256"] != cfg_sha256:
+        raise ValueError(f"Exact anchor cfg_sha256 mismatch in {anchor_path}")
     anchor_set = anchor.get("dataset_set")
     if anchor_set and anchor_set != dataset_set:
         raise ValueError(f"Anchor dataset_set mismatch: expected '{dataset_set}', got '{anchor_set}' in {anchor_path}")
@@ -772,6 +777,9 @@ def main() -> int:
         if not p.is_file():
             print(f"ERROR: Missing {label}: {p}", file=sys.stderr)
             return 2
+    if not hm_dec and not args.no_verify_decode:
+        print("ERROR: Set --hm-decoder or explicitly skip verification with --no-verify-decode", file=sys.stderr)
+        return 2
     if hm_dec:
         if not os.path.isfile(hm_dec):
             print(f"ERROR: Missing hm-decoder: {hm_dec}", file=sys.stderr)
@@ -793,11 +801,15 @@ def main() -> int:
         print("ERROR: No clips selected.", file=sys.stderr)
         return 2
 
-    qps = [int(q.strip()) for q in args.qps.split(",") if q.strip()]
-    if not qps:
-        print("ERROR: --qps is empty", file=sys.stderr)
-        return 2
-    stats_qps = {int(q.strip()) for q in args.stats_qps.split(",") if q.strip()} if args.stats_qps else set()
+    try:
+        qps = [int(q.strip()) for q in args.qps.split(",") if q.strip()]
+        stats_qps = {int(q.strip()) for q in args.stats_qps.split(",") if q.strip()}
+    except ValueError:
+        parser.error("QP lists must contain integers")
+    if not qps or len(set(qps)) != len(qps) or any(q < 0 or q > 51 for q in qps):
+        parser.error("--qps requires distinct QPs in [0, 51]")
+    if not stats_qps.issubset(qps):
+        parser.error("--stats-qps must be a subset of --qps")
     modes = [m.strip().lower() for m in args.modes.split(",") if m.strip()]
     if not modes:
         print("ERROR: --modes is empty", file=sys.stderr)
@@ -813,6 +825,7 @@ def main() -> int:
             print(f"ERROR: Invalid mode '{m}' (expected exact or fast)", file=sys.stderr)
             return 2
 
+    cfg_sha256 = file_sha256(cfg)
     anchor_data = None
     if anchor_path:
         try:
@@ -821,10 +834,27 @@ def main() -> int:
                 args.dataset_set,
                 entries,
                 require_exact_qps=(qps if "exact" not in modes else None),
+                cfg_sha256=cfg_sha256,
             )
         except (ValueError, json.JSONDecodeError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
+
+    for clip in entries:
+        # Encoder processes run in temporary directories.
+        clip["file"] = str(Path(clip["file"]).resolve())
+        anchor_clip = anchor_data["clips"][clip["name"]] if anchor_data else {}
+        expected = clip.get("sha256") or anchor_clip.get("sha256")
+        if expected:
+            try:
+                actual = file_sha256(Path(clip["file"]))
+            except OSError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                return 2
+            if actual != expected:
+                print(f"ERROR: Clip '{clip['name']}' sha256 mismatch: expected {expected}, got {actual}", file=sys.stderr)
+                return 2
+            clip["sha256"] = actual
 
     x265_bin = ""
     x265_candidates_template = build_x265_candidates(presets, qps) if not args.no_x265 else []
@@ -883,7 +913,8 @@ def main() -> int:
             "modes": modes,
             "qps": qps,
             "encoder": str(enc),
-            "cfg_sha256": file_sha256(cfg),
+            "hm_decode_new_runs": bool(hm_dec),
+            "cfg_sha256": cfg_sha256,
             "stats_encoder": str(stats_enc) if stats_enc else None,
             "anchor_json": str(anchor_path) if anchor_path else None,
             "x265_info": None if args.no_x265 else X265_INFO_ENABLED,
@@ -1050,12 +1081,12 @@ def main() -> int:
                 else:
                     bd_y = bd_yuv = None
 
-                r32 = next((r for r in runs if r["qp"] == 32), runs[0])
-                hw = r32.get("hw_stats")
+                sample = next((r for r in runs if r["qp"] == 32), runs[0])
+                hw = sample.get("hw_stats")
                 is_reused = label in reused_set
                 label_col = f"`{label}` (reused)" if is_reused else f"`{label}`"
-                fps_s = "—" if is_reused else f"{r32['fps']:.2f}"
-                ram_s = "—" if is_reused else f"{r32['peak_mib']:.1f}"
+                fps_s = "—" if is_reused else f"{sample['fps']:.2f}"
+                ram_s = "—" if is_reused else f"{sample['peak_mib']:.1f}"
                 bd_y_str = f"{bd_y:+.2f}%" if bd_y is not None else "—"
                 bd_yuv_str = f"{bd_yuv:+.2f}%" if bd_yuv is not None else "—"
                 tu_s = f"{hw['tu_calls_per_ctu']:.1f}" if hw else "—"
@@ -1068,7 +1099,7 @@ def main() -> int:
                 cb_s = f"{hw['cabac_est_calls_per_ctu']:.1f}" if hw else "—"
                 ceb_s = f"{hw['cabac_estbit_calls_per_ctu']:.1f}" if hw else "—"
                 md_rows.append(
-                    f"| `{cname}` | {label_col} | {fps_s} | {ram_s} | {r32['bitrate_kbps']:.1f} | {r32['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {rmd_s} | {satd_s} | {max_satd_s} | {tup_s} | {cb_s} | {ceb_s} |"
+                    f"| `{cname}` | {label_col} | {sample['qp']} | {fps_s} | {ram_s} | {sample['bitrate_kbps']:.1f} | {sample['y_psnr_db']:.3f} | {bd_y_str} | {bd_yuv_str} | {tu_s} | {max_tu_s} | {rq_s} | {rmd_s} | {satd_s} | {max_satd_s} | {tup_s} | {cb_s} | {ceb_s} |"
                 )
 
             raw_x265m = compute_bdrate_vs_anchor(clip_res["configs"], "x265-medium (1T)", round_digits=None)
@@ -1084,8 +1115,8 @@ def main() -> int:
             "",
             f"Commit: `{git_commit}`, Compiler: `{compiler_ver}`, Anchor: `{anchor_desc}`",
             "",
-            "| Clip | Config | QP32 FPS | QP32 Peak MiB | QP32 kbps | QP32 Y-PSNR (dB) | BD-rate Y vs anchor | BD-rate YUV vs anchor | avg TU/CTU | max TU/CTU | RDOQ/CTU | RMD/CTU | SATD_pels/CTU | max_SATD_pels/CTU | TU_pels/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Clip | Config | QP | FPS | Peak MiB | kbps | Y-PSNR (dB) | BD-rate Y vs anchor | BD-rate YUV vs anchor | avg TU/CTU | max TU/CTU | RDOQ/CTU | RMD/CTU | SATD_pels/CTU | max_SATD_pels/CTU | TU_pels/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ] + md_rows
 
         avg_bd = summarize_bdrate_accum(bd_accum)

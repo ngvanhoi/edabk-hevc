@@ -54,7 +54,10 @@ void SaoPaddedPlane::copyAndExtendBorder(CPelBuf src)
   {
     Pel*       dstRow = dstOrigin + static_cast<ptrdiff_t>(y) * static_cast<ptrdiff_t>(stride);
     const Pel* srcRow = src.row(y);
-    std::memcpy(dstRow, srcRow, sizeof(Pel) * static_cast<size_t>(width));
+    if (srcRow != dstRow)
+    {
+      std::memcpy(dstRow, srcRow, sizeof(Pel) * static_cast<size_t>(width));
+    }
     for (UInt x = 0; x < Margin; ++x)
     {
       dstRow[-static_cast<ptrdiff_t>(Margin) + static_cast<ptrdiff_t>(x)] = dstRow[0];

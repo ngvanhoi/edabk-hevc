@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-Exhaustive CLI & I/O Regression Suite for edabk-hevc (189 cases).
+Exhaustive CLI & I/O Regression Suite for edabk-hevc.
 
 Covers:
-  - BASE (11): path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
-  - CLI  (36): help, missing values, unknown flags, syntax/types, int wraparound, nan/inf doubles
-  - CFG  (16): .cfg parsing, malformed lines, directory rejection, duplicate keys, precedence, out-of-scope rejection
-  - VAL  (42): domain bounds, interdependent CU/TU geometry, FrameRate, DBF offsets, SAO rates, Level, TMVPMode, overflow
-  - IO   (18): missing/empty/truncated YUV, FrameSkip, output preservation, read-only output, /dev/full, aliases
-  - DIM  (11): 4:2:0 even/padding/CTU/MinCU boundary dimensions
-  - MODE (6) : --mode=exact|fast validation and TAppDecoder bit-exact recon check
-  - TILE (25): Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
-  - FAST (24): --mode=fast multi-level SIZE_NxN RQT matrix, tool flags, QP extremes, multi-frame reuse
+  - BASE: path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
+  - CLI: help, missing values, unknown flags, syntax/types, int wraparound, nan/inf doubles
+  - CFG: .cfg parsing, malformed lines, directory rejection, duplicate keys, precedence, out-of-scope rejection
+  - VAL: domain bounds, interdependent CU/TU geometry, FrameRate, DBF offsets, SAO rates, Level, TMVPMode, overflow
+  - IO: missing/empty/truncated YUV, FrameSkip, output preservation, read-only output, /dev/full, aliases
+  - DIM: 4:2:0 even/padding/CTU/MinCU boundary dimensions
+  - MODE: --mode=exact|fast validation and TAppDecoder bit-exact recon check
+  - TILE: Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
+  - FAST: --mode=fast multi-level SIZE_NxN RQT matrix, tool flags, QP extremes, multi-frame reuse
 """
 
 import argparse
@@ -100,7 +100,7 @@ def verify_hm_decode(hm_dec: str, case_dir: Path, bs_path: Path, recon_path: Pat
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run 189-case CLI & I/O regression suite for edabk-hevc.")
+    parser = argparse.ArgumentParser(description="Run CLI & I/O regression suite for edabk-hevc.")
     parser.add_argument("--encoder", default=str(EDABK_ROOT / "build/bin/EncApp"))
     parser.add_argument("--hm-decoder", default=find_default_hm_decoder())
     parser.add_argument("--no-hm-decoder", action="store_true", help="Skip external HM decoder verification")
@@ -320,6 +320,22 @@ def main() -> int:
         d = make_case_dir("BASE-05")
         shared_bo = d / "shared_out.dat"
         run_std_case("BASE-05", "BASE", "Path alias -b == -o rejects and preserves existing file", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_b=shared_bo, custom_o=shared_bo, pre_files={shared_bo: b"KEEP_ME_SENTINEL"}, check_pre_preserved=True)
+
+        for case_id, reverse in (("BASE-12", False), ("BASE-13", True)):
+            target = make_case_dir(case_id) / "new-output"
+            run_std_case(case_id, "BASE", "Relative and absolute paths to the same new output",
+                         ["--mode=fast"], expect_rc_zero=False, expect_err_substr="must be distinct",
+                         custom_b=target if reverse else target.name, custom_o=target.name if reverse else target)
+            add_result(case_id + "-absent", "BASE", "No output created on alias", not target.exists(),
+                       "absent", "created" if target.exists() else "absent")
+
+        target = make_case_dir("BASE-14") / "new-output"
+        link = target.with_name("link")
+        link.symlink_to(target.name)
+        run_std_case("BASE-14", "BASE", "Dangling output link aliases a new file", [],
+                     expect_rc_zero=False, custom_b=target, custom_o=link)
+        add_result("BASE-14-absent", "BASE", "No output created on alias", not target.exists(),
+                   "absent", "created" if target.exists() else "absent")
 
         if Path("/dev/full").exists():
             run_std_case("BASE-06", "BASE", "Bitstream write failure to /dev/full returns rc!=0", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_b="/dev/full")
@@ -585,6 +601,10 @@ def main() -> int:
         run_std_case("MODE-03", "MODE", "66x66 --mode=fast --ConformanceWindowMode=1 encodes & HM decodes exact recon", ["--mode=fast", "--ConformanceWindowMode=1"], expect_rc_zero=True, w=66, h=66, in_file=yuv_66_1f, verify_hm=True)
         run_std_case("MODE-04", "MODE", "64x64 --mode=fast --MaxPartitionDepth=3 encodes & HM decodes exact recon", ["--mode=fast", "--MaxPartitionDepth=3"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-05", "MODE", "64x64 --mode=fast --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=fast", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
+        _, _, _, warning = run_std_case("MODE-RDOQ", "MODE", "Fast uses fixed RDOQ",
+                                        ["--mode=fast", "--RDOQ=0", "--RDOQTS=0"], verify_hm=True)
+        add_result("MODE-RDOQ-warning", "MODE", "Fast reports ignored RDOQ options",
+                   "always uses integer RDOQ" in warning, "RDOQ warning", warning.strip())
         run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False, expect_err_substr="mode")
 
         # Texture only in the top-left luma CTU triggers local offsets rejected at picture level.
