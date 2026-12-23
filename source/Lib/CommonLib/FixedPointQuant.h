@@ -20,6 +20,8 @@ struct StaticRateTable
   static constexpr uint32_t kNumTuSizeLevels = 4u; // log2TrSize - 2 in [0..3] => 4x4, 8x8, 16x16, 32x32
   static constexpr uint32_t kNumSigFlagCtx   = 44u;
 
+  // RDOQ retains the slice-initial CBF costs even when mode search uses fitted prices.
+  std::array<std::array<int32_t, 2>, NUM_QT_CBF_CTX_SETS * NUM_QT_CBF_CTX_PER_SET>                         quantCbpBits{};
   std::array<std::array<int32_t, 2>, NUM_QT_CBF_CTX_SETS * NUM_QT_CBF_CTX_PER_SET>                         blockCbpBits{};
   std::array<std::array<std::array<int32_t, 2>, NUM_SIG_CG_FLAG_CTX>, MAX_NUM_CHANNEL_TYPE>                sigCoeffGroupBits{};
   std::array<std::array<int32_t, 2>, kNumSigFlagCtx>                                                       sigFlagBits{};

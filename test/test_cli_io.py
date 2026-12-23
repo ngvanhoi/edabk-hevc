@@ -688,6 +688,10 @@ def main() -> int:
         ], start=7):
             run_std_case(f"FAST-{idx:02d}", "FAST", desc, extra, expect_rc_zero=ok, w=w, h=h, frames=frames, qp=qp_val, in_file=yf, verify_hm=ok, expect_err_substr=err_sub)
 
+        for qp in (21, 23, 29, 36, 38):
+            run_std_case(f"FAST-LUT-{qp}", "FAST", f"Header LUT QP={qp}", ["--mode=fast"],
+                         expect_rc_zero=True, qp=qp, in_file=yuv_64_1f, verify_hm=True)
+
         passed_count = sum(1 for r in results if r["passed"])
         failed = [r for r in results if not r["passed"]]
         by_group = {}

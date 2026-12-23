@@ -792,6 +792,18 @@ class BenchmarkUtilsTest(unittest.TestCase):
         self.assertAlmostEqual(r_new["rmd_candidates_per_pu"], 11.25)
         self.assertEqual(r_new["max_rmd_candidates_per_pu"], 12)
 
+        self.assertNotIn("late_satd_per_ctu", r_new)
+        stages = bm.parse_bench_stats(
+            extended.strip() + " Stage1_SATD/CTU=15000 max_Stage1_SATD/CTU=20000"
+            " Late_SATD/CTU=1000 max_Late_SATD/CTU=2048 Pre_PUs/CTU=10 Used_PUs/CTU=8"
+            " Wasted_SATD/CTU=112 MPM0_miss_pct=2.50"
+        )
+        self.assertEqual(stages["stage1_satd_per_ctu"] + stages["late_satd_per_ctu"],
+                         stages["satd_samples_per_ctu"])
+        self.assertEqual(stages["max_late_satd_per_ctu"], 2048)
+        self.assertEqual(stages["wasted_satd_per_ctu"], 112)
+        self.assertEqual(stages["mpm0_miss_pct"], 2.5)
+
     def test_compute_bdrate_vs_anchor_x265_medium(self):
         configs = {
             "x265-medium (1T)": [

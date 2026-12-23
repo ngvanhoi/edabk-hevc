@@ -23,7 +23,9 @@
 #include "CommonLib/UnitTools.h"
 #include "EncoderLib/BinEncoder.h"
 #include "EncoderLib/CABACWriter.h"
+#include "EncoderLib/CtuStreamPipeline.h"
 #include "EncoderLib/EncLib.h"
+#include "EncoderLib/EncSlice.h"
 #include "EncoderLib/FlatEncCu.h"
 #include "EncoderLib/NALWriter.h"
 #include "EncoderLib/StaticRateEstimator.h"
@@ -1147,7 +1149,9 @@ void testFixedPointQuantIntRdoqAndQp0Ubsan()
           TCoeff                 sumB = 0;
           trQuant.forwardBlockFixedPoint(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
                                     CoeffBuf(coeffA.data(), 4, 4, 4), sumA, qpParam);
-          trQuant.forwardBlockFixedPoint(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
+          auto original = rateTable;
+          original.blockCbpBits = original.quantCbpBits;
+          trQuant.forwardBlockFixedPoint(params, original, CPelBuf(resiData.data(), 4, 4, 4),
                                     CoeffBuf(coeffB.data(), 4, 4, 4), sumB, qpParam);
           TEST_CHECK(sumA == sumB);
           TEST_CHECK(coeffA == coeffB);
@@ -1209,6 +1213,54 @@ void testFixedPointQuantIntRdoqAndQp0Ubsan()
   }
 }
 
+void testHeaderRateTable()
+{
+  // Frozen Cloud fixture, in context order below. Each pair is the Q15 price of bins 0 and 1.
+  constexpr int32_t expected[4][24] = {
+    { 33359, 32185, 58900, 16037, 88540, 7888, 35113, 30534, 45443, 22783, 11514, 72409,
+      67709, 12897, 112402, 4602, 31748, 33811, 56917, 16862, 9871, 78897, 4164, 116920 },
+    { 29047, 36807, 50005, 20164, 84806, 8599, 46158, 22345, 48586, 20937, 8458, 85520,
+      54030, 18155, 76410, 10468, 23986, 43562, 23469, 44356, 9021, 82745, 2970, 132305 },
+    { 19149, 51974, 43513, 24019, 80271, 9558, 55370, 17540, 51673, 19300, 6125, 99637,
+      46627, 22065, 60855, 15269, 19582, 51120, 31192, 34398, 8353, 86057, 2099, 148271 },
+    { 14874, 61908, 37827, 28199, 77477, 10207, 64400, 13985, 54876, 17764, 4826, 110270,
+      37997, 28060, 48888, 20769, 15935, 59151, 24485, 42817, 6973, 93920, 1180, 175057 },
+  };
+  StaticRateTable rt;
+  for (Int qp = 0; qp <= 51; ++qp)
+  {
+    rt.initForIntraQp(qp);
+    const std::array<int32_t, 2> actual[] = {
+      rt.splitFlagBits[0], rt.splitFlagBits[1], rt.splitFlagBits[2], rt.partSizeBits,
+      rt.intraLumaPredModeBits, rt.intraChromaPredModeBits, rt.blockCbpBits[0], rt.blockCbpBits[1],
+      rt.blockCbpBits[5], rt.blockCbpBits[6], rt.transformSkipBits[0], rt.transformSkipBits[1]
+    };
+    const Int q = std::clamp(qp, 22, 37);
+    const Int l = (q - 22) / 5;
+    const Int r = (q - 22 + 4) / 5;
+    for (Int i = 0; i < 24; ++i)
+    {
+      const Int delta = expected[r][i] - expected[l][i];
+      const Int value = expected[l][i] + static_cast<Int>(std::lround(delta * ((q - 22) % 5) / 5.0));
+      TEST_CHECK(actual[i / 2][i % 2] == value);
+    }
+
+    Ctx ctx;
+    ctx.init(I_SLICE, qp);
+    for (uint16_t i = 0; i < rt.quantCbpBits.size(); ++i)
+    {
+      for (Int b : { 0, 1 })
+      {
+        TEST_CHECK(rt.quantCbpBits[i][b] == ctx[ContextSetCfg::QtCbf(i)].getEntropyBits(b));
+        if (i != 0 && i != 1 && i != 5 && i != 6)
+        {
+          TEST_CHECK(rt.blockCbpBits[i][b] == rt.quantCbpBits[i][b]);
+        }
+      }
+    }
+  }
+}
+
 void testStaticRateEstimatorAndFixedPointSao()
 {
   // 1. Compare StaticRateEstimator against CABACWriter initialized at I_SLICE across QPs
@@ -1216,6 +1268,22 @@ void testStaticRateEstimatorAndFixedPointSao()
   {
     StaticRateTable rt;
     rt.initForIntraQp(qp);
+
+    // Compare syntax traversal at equal prices. The fitted prices are tested separately.
+    Ctx initial;
+    initial.init(I_SLICE, qp);
+    auto costs = [&](uint16_t id)
+    {
+      return std::array<int32_t, 2>{ initial[id].getEntropyBits(0), initial[id].getEntropyBits(1) };
+    };
+    for (uint16_t i = 0; i < rt.splitFlagBits.size(); ++i)
+      rt.splitFlagBits[i] = costs(ContextSetCfg::SplitFlag(i));
+    for (uint16_t i = 0; i < rt.transformSkipBits.size(); ++i)
+      rt.transformSkipBits[i] = costs(ContextSetCfg::TransformSkip(i));
+    rt.partSizeBits            = costs(ContextSetCfg::PartSize(0));
+    rt.intraLumaPredModeBits   = costs(ContextSetCfg::IntraLumaPredMode(0));
+    rt.intraChromaPredModeBits = costs(ContextSetCfg::IntraChromaPredMode(0));
+    rt.blockCbpBits            = rt.quantCbpBits;
 
     Slice slice;
     slice.sliceType                        = I_SLICE;
@@ -2809,7 +2877,9 @@ void testBenchCountersExactGeometry()
     TEST_CHECK(bc.ctuCalls == 1u);
     TEST_CHECK(bc.rmdCalls == 341u && bc.maxRmdCallsPerCtu == 341u);
     TEST_CHECK(bc.maxRmdCandidatesPerPu > 0u && bc.maxRmdCandidatesPerPu <= 10u);
-    TEST_CHECK(bc.satdSamples > 0u && bc.maxSatdSamplesPerCtu <= 204800ull);
+    TEST_CHECK(bc.stage1SatdSamples == 7u * 5u * 4096u);
+    TEST_CHECK(bc.satdSamples == bc.stage1SatdSamples + bc.lateSatdSamples);
+    TEST_CHECK(bc.maxSatdSamplesPerCtu <= 10u * 5u * 4096u);
     TEST_CHECK(bc.tuCalls <= 2272u && bc.maxTuCallsPerCtu <= 2272u);
     TEST_CHECK(bc.tuSamples <= 96256ull && bc.maxTuSamplesPerCtu <= 96256ull);
     TEST_CHECK(bc.cabacEstCalls == 0u && bc.cabacEstBitCalls == 0u);
@@ -3070,6 +3140,8 @@ void testFastRmdGradientEdgeCases()
     ey.fill(0);
     const Int angCount = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     TEST_CHECK(angCount == maxAng);
+    std::array<uint8_t, FlatEncCu::kPreAnalysisAngModes> angles{};
+    std::copy_n(ang, angles.size(), angles.begin());
     UInt novel[3]{};
     findNovelModes(ang, angCount, novel);
 
@@ -3086,46 +3158,46 @@ void testFastRmdGradientEdgeCases()
 
     // All 3 MPMs overlap Planar/DC/angular -> exactly 7, no angular backfill.
     const Int mpmAllBase[NUM_MOST_PROBABLE_MODES] = { 0, 1, static_cast<Int>(ang[0]) };
-    Int       n                                   = FlatEncCu::buildGradientRmdCandidateList(ex.data(), ey.data(), 64u, 64u, pu16, mpmAllBase, cands);
+    Int       n                                   = FlatEncCu::buildGradientRmdCandidateList(angles, mpmAllBase, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 7);
     checkBasePrefix(n);
 
     // All 3 MPMs overlap angular modes -> exactly 7, no angular backfill.
     const Int mpmAllAng[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(ang[0]), static_cast<Int>(ang[1]), static_cast<Int>(ang[2]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(ex.data(), ey.data(), 64u, 64u, pu16, mpmAllAng, cands);
+    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmAllAng, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 7);
     checkBasePrefix(n);
 
     // Partial overlaps and duplicate MPM entries.
     const Int mpmPlanarDcNovel[NUM_MOST_PROBABLE_MODES] = { 0, 1, static_cast<Int>(novel[0]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(ex.data(), ey.data(), 64u, 64u, pu16, mpmPlanarDcNovel, cands);
+    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmPlanarDcNovel, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 8 && cands[7] == novel[0]);
     checkBasePrefix(n);
 
     const Int mpmAngTwoNovel[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(ang[0]), static_cast<Int>(novel[0]), static_cast<Int>(novel[1]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(ex.data(), ey.data(), 64u, 64u, pu16, mpmAngTwoNovel, cands);
+    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmAngTwoNovel, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 9 && cands[7] == novel[0] && cands[8] == novel[1]);
     checkBasePrefix(n);
 
     const Int mpmDupBase[NUM_MOST_PROBABLE_MODES] = { 0, 0, 1 };
-    n = FlatEncCu::buildGradientRmdCandidateList(ex.data(), ey.data(), 64u, 64u, pu16, mpmDupBase, cands);
+    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmDupBase, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 7);
     checkBasePrefix(n);
 
     const Int mpmDupNovel[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(novel[0]), static_cast<Int>(novel[0]), static_cast<Int>(ang[1]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(ex.data(), ey.data(), 64u, 64u, pu16, mpmDupNovel, cands);
+    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmDupNovel, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 8 && cands[7] == novel[0]);
     checkBasePrefix(n);
 
     // Disjoint MPMs -> exactly 10, exact order {0, 1, ang[0..4], novel[0..2]}.
     const Int mpmAllNovel[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(novel[0]), static_cast<Int>(novel[1]), static_cast<Int>(novel[2]) };
-    n = FlatEncCu::buildGradientRmdCandidateList(ex.data(), ey.data(), 64u, 64u, pu16, mpmAllNovel, cands);
+    n = FlatEncCu::buildGradientRmdCandidateList(angles, mpmAllNovel, cands);
     verifyCandidateList(cands, n);
     TEST_CHECK(n == 10 && cands[7] == novel[0] && cands[8] == novel[1] && cands[9] == novel[2]);
     checkBasePrefix(n);
@@ -3135,18 +3207,19 @@ void testFastRmdGradientEdgeCases()
     ey.fill(0);
     const Int flatAngCount = FlatEncCu::selectGradientAngularModes(ex.data(), ey.data(), 64u, 64u, pu16, maxAng, ang);
     TEST_CHECK(flatAngCount == maxAng);
+    std::copy_n(ang, angles.size(), angles.begin());
     UInt flatNovel[3]{};
     findNovelModes(ang, flatAngCount, flatNovel);
 
     UInt      candsOverlap[FlatEncCu::kMaxGradientRmdCandidates]{};
     const Int mpmFlatOverlap[NUM_MOST_PROBABLE_MODES] = { 0, 1, static_cast<Int>(ang[0]) };
-    const Int nOverlap = FlatEncCu::buildGradientRmdCandidateList(ex.data(), ey.data(), 64u, 64u, pu16, mpmFlatOverlap, candsOverlap);
+    const Int nOverlap = FlatEncCu::buildGradientRmdCandidateList(angles, mpmFlatOverlap, candsOverlap);
     verifyCandidateList(candsOverlap, nOverlap);
     TEST_CHECK(nOverlap == 7);
 
     UInt      candsDisjoint[FlatEncCu::kMaxGradientRmdCandidates]{};
     const Int mpmFlatDisjoint[NUM_MOST_PROBABLE_MODES] = { static_cast<Int>(flatNovel[0]), static_cast<Int>(flatNovel[1]), static_cast<Int>(flatNovel[2]) };
-    const Int nDisjoint = FlatEncCu::buildGradientRmdCandidateList(ex.data(), ey.data(), 64u, 64u, pu16, mpmFlatDisjoint, candsDisjoint);
+    const Int nDisjoint = FlatEncCu::buildGradientRmdCandidateList(angles, mpmFlatDisjoint, candsDisjoint);
     verifyCandidateList(candsDisjoint, nDisjoint);
     TEST_CHECK(nDisjoint == 10);
     TEST_CHECK(candsOverlap[0] == 0u && candsOverlap[1] == 1u && candsDisjoint[0] == 0u && candsDisjoint[1] == 1u);
@@ -3245,6 +3318,223 @@ void testFastRmdGradientEdgeCases()
   TEST_CHECK(bsA == bsB && recA == recB);
 }
 
+void testIssue31PreAnalysisDecoupling()
+{
+  auto tablesEqual = [](const FlatEncCu::CtuPreAnalysisTable& a, const FlatEncCu::CtuPreAnalysisTable& b) -> bool
+  {
+    if (a.puFlags != b.puFlags || a.skipCuSplitByEdge != b.skipCuSplitByEdge)
+    {
+      return false;
+    }
+    for (uint32_t s = 0u; s < FlatEncCu::kMaxPreAnalysisPus; ++s)
+    {
+      if (a.isValid(s) && (a.angModes[s] != b.angModes[s] || a.satd[s] != b.satd[s]))
+      {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  auto fillTexture = [](Int w, Int h, uint32_t seed, std::vector<Pel>& y, std::vector<Pel>& u, std::vector<Pel>& v)
+  {
+    const UInt cw = static_cast<UInt>(w) >> 1;
+    const UInt ch = static_cast<UInt>(h) >> 1;
+    y.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    u.resize(static_cast<size_t>(cw) * ch);
+    v.resize(static_cast<size_t>(cw) * ch);
+    uint32_t state = seed ? seed : 1u;
+    auto     nextB = [&state]() -> Pel
+    {
+      state ^= state << 13;
+      state ^= state >> 17;
+      state ^= state << 5;
+      return static_cast<Pel>(state & 0xFFu);
+    };
+    for (Pel& p : y) { p = nextB(); }
+    for (Pel& p : u) { p = static_cast<Pel>(112u + (nextB() & 31u)); }
+    for (Pel& p : v) { p = static_cast<Pel>(128u + (nextB() & 31u)); }
+  };
+
+  // 1. Stage 1 independence: identical CTU original luma yields byte-exact identical pre-analysis table
+  //    before and after encoding unrelated frames that populate m_ctuRecCanvasY / internal buffers.
+  {
+    std::vector<Pel> y0, u0, v0;
+    fillTexture(64, 64, 1337u, y0, u0, v0);
+    std::vector<Pel> y1, u1, v1;
+    fillTexture(128, 128, 9999u, y1, u1, v1);
+
+    FlatEncCu::CtuPreAnalysisCfg preCfg{};
+    preCfg.ctuWidth              = 64u;
+    preCfg.ctuHeight             = 64u;
+    preCfg.clipW                 = 64u;
+    preCfg.clipH                 = 64u;
+    preCfg.maxDiff               = 3u;
+    preCfg.quadtreeTULog2MinSize = 2u;
+    preCfg.qp                    = 22;
+
+    TrQuant trQuant;
+    trQuant.init(32u, false, false, false, true);
+    trQuant.setUseScalingList(false);
+    BitDepths bd;
+    bd.recon[CHANNEL_TYPE_LUMA]   = 8;
+    bd.recon[CHANNEL_TYPE_CHROMA] = 8;
+    Int maxLog2[MAX_NUM_CHANNEL_TYPE] = { 15, 15 };
+    trQuant.setFlatScalingList(maxLog2, bd);
+
+    StaticRateTable rateTable;
+    rateTable.initForIntraQp(22);
+
+    FlatEncCu flat(trQuant, rateTable, true, FastRmdMode::Gradient10);
+    flat.runCtuPreAnalysis(preCfg, y0.data(), 64);
+    const FlatEncCu::CtuPreAnalysisTable cleanTable = flat.preAnalysisTable();
+
+    // All four 4x4 PUs at the CTU corner use original samples, including the clamped top-left.
+    for (uint32_t y : { 0u, 4u })
+    {
+      for (uint32_t x : { 0u, 4u })
+      {
+        const auto slot = FlatEncCu::CtuPreAnalysisTable::puSlotIndex(x, y, 4u);
+        TEST_CHECK(cleanTable.isValid(slot));
+        TEST_CHECK(cleanTable.satd[slot][DC_IDX] > 0u);
+      }
+    }
+
+    // Pollute FlatEncCu internal reconstructed canvases and PCS via an unrelated 128x128 encode.
+    EncCfg dummyCfg;
+    dummyCfg.mode              = EncMode::Fast;
+    dummyCfg.sourceWidth       = 128;
+    dummyCfg.sourceHeight      = 128;
+    dummyCfg.framesToBeEncoded = 1;
+    dummyCfg.qp                = 0;
+    EncLib      encMeta;
+    std::string errMsg;
+    TEST_CHECK(encMeta.init(dummyCfg, &errMsg));
+    Picture pic;
+    pic.createStreaming(encMeta.sps(), encMeta.pps());
+    pic.slices.resize(1u);
+    pic.slices[0].sps                         = encMeta.sps();
+    pic.slices[0].pps                         = encMeta.pps();
+    pic.slices[0].sliceType                   = I_SLICE;
+    pic.slices[0].sliceQp                     = 0;
+    pic.slices[0].sliceSegmentCurEndCtuTsAddr = pic.numCtus;
+    pic.ctuSliceIdx.assign(pic.numCtus, 0u);
+    CtuStreamPipeline pipe;
+    pipe.init(encMeta.sps(), encMeta.pps(), dummyCfg);
+    EncSlice                   encSlice;
+    BinEncoder                 binEncoder;
+    std::vector<NalUnitPacket> au;
+    Picture                    rec;
+    std::size_t                bins  = 0u;
+    std::size_t                bytes = 0u;
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org1 = {
+      CPelBuf(y1.data(), 128, 128u, 128u),
+      CPelBuf(u1.data(), 64, 64u, 64u),
+      CPelBuf(v1.data(), 64, 64u, 64u),
+    };
+    pipe.encodeFrame(pic, org1, flat, encSlice, binEncoder, rateTable, au, rec, bins, bytes);
+    encMeta.destroy();
+
+    flat.runCtuPreAnalysis(preCfg, y0.data(), 64);
+    const FlatEncCu::CtuPreAnalysisTable dirtyTable = flat.preAnalysisTable();
+    TEST_CHECK(tablesEqual(cleanTable, dirtyTable));
+
+    // Clipped CTU (40x32) independence check as well.
+    preCfg.clipW = 40u;
+    preCfg.clipH = 32u;
+    FlatEncCu flatCleanClip(trQuant, rateTable, true, FastRmdMode::Gradient10);
+    flatCleanClip.runCtuPreAnalysis(preCfg, y0.data(), 64);
+    flat.runCtuPreAnalysis(preCfg, y0.data(), 64);
+    TEST_CHECK(tablesEqual(flatCleanClip.preAnalysisTable(), flat.preAnalysisTable()));
+  }
+
+  auto checkFrame = [&](const EncCfg& baseCfg, Int srcW, Int srcH, uint32_t seed)
+  {
+    EncLib      meta;
+    std::string errMsg;
+    TEST_CHECK(meta.init(baseCfg, &errMsg));
+
+    std::vector<Pel> yBuf, uBuf, vBuf;
+    fillTexture(srcW, srcH, seed, yBuf, uBuf, vBuf);
+    const UInt cw = static_cast<UInt>(srcW) >> 1;
+    const UInt ch = static_cast<UInt>(srcH) >> 1;
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(srcW), static_cast<UInt>(srcW), static_cast<UInt>(srcH)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+
+    std::vector<NalUnitPacket> au;
+    Picture                    rec;
+    meta.encodePicture(0, org, au, rec);
+    meta.destroy();
+
+    TEST_CHECK(!au.empty());
+    TEST_CHECK(rec.recBuf(COMPONENT_Y).width == static_cast<UInt>(baseCfg.sourceWidth));
+  };
+
+  auto baseFast = [](Int encW, Int encH, Int srcW, Int srcH, Int qp) -> EncCfg
+  {
+    EncCfg c;
+    c.mode              = EncMode::Fast;
+    c.sourceWidth       = encW;
+    c.sourceHeight      = encH;
+    c.confWinRight      = encW - srcW;
+    c.confWinBottom     = encH - srcH;
+    c.framesToBeEncoded = 1;
+    c.qp                = qp;
+    c.useSAO            = true;
+    return c;
+  };
+
+  for (Int qp : { 0, 22, 32, 51 })
+  {
+    checkFrame(baseFast(128, 128, 128, 128, qp), 128, 128, static_cast<uint32_t>(100 + qp));
+  }
+  checkFrame(baseFast(64, 64, 64, 64, 0), 64, 64, 42u);
+  checkFrame(baseFast(72, 72, 66, 66, 27), 66, 66, 77u);
+  checkFrame(baseFast(136, 104, 130, 98, 22), 130, 98, 88u);
+
+  // Uneven 2x1 Tiles (6 + 4 CTUs, HEVC-valid minTileWidth >= 4)
+  {
+    EncCfg c                  = baseFast(640, 128, 640, 128, 27);
+    c.tileUniformSpacing      = false;
+    c.numTileColumnsMinus1    = 1;
+    c.tileColumnWidthArray    = { 6 };
+    c.lfCrossTileBoundaryFlag = false;
+    checkFrame(c, 640, 128, 123u);
+  }
+  // WPP
+  {
+    EncCfg c          = baseFast(256, 128, 256, 128, 22);
+    c.waveFrontSynchro = true;
+    checkFrame(c, 256, 128, 456u);
+  }
+  // Mid-row SliceMode=1
+  {
+    EncCfg c        = baseFast(256, 128, 256, 128, 32);
+    c.sliceMode     = 1;
+    c.sliceArgument = 2;
+    checkFrame(c, 256, 128, 789u);
+  }
+  // Non-default CU/TU geometries (EncLib supports 64x64 CTU; tuLog2Min < log2(MinCUSize))
+  {
+    EncCfg c            = baseFast(128, 128, 128, 128, 22);
+    c.maxPartitionDepth = 3;
+    c.quadtreeTULog2MaxSize = 4;
+    checkFrame(c, 128, 128, 321u);
+
+    EncCfg c2            = baseFast(128, 128, 128, 128, 27);
+    c2.maxPartitionDepth = 1;
+    checkFrame(c2, 128, 128, 654u);
+
+    EncCfg c3                = baseFast(128, 128, 128, 128, 22);
+    c3.maxPartitionDepth     = 3;
+    c3.quadtreeTULog2MinSize = 3;
+    checkFrame(c3, 128, 128, 987u);
+  }
+}
+
 } // namespace
 
 int main()
@@ -3262,6 +3552,7 @@ int main()
   testFlatEncCuDeterminismAndBitWidthInvariants();
   testFixedPointRdCostTables();
   testFixedPointQuantIntRdoqAndQp0Ubsan();
+  testHeaderRateTable();
   testStaticRateEstimatorAndFixedPointSao();
   testTilesWppAndMultiSlice();
   testFastModeNxNRqtFrameReuseAndEmptyInput();
@@ -3269,6 +3560,7 @@ int main()
   testCtuStreamingAllConfigs();
   testFastModeZeroPerCtuHeapAlloc();
   testFastRmdGradientEdgeCases();
+  testIssue31PreAnalysisDecoupling();
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   testBenchCountersExactGeometry();
 #endif

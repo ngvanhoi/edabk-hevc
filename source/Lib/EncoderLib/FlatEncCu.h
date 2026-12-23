@@ -50,6 +50,48 @@ public:
 
   static constexpr uint32_t kMaxGradientAngularCandidates = 5u;
   static constexpr uint32_t kMaxGradientRmdCandidates     = 10u;
+  static constexpr uint32_t kPreAnalysisAngModes          = kMaxGradientAngularCandidates;
+  static constexpr uint32_t kPreAnalysisBaseModes         = 7u;   // Planar(0), DC(1), 5 angular modes
+  static constexpr uint32_t kMaxPreAnalysisPus            = 341u; // 1 + 4 + 16 + 64 + 256
+  static constexpr uint32_t kMaxEdgePruneCus              = 85u;  // 1 + 4 + 16 + 64 (sizes 64..8)
+
+  struct CtuPreAnalysisCfg
+  {
+    uint32_t     ctuWidth                = MAX_CU_SIZE;
+    uint32_t     ctuHeight               = MAX_CU_SIZE;
+    uint32_t     clipW                   = MAX_CU_SIZE;
+    uint32_t     clipH                   = MAX_CU_SIZE;
+    uint32_t     maxDiff                 = 3u;
+    uint32_t     quadtreeTULog2MinSize   = 2u;
+    Int          bitDepth                = 8;
+    ChromaFormat chromaFormat            = CHROMA_420;
+    Int          qp                      = 32;
+    bool         intraSmoothingDisabled  = false;
+    bool         useStrongIntraSmoothing = true;
+  };
+
+  struct CtuPreAnalysisTable
+  {
+    static constexpr uint8_t kFlagValid       = 1u << 0;
+    static constexpr uint8_t kFlagConsumed    = 1u << 1;
+
+    // Core payload: 341 * (7 * 4 + 5) = 11,253 B (10.99 KiB).
+    std::array<std::array<uint32_t, kPreAnalysisBaseModes>, kMaxPreAnalysisPus> satd{};
+    std::array<std::array<uint8_t, kPreAnalysisAngModes>, kMaxPreAnalysisPus>   angModes{};
+    std::array<uint8_t, kMaxPreAnalysisPus>                                             puFlags{};
+    std::array<uint8_t, kMaxEdgePruneCus>                                               skipCuSplitByEdge{};
+
+    static constexpr uint32_t puSlotIndex(uint32_t lx, uint32_t ly, uint32_t puSize)
+    {
+      if (puSize == 64u) return 0u;
+      if (puSize == 32u) return 1u + ((ly >> 5u) << 1u) + (lx >> 5u);
+      if (puSize == 16u) return 5u + ((ly >> 4u) << 2u) + (lx >> 4u);
+      if (puSize == 8u)  return 21u + ((ly >> 3u) << 3u) + (lx >> 3u);
+      return 85u + ((ly >> 2u) << 4u) + (lx >> 2u);
+    }
+
+    bool isValid(uint32_t slot) const { return (puFlags[slot] & kFlagValid) != 0u; }
+  };
 
   /// Pure integer gradient-guided angular mode selector (0 div, 0 float, 0 heap).
   /// Reads edgeX = I(x-1,y) - I(x+1,y) and edgeY = I(x,y-1) - I(x,y+1) inside localPuArea.
@@ -61,16 +103,18 @@ public:
                                         Int            maxAngular,
                                         UInt           outAng[35]);
 
+  /// Stage 1 IntraPreAnalysis: reads ONLY intra-CTU original luma samples (HW-01.5 compliant).
+  /// Takes no Picture, Slice, CodingUnit, or reconstructed reference input.
+  void runCtuPreAnalysis(const CtuPreAnalysisCfg& cfg, const Pel* origY, ptrdiff_t origStride);
+
+  const CtuPreAnalysisTable& preAnalysisTable() const { return m_preTable; }
+
   /// Builds the Gradient10 RMD candidate list with strict MPM-independent angular quota:
   /// Planar(0), DC(1), fixed kMaxGradientAngularCandidates angular modes, then unique valid
   /// mpm[0..2] slots without backfilling overlaps into angular (7 <= count <= 10).
-  static Int buildGradientRmdCandidateList(const int16_t* edgeX,
-                                           const int16_t* edgeY,
-                                           uint32_t       clipW,
-                                           uint32_t       clipH,
-                                           const Area&    localPuArea,
-                                           const Int      mpm[NUM_MOST_PROBABLE_MODES],
-                                           UInt           outModes[kMaxGradientRmdCandidates]);
+  static Int buildGradientRmdCandidateList(
+    const std::array<uint8_t, kPreAnalysisAngModes>& angles,
+    const Int mpm[NUM_MOST_PROBABLE_MODES], UInt outModes[kMaxGradientRmdCandidates]);
 
   void compressCtuStreaming(Picture&                                      pic,
                             UInt                                          ctuRsAddr,
@@ -233,6 +277,15 @@ private:
                         Bool              bFilterRefSamples,
                         const CodingUnit& activeCandCU);
 
+  void initOrigIntraPattern(uint32_t lx,
+                            uint32_t ly,
+                            uint32_t puWidth,
+                            uint32_t puHeight,
+                            uint32_t clipW,
+                            uint32_t clipH,
+                            Int      bitDepth,
+                            bool     useStrongIntraSmoothing);
+
   Int selectLumaRoughModesTopK(const Picture& pic,
                                const Slice&   slice,
                                const Area&    puArea,
@@ -269,7 +322,7 @@ private:
                                bool     computeSubStrips) const;
 
   // Global/local multi-directional edge homogeneity check (Min & Cheung, IEEE TCSVT 2015).
-  bool shouldSkipCuSplitByEdge(const Area& cuArea, const Position& ctuOrig, uint32_t depth, Int qp) const;
+  bool shouldSkipCuSplitByEdgeLocal(uint32_t lx, uint32_t ly, uint32_t blockSize, uint32_t depth, Int qp) const;
 
   void addSplitFlagFracBits(const Picture& pic,
                               const Slice&   slice,
@@ -307,6 +360,7 @@ private:
 
   std::array<Pel, kCtuLumaPels>                       m_ctuOrigY{};
   std::array<std::array<int16_t, kCtuLumaPels>, 4>    m_ctuLocalEdge{};
+  CtuPreAnalysisTable                                 m_preTable{};
   uint32_t                                            m_ctuClipW = 0;
   uint32_t                                            m_ctuClipH = 0;
 
