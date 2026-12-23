@@ -587,7 +587,7 @@ def main() -> int:
         run_std_case("MODE-05", "MODE", "64x64 --mode=fast --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=fast", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False, expect_err_substr="mode")
 
-        # 8. TILE / WPP / Multi-Slice (25)
+        # 8. TILE / WPP / Multi-Slice
         yuv_256 = fixtures_dir / "pat_256x256_1f.yuv"
         yuv_256.write_bytes(make_yuv_bytes(256, 256, 1, 29))
         yuv_512x256 = fixtures_dir / "pat_512x256_1f.yuv"
@@ -623,6 +623,23 @@ def main() -> int:
             ("NumTileColumnsMinus1=INT_MAX rejected cleanly", ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=2147483647"], 512, 256, yuv_512x256),
         ], start=14):
             run_std_case(f"TILE-{idx:02d}", "TILE", desc, extra, expect_rc_zero=False, w=w, h=h, in_file=yf)
+
+        # Three tiles share a slice. At the central corner only the bottom-right tile is isolated.
+        corner = ["--mode=fast", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1",
+                  "--NumTileRowsMinus1=1", "--SliceMode=3", "--SliceArgument=3",
+                  "--LFCrossTileBoundaryFlag=1", "--LFCrossSliceBoundaryFlag=0"]
+        run_std_case("TILE-CORNER-0", "TILE", "Fast 3+1 tiles, DBF/SAO off",
+                     corner + ["--SAO=0", "--LoopFilterDisable=1"], w=512, h=256, qp=32, verify_hm=True)
+        d, rc, _, _ = run_std_case("TILE-CORNER-1", "TILE", "Fast 3+1 tiles, DBF/SAO on",
+                                   corner + ["--SAO=1", "--LoopFilterDisable=0"], w=512, h=256, qp=32, verify_hm=True)
+        # Keep the 838abd9 bitstream and its HM 20.0 decoded pixels even on hosts without HM.
+        if rc == 0:
+            for name, expected in [
+                ("str.bin", "84abce1b8cc88568078c77f3a3c8ff711be236a2178be647c183ad0e04df2d81"),
+                ("rec.yuv", "9c0b6ea377569b6733b84e03d2b5709d1d3aad98b2b459c250989d343e91b3c9"),
+            ]:
+                actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"
+                add_result(f"TILE-CORNER-{name}", "TILE", f"Fast 3+1 tiles {name}", actual == expected, expected, actual)
 
         run_std_case(
             "TILE-20",
