@@ -1149,7 +1149,9 @@ void testFixedPointQuantIntRdoqAndQp0Ubsan()
           TCoeff                 sumB = 0;
           trQuant.forwardBlockFixedPoint(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
                                     CoeffBuf(coeffA.data(), 4, 4, 4), sumA, qpParam);
-          trQuant.forwardBlockFixedPoint(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
+          auto original = rateTable;
+          original.blockCbpBits = original.quantCbpBits;
+          trQuant.forwardBlockFixedPoint(params, original, CPelBuf(resiData.data(), 4, 4, 4),
                                     CoeffBuf(coeffB.data(), 4, 4, 4), sumB, qpParam);
           TEST_CHECK(sumA == sumB);
           TEST_CHECK(coeffA == coeffB);
@@ -1211,6 +1213,54 @@ void testFixedPointQuantIntRdoqAndQp0Ubsan()
   }
 }
 
+void testHeaderRateTable()
+{
+  // Frozen Cloud fixture, in context order below. Each pair is the Q15 price of bins 0 and 1.
+  constexpr int32_t expected[4][24] = {
+    { 33359, 32185, 58900, 16037, 88540, 7888, 35113, 30534, 45443, 22783, 11514, 72409,
+      67709, 12897, 112402, 4602, 31748, 33811, 56917, 16862, 9871, 78897, 4164, 116920 },
+    { 29047, 36807, 50005, 20164, 84806, 8599, 46158, 22345, 48586, 20937, 8458, 85520,
+      54030, 18155, 76410, 10468, 23986, 43562, 23469, 44356, 9021, 82745, 2970, 132305 },
+    { 19149, 51974, 43513, 24019, 80271, 9558, 55370, 17540, 51673, 19300, 6125, 99637,
+      46627, 22065, 60855, 15269, 19582, 51120, 31192, 34398, 8353, 86057, 2099, 148271 },
+    { 14874, 61908, 37827, 28199, 77477, 10207, 64400, 13985, 54876, 17764, 4826, 110270,
+      37997, 28060, 48888, 20769, 15935, 59151, 24485, 42817, 6973, 93920, 1180, 175057 },
+  };
+  StaticRateTable rt;
+  for (Int qp = 0; qp <= 51; ++qp)
+  {
+    rt.initForIntraQp(qp);
+    const std::array<int32_t, 2> actual[] = {
+      rt.splitFlagBits[0], rt.splitFlagBits[1], rt.splitFlagBits[2], rt.partSizeBits,
+      rt.intraLumaPredModeBits, rt.intraChromaPredModeBits, rt.blockCbpBits[0], rt.blockCbpBits[1],
+      rt.blockCbpBits[5], rt.blockCbpBits[6], rt.transformSkipBits[0], rt.transformSkipBits[1]
+    };
+    const Int q = std::clamp(qp, 22, 37);
+    const Int l = (q - 22) / 5;
+    const Int r = (q - 22 + 4) / 5;
+    for (Int i = 0; i < 24; ++i)
+    {
+      const Int delta = expected[r][i] - expected[l][i];
+      const Int value = expected[l][i] + static_cast<Int>(std::lround(delta * ((q - 22) % 5) / 5.0));
+      TEST_CHECK(actual[i / 2][i % 2] == value);
+    }
+
+    Ctx ctx;
+    ctx.init(I_SLICE, qp);
+    for (uint16_t i = 0; i < rt.quantCbpBits.size(); ++i)
+    {
+      for (Int b : { 0, 1 })
+      {
+        TEST_CHECK(rt.quantCbpBits[i][b] == ctx[ContextSetCfg::QtCbf(i)].getEntropyBits(b));
+        if (i != 0 && i != 1 && i != 5 && i != 6)
+        {
+          TEST_CHECK(rt.blockCbpBits[i][b] == rt.quantCbpBits[i][b]);
+        }
+      }
+    }
+  }
+}
+
 void testStaticRateEstimatorAndFixedPointSao()
 {
   // 1. Compare StaticRateEstimator against CABACWriter initialized at I_SLICE across QPs
@@ -1218,6 +1268,22 @@ void testStaticRateEstimatorAndFixedPointSao()
   {
     StaticRateTable rt;
     rt.initForIntraQp(qp);
+
+    // Compare syntax traversal at equal prices. The fitted prices are tested separately.
+    Ctx initial;
+    initial.init(I_SLICE, qp);
+    auto costs = [&](uint16_t id)
+    {
+      return std::array<int32_t, 2>{ initial[id].getEntropyBits(0), initial[id].getEntropyBits(1) };
+    };
+    for (uint16_t i = 0; i < rt.splitFlagBits.size(); ++i)
+      rt.splitFlagBits[i] = costs(ContextSetCfg::SplitFlag(i));
+    for (uint16_t i = 0; i < rt.transformSkipBits.size(); ++i)
+      rt.transformSkipBits[i] = costs(ContextSetCfg::TransformSkip(i));
+    rt.partSizeBits            = costs(ContextSetCfg::PartSize(0));
+    rt.intraLumaPredModeBits   = costs(ContextSetCfg::IntraLumaPredMode(0));
+    rt.intraChromaPredModeBits = costs(ContextSetCfg::IntraChromaPredMode(0));
+    rt.blockCbpBits            = rt.quantCbpBits;
 
     Slice slice;
     slice.sliceType                        = I_SLICE;
@@ -3486,6 +3552,7 @@ int main()
   testFlatEncCuDeterminismAndBitWidthInvariants();
   testFixedPointRdCostTables();
   testFixedPointQuantIntRdoqAndQp0Ubsan();
+  testHeaderRateTable();
   testStaticRateEstimatorAndFixedPointSao();
   testTilesWppAndMultiSlice();
   testFastModeNxNRqtFrameReuseAndEmptyInput();

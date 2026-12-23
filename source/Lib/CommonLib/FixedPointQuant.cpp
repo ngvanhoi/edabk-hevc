@@ -283,25 +283,44 @@ void StaticRateTable::initForIntraQp(Int qp)
     levelAbsBits[ctxIdx][1]   = model.getEntropyBits(1);
   }
 
-  for (UInt ctxIdx = 0; ctxIdx < NUM_SPLIT_FLAG_CTX; ++ctxIdx)
+  // Header bin costs in Q15, fitted offline at QP 22, 27, 32 and 37.
+  // Keep the original CBF prices for quantization and for unobserved contexts.
+  quantCbpBits = blockCbpBits;
+  static constexpr int32_t prices[12][4][2] = {
+    { {  33359,  32185 }, {  29047,  36807 }, {  19149,  51974 }, {  14874,  61908 } }, // splitFlagBits[0]
+    { {  58900,  16037 }, {  50005,  20164 }, {  43513,  24019 }, {  37827,  28199 } }, // splitFlagBits[1]
+    { {  88540,   7888 }, {  84806,   8599 }, {  80271,   9558 }, {  77477,  10207 } }, // splitFlagBits[2]
+    { {  35113,  30534 }, {  46158,  22345 }, {  55370,  17540 }, {  64400,  13985 } }, // partSizeBits
+    { {  45443,  22783 }, {  48586,  20937 }, {  51673,  19300 }, {  54876,  17764 } }, // intraLumaPredModeBits
+    { {  11514,  72409 }, {   8458,  85520 }, {   6125,  99637 }, {   4826, 110270 } }, // intraChromaPredModeBits
+    { {  67709,  12897 }, {  54030,  18155 }, {  46627,  22065 }, {  37997,  28060 } }, // blockCbpBits[0]
+    { { 112402,   4602 }, {  76410,  10468 }, {  60855,  15269 }, {  48888,  20769 } }, // blockCbpBits[1]
+    { {  31748,  33811 }, {  23986,  43562 }, {  19582,  51120 }, {  15935,  59151 } }, // blockCbpBits[5]
+    { {  56917,  16862 }, {  23469,  44356 }, {  31192,  34398 }, {  24485,  42817 } }, // blockCbpBits[6]
+    { {   9871,  78897 }, {   9021,  82745 }, {   8353,  86057 }, {   6973,  93920 } }, // transformSkipBits[0]
+    { {   4164, 116920 }, {   2970, 132305 }, {   2099, 148271 }, {   1180, 175057 } }, // transformSkipBits[1]
+  };
+  const Int offset = std::clamp(qp, 22, 37) - 22;
+  const Int lo     = std::min(offset / 5, 2);
+  const Int weight = offset - 5 * lo;
+  for (Int bin = 0; bin < 2; ++bin)
   {
-    const BinProbModel& model = ctx[ContextSetCfg::SplitFlag(static_cast<uint16_t>(ctxIdx))];
-    splitFlagBits[ctxIdx][0]  = model.getEntropyBits(0);
-    splitFlagBits[ctxIdx][1]  = model.getEntropyBits(1);
-  }
-
-  {
-    const BinProbModel& partModel = ctx[ContextSetCfg::PartSize(0)];
-    partSizeBits[0]               = partModel.getEntropyBits(0);
-    partSizeBits[1]               = partModel.getEntropyBits(1);
-
-    const BinProbModel& lumaModel = ctx[ContextSetCfg::IntraLumaPredMode(0)];
-    intraLumaPredModeBits[0]      = lumaModel.getEntropyBits(0);
-    intraLumaPredModeBits[1]      = lumaModel.getEntropyBits(1);
-
-    const BinProbModel& chromaModel = ctx[ContextSetCfg::IntraChromaPredMode(0)];
-    intraChromaPredModeBits[0]      = chromaModel.getEntropyBits(0);
-    intraChromaPredModeBits[1]      = chromaModel.getEntropyBits(1);
+    auto cost = [&](Int row)
+    {
+      return ((5 - weight) * prices[row][lo][bin] + weight * prices[row][lo + 1][bin] + 2) / 5;
+    };
+    splitFlagBits[0][bin]         = cost(0);
+    splitFlagBits[1][bin]         = cost(1);
+    splitFlagBits[2][bin]         = cost(2);
+    partSizeBits[bin]             = cost(3);
+    intraLumaPredModeBits[bin]    = cost(4);
+    intraChromaPredModeBits[bin]  = cost(5);
+    blockCbpBits[0][bin]          = cost(6);
+    blockCbpBits[1][bin]          = cost(7);
+    blockCbpBits[5][bin]          = cost(8);
+    blockCbpBits[6][bin]          = cost(9);
+    transformSkipBits[0][bin]     = cost(10);
+    transformSkipBits[1][bin]     = cost(11);
   }
 
   for (UInt ctxIdx = 0; ctxIdx < NUM_TRANS_SUBDIV_FLAG_CTX; ++ctxIdx)
@@ -309,13 +328,6 @@ void StaticRateTable::initForIntraQp(Int qp)
     const BinProbModel& model      = ctx[ContextSetCfg::TransSubdivFlag(static_cast<uint16_t>(ctxIdx))];
     transSubdivFlagBits[ctxIdx][0] = model.getEntropyBits(0);
     transSubdivFlagBits[ctxIdx][1] = model.getEntropyBits(1);
-  }
-
-  for (UInt ch = 0; ch < MAX_NUM_CHANNEL_TYPE; ++ch)
-  {
-    const BinProbModel& model = ctx[ContextSetCfg::TransformSkip(static_cast<uint16_t>(ch))];
-    transformSkipBits[ch][0]  = model.getEntropyBits(0);
-    transformSkipBits[ch][1]  = model.getEntropyBits(1);
   }
 
   {
@@ -596,8 +608,8 @@ void quantIntRdoq(const TuQuantParams&  params,
 
   // Step C: Optimal Last Position & CBF=0 check.
   const UInt ctxCbf = params.qtCbfCtx + getCBFContextOffset(compID);
-  int64_t    bestCost       = blockUncodedCost + rateToCost(rateTable.blockCbpBits[ctxCbf][0], lamPerBit);
-  baseCost                 += rateToCost(rateTable.blockCbpBits[ctxCbf][1], lamPerBit);
+  int64_t    bestCost       = blockUncodedCost + rateToCost(rateTable.quantCbpBits[ctxCbf][0], lamPerBit);
+  baseCost                 += rateToCost(rateTable.quantCbpBits[ctxCbf][1], lamPerBit);
   Int        iBestLastIdxP1 = 0;
 
   Bool bFoundLast = false;
