@@ -39,7 +39,7 @@ Không sao chép cùng một bảng thông số vào nhiều tệp; tham chiếu
 
 | Chế độ CLI | Vai trò | Yêu cầu chức năng |
 |---|---|---|
-| `--mode=exact` (mặc định) | Chuẩn tham chiếu nội bộ và kiểm chứng `CommonLib` | Cho bitstream và ảnh tái tạo giống hệt HM 20.0 (`ecca89f`); làm mốc BD-rate `0.00%`. Các thay đổi cho `fast` không được làm lệch bất kỳ byte nào của `exact`. |
+| `--mode=exact` (mặc định) | Chuẩn tham chiếu nội bộ và kiểm chứng `CommonLib` | Đối chiếu từng byte bitstream và ảnh tái tạo với HM 20.0 (`ecca89f`) theo `NFR-01.2`, làm mốc BD-rate `0.00%`. Các thay đổi cho `fast` không được làm lệch bất kỳ byte nào của `exact`. |
 | `--mode=fast` | Golden Model cho FPGA (HLS hoặc RTL) | Sinh bitstream HEVC hợp lệ, giải mã khớp ảnh tái tạo; đáp ứng đầy đủ ràng buộc phần cứng tại Mục 4. |
 
 Mọi tính năng mới qua các thế hệ đều cần mốc đối chứng `--mode=exact` với HM 20.0 để khóa chuẩn cú pháp trước khi tối ưu sang `--mode=fast`.
@@ -71,7 +71,7 @@ Mở rộng độ sâu màu `Main 10` (10-bit 4:2:0) được triển khai tại
 | Mã | Yêu cầu | Tiêu chuẩn đạt |
 |---|---|---|
 | `NFR-01.1` | Tương thích chuẩn bitstream (`--mode=fast`) | Bitstream giải mã được bằng bộ giải mã chuẩn HEVC và khớp 100% từng byte với ảnh tái tạo. |
-| `NFR-01.2` | Giữ nguyên bit-exact (`--mode=exact`) | Khớp 100% từng byte với HM 20.0 trên cả bitstream và ảnh tái tạo. |
+| `NFR-01.2` | Giữ nguyên bit-exact (`--mode=exact`) | Bitstream luôn khớp từng byte với HM 20.0 Encoder. Ảnh tái tạo cũng phải khớp từng byte với HM Encoder, trừ khi `TestSAODisableAtPictureLevel=1` và HM tắt SAO cho cả ảnh nhưng vẫn giữ các offset đã loại trong ảnh tái tạo. Riêng ảnh đó phải khớp từng byte với kết quả HM 20.0 Decoder giải mã chính bitstream ấy (hồi quy [`MODE-07`](../test/test_cli_io.py)). |
 | `NFR-01.3` | An toàn bộ nhớ và số học | Không có lỗi truy cập bộ nhớ, rò rỉ hoặc tràn số nguyên trên toàn dải `QP` từ `0` đến `51`. |
 
 ### `NFR-02`: Hiệu quả nén (BD-rate)

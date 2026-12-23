@@ -579,7 +579,7 @@ def main() -> int:
         run_std_case("DIM-10", "DIM", "48x48 w/ MaxPartitionDepth=2 (minMult=32) rejected when ConfWin=0", ["--MaxPartitionDepth=2", "--ConformanceWindowMode=0"], expect_rc_zero=False, w=48, h=48)
         run_std_case("DIM-11", "DIM", "48x48 w/ MaxPartitionDepth=2 (minMult=32) exact when ConfWin=1", ["--MaxPartitionDepth=2", "--ConformanceWindowMode=1"], expect_rc_zero=True, w=48, h=48, verify_hm=True)
 
-        # 7. MODE (6)
+        # 7. MODE
         run_std_case("MODE-01", "MODE", "64x64 --mode=exact encodes & HM decodes exact", ["--mode=exact"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-02", "MODE", "64x64 --mode=fast encodes & HM decodes exact recon", ["--mode=fast"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-03", "MODE", "66x66 --mode=fast --ConformanceWindowMode=1 encodes & HM decodes exact recon", ["--mode=fast", "--ConformanceWindowMode=1"], expect_rc_zero=True, w=66, h=66, in_file=yuv_66_1f, verify_hm=True)
@@ -587,7 +587,27 @@ def main() -> int:
         run_std_case("MODE-05", "MODE", "64x64 --mode=fast --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=fast", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False, expect_err_substr="mode")
 
-        # 8. TILE / WPP / Multi-Slice (25)
+        # Texture only in the top-left luma CTU triggers local offsets rejected at picture level.
+        mixed = bytearray([128]) * (128 * 128 * 3 // 2)
+        pattern = make_yuv_bytes(128, 128, 1)
+        for row in range(0, 64 * 128, 128):
+            mixed[row:row + 64] = pattern[row:row + 64]
+        sao_input = fixtures_dir / "sao_mixed.yuv"
+        sao_input.write_bytes(mixed)
+        d, rc, _, _ = run_std_case(
+            "MODE-07", "MODE", "Exact picture-level SAO disable preserves deblocked samples",
+            ["--mode=exact", "--SAO=1", "--TestSAODisableAtPictureLevel=1"],
+            w=128, h=128, qp=42, in_file=sao_input, verify_hm=True)
+        # HM 20.0 encoder leaves rejected offsets in its recon. Pin its bitstream and the decoder's pixels.
+        if rc == 0:
+            for name, expected in [
+                ("str.bin", "d553a385f810463ab83c0eab0cc5f622b021829cc1ba41931d7777c688189b7f"),
+                ("rec.yuv", "2b2b3138f4a95579d72576df46c7e657dea91e187065d6865a2dbd0057163d71"),
+            ]:
+                actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"
+                add_result(f"MODE-07-{name}", "MODE", f"Exact SAO disable {name}", actual == expected, expected, actual)
+
+        # 8. TILE / WPP / Multi-Slice
         yuv_256 = fixtures_dir / "pat_256x256_1f.yuv"
         yuv_256.write_bytes(make_yuv_bytes(256, 256, 1, 29))
         yuv_512x256 = fixtures_dir / "pat_512x256_1f.yuv"
@@ -623,6 +643,23 @@ def main() -> int:
             ("NumTileColumnsMinus1=INT_MAX rejected cleanly", ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=2147483647"], 512, 256, yuv_512x256),
         ], start=14):
             run_std_case(f"TILE-{idx:02d}", "TILE", desc, extra, expect_rc_zero=False, w=w, h=h, in_file=yf)
+
+        # Three tiles share a slice. At the central corner only the bottom-right tile is isolated.
+        corner = ["--mode=fast", "--TileUniformSpacing=1", "--NumTileColumnsMinus1=1",
+                  "--NumTileRowsMinus1=1", "--SliceMode=3", "--SliceArgument=3",
+                  "--LFCrossTileBoundaryFlag=1", "--LFCrossSliceBoundaryFlag=0"]
+        run_std_case("TILE-CORNER-0", "TILE", "Fast 3+1 tiles, DBF/SAO off",
+                     corner + ["--SAO=0", "--LoopFilterDisable=1"], w=512, h=256, qp=32, verify_hm=True)
+        d, rc, _, _ = run_std_case("TILE-CORNER-1", "TILE", "Fast 3+1 tiles, DBF/SAO on",
+                                   corner + ["--SAO=1", "--LoopFilterDisable=0"], w=512, h=256, qp=32, verify_hm=True)
+        # Keep the 838abd9 bitstream and its HM 20.0 decoded pixels even on hosts without HM.
+        if rc == 0:
+            for name, expected in [
+                ("str.bin", "84abce1b8cc88568078c77f3a3c8ff711be236a2178be647c183ad0e04df2d81"),
+                ("rec.yuv", "9c0b6ea377569b6733b84e03d2b5709d1d3aad98b2b459c250989d343e91b3c9"),
+            ]:
+                actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"
+                add_result(f"TILE-CORNER-{name}", "TILE", f"Fast 3+1 tiles {name}", actual == expected, expected, actual)
 
         run_std_case(
             "TILE-20",
