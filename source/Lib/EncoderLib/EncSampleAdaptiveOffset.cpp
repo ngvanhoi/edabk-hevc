@@ -1488,9 +1488,9 @@ void EncSampleAdaptiveOffset::decideBlkParams(Picture&                        pi
 
     reconParams[ctuRsAddr] = codedParams[ctuRsAddr];
     reconstructBlkSAOParam(reconParams[ctuRsAddr], mergeList);
-    offsetCTU(ctuRsAddr, m_tempPlanes, pic, reconParams[ctuRsAddr]);
   }
 
+  // Merge candidates need reconstructed parameters, but pixels must wait for the picture decision.
   if (!allBlksDisabled && (totalCost >= 0.0) && testSAODisableAtPictureLevel)
   {
     for (Int ctuRsAddr = 0; ctuRsAddr < m_numCTUsPic; ++ctuRsAddr)
@@ -1502,6 +1502,13 @@ void EncSampleAdaptiveOffset::decideBlkParams(Picture&                        pi
       sliceEnabled[componentIndex] = false;
     }
     m_goOnState.load(m_rdStates[SAO_CABAC_PIC_INIT]);
+  }
+  else if (!allBlksDisabled)
+  {
+    for (Int ctuRsAddr = 0; ctuRsAddr < m_numCTUsPic; ++ctuRsAddr)
+    {
+      offsetCTU(ctuRsAddr, m_tempPlanes, pic, reconParams[ctuRsAddr]);
+    }
   }
 
   if (saoEncodingRate > 0.0)
