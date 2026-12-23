@@ -34,7 +34,7 @@ on:
         default: 'docs/reports/data/gen2-baseline-full90f-results.json'
         type: string
       enable_stats:
-        description: Run EDABK_ENABLE_BENCH_COUNTERS=ON EncApp at QP 32 for HW stats
+        description: Collect hardware counters at all selected QPs (also quick_9f for fast)
         required: true
         default: true
         type: boolean
@@ -134,7 +134,7 @@ jobs:
       - name: Generate runner dataset manifest
         run: |
           python3 - <<'PY'
-          import json, os
+          import hashlib, json, os
           from pathlib import Path
 
           rt = Path(os.environ["RUNNER_TEMP"])
@@ -151,6 +151,15 @@ jobs:
                   "sha256": "${{ matrix.clip.sha256 }}",
               }]
           }
+          # quick_9f uses frames 0, 10, ..., 80 from the same verified 90-frame input.
+          clip = manifest["full_90f"][0]
+          quick = rt / "datasets" / "quick.yuv"
+          frame_bytes = clip["width"] * clip["height"] * 3 // 2
+          with open(clip["file"], "rb") as src, quick.open("wb") as dst:
+              for frame in range(0, 90, 10):
+                  src.seek(frame * frame_bytes)
+                  dst.write(src.read(frame_bytes))
+          manifest["quick_9f"] = [dict(clip, file=str(quick), frames=9, sha256=hashlib.sha256(quick.read_bytes()).hexdigest())]
           (rt / "datasets" / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
           PY
 
@@ -238,14 +247,30 @@ jobs:
               prof_json = Path(f"profile_{idx}_{prof}.json")
               prof_md = Path(f"profile_{idx}_{prof}.md")
 
-              cmd = [
+              common = [
                   "python3", "test/benchmark_edabk.py",
                   "--manifest", os.environ["MANIFEST_PATH"],
-                  "--set", "full_90f",
                   "--clips", cname,
                   "--encoder", "build/bin/EncApp",
                   "--hm-decoder", os.environ["HM_DECODER"],
                   "--qps", qps,
+              ]
+              if extra_args:
+                  common.append(f"--extra-args={extra_args}")
+              if suffix:
+                  common.append(f"--config-suffix={suffix}")
+              if enable_stats:
+                  common.extend(["--stats-encoder", "build-stats/bin/EncApp", "--stats-qps", qps])
+                  if "fast" in mode_list:
+                      # Collect workload only. A 90-frame RD anchor cannot be reused on nine frames.
+                      subprocess.run(common + [
+                          "--set", "quick_9f", "--modes", "fast", "--no-x265",
+                          "--json-out", f"quick_{cname}_{prof}.json",
+                          "--md-out", f"quick_{cname}_{prof}.md",
+                      ], check=True)
+
+              cmd = common + [
+                  "--set", "full_90f",
                   "--json-out", str(prof_json),
                   "--md-out", str(prof_md),
               ]
@@ -261,13 +286,6 @@ jobs:
                   cmd.extend(["--modes", "fast", "--no-x265"])
                   anchor_for_tile = anchor_arg if anchor_arg else f"profile_0_{configs[0]}.json"
                   cmd.extend(["--anchor-json", anchor_for_tile])
-
-              if extra_args:
-                  cmd.append(f"--extra-args={extra_args}")
-              if suffix:
-                  cmd.append(f"--config-suffix={suffix}")
-              if enable_stats:
-                  cmd.extend(["--stats-encoder", "build-stats/bin/EncApp", "--stats-qps", "32"])
 
               print(f"=== Running profile [{idx}] {prof}: {' '.join(cmd)}", flush=True)
               subprocess.run(cmd, check=True)
@@ -297,6 +315,7 @@ jobs:
             out_${{ matrix.clip.name }}.json
             out_${{ matrix.clip.name }}.md
             env_${{ matrix.clip.name }}.txt
+            quick_*.json
           retention-days: 90
 
   aggregate:
