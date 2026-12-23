@@ -786,7 +786,6 @@ void EncSampleAdaptiveOffset::createEncData(bool isPreDBFSamplesUsed)
   }
 
   m_statData.assign(static_cast<size_t>(m_numCTUsPic), CtuSaoStats{});
-  m_reconParams.assign(static_cast<size_t>(m_numCTUsPic), SAOBlkParam{});
   if (isPreDBFSamplesUsed)
   {
     m_preDBFstatData.assign(static_cast<size_t>(m_numCTUsPic), CtuSaoStats{});
@@ -798,48 +797,9 @@ void EncSampleAdaptiveOffset::createEncData(bool isPreDBFSamplesUsed)
 
   std::memset(m_saoDisabledRate, 0, sizeof(m_saoDisabledRate));
 
-  for (Int typeIdc = 0; typeIdc < NUM_SAO_NEW_TYPES; ++typeIdc)
+  for (Int c = 0; c < MAX_NUM_COMPONENT; ++c)
   {
-    m_skipLinesR[COMPONENT_Y][typeIdc] = 5;
-    m_skipLinesR[COMPONENT_Cb][typeIdc] = m_skipLinesR[COMPONENT_Cr][typeIdc] = 3;
-
-    m_skipLinesB[COMPONENT_Y][typeIdc] = 4;
-    m_skipLinesB[COMPONENT_Cb][typeIdc] = m_skipLinesB[COMPONENT_Cr][typeIdc] = 2;
-
-    if (isPreDBFSamplesUsed)
-    {
-      switch (typeIdc)
-      {
-      case SAO_TYPE_EO_0:
-        m_skipLinesR[COMPONENT_Y][typeIdc]  = 5;
-        m_skipLinesR[COMPONENT_Cb][typeIdc] = m_skipLinesR[COMPONENT_Cr][typeIdc] = 3;
-        m_skipLinesB[COMPONENT_Y][typeIdc]  = 3;
-        m_skipLinesB[COMPONENT_Cb][typeIdc] = m_skipLinesB[COMPONENT_Cr][typeIdc] = 1;
-        break;
-      case SAO_TYPE_EO_90:
-        m_skipLinesR[COMPONENT_Y][typeIdc]  = 4;
-        m_skipLinesR[COMPONENT_Cb][typeIdc] = m_skipLinesR[COMPONENT_Cr][typeIdc] = 2;
-        m_skipLinesB[COMPONENT_Y][typeIdc]  = 4;
-        m_skipLinesB[COMPONENT_Cb][typeIdc] = m_skipLinesB[COMPONENT_Cr][typeIdc] = 2;
-        break;
-      case SAO_TYPE_EO_135:
-      case SAO_TYPE_EO_45:
-        m_skipLinesR[COMPONENT_Y][typeIdc]  = 5;
-        m_skipLinesR[COMPONENT_Cb][typeIdc] = m_skipLinesR[COMPONENT_Cr][typeIdc] = 3;
-        m_skipLinesB[COMPONENT_Y][typeIdc]  = 4;
-        m_skipLinesB[COMPONENT_Cb][typeIdc] = m_skipLinesB[COMPONENT_Cr][typeIdc] = 2;
-        break;
-      case SAO_TYPE_BO:
-        m_skipLinesR[COMPONENT_Y][typeIdc]  = 4;
-        m_skipLinesR[COMPONENT_Cb][typeIdc] = m_skipLinesR[COMPONENT_Cr][typeIdc] = 2;
-        m_skipLinesB[COMPONENT_Y][typeIdc]  = 3;
-        m_skipLinesB[COMPONENT_Cb][typeIdc] = m_skipLinesB[COMPONENT_Cr][typeIdc] = 1;
-        break;
-      default:
-        assert(false && "Unsupported SAO type");
-        break;
-      }
-    }
+    getSaoSkipLines(ComponentID(c), isPreDBFSamplesUsed, m_skipLinesR[c], m_skipLinesB[c]);
   }
 }
 
@@ -847,7 +807,6 @@ void EncSampleAdaptiveOffset::destroyEncData()
 {
   m_statData.clear();
   m_preDBFstatData.clear();
-  m_reconParams.clear();
 }
 
 void EncSampleAdaptiveOffset::initRDOCabacCoder(const Slice& slice)

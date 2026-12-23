@@ -346,15 +346,6 @@ UInt calculateSliceEndCtuTsAddr(const Picture& pic, const PictureParams& pps, UI
     const TileInfo& tile          = pic.tiles[startTileIdx];
     const UInt      tileStartTs   = pic.ctuRsToTsAddrMap[tile.firstCtuRsAddr];
     const UInt      tileEndTs     = tileStartTs + tile.widthInCtus * tile.heightInCtus;
-    const UInt      colInTile     = (startTs - tileStartTs) % tile.widthInCtus;
-    if (wppEnabled && colInTile != 0u)
-    {
-      const UInt rowEndTs = startTs + (tile.widthInCtus - colInTile);
-      if (rowEndTs < endTs)
-      {
-        endTs = rowEndTs;
-      }
-    }
     if (tileEndTs < endTs)
     {
       endTs = tileEndTs;

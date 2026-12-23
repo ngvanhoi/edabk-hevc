@@ -2,7 +2,6 @@
 
 #include "CommonLib/Buffer.h"
 #include "CommonLib/CommonDef.h"
-#include "EncSlice.h"
 #include "IntraSearch.h"
 
 #include <array>
@@ -15,7 +14,7 @@ class TrQuant;
 struct CabacRdState;
 struct CuSubtree;
 
-class EncCu : public CtuCompressor
+class EncCu
 {
 public:
   EncCu(TrQuant&      trQuant,
@@ -25,7 +24,7 @@ public:
         bool          fastUdiUseMpm    = true,
         UInt          rdPenalty        = 0);
 
-  void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd) override;
+  void compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd);
 
 private:
   void loadCabac(CabacRdState& cabacRd, uint32_t depth, Int slot);

@@ -162,7 +162,6 @@ private:
   Double                                             m_lambda[MAX_NUM_COMPONENT]{};
   std::vector<CtuSaoStats>                           m_statData;
   std::vector<CtuSaoStats>                           m_preDBFstatData;
-  std::vector<SAOBlkParam>                           m_reconParams;
   Double                                             m_saoDisabledRate[MAX_NUM_COMPONENT][MAX_TLAYER]{};
   Int                                                m_skipLinesR[MAX_NUM_COMPONENT][NUM_SAO_NEW_TYPES]{};
   Int                                                m_skipLinesB[MAX_NUM_COMPONENT][NUM_SAO_NEW_TYPES]{};

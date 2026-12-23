@@ -7,6 +7,7 @@
 #include "EncSlice.h"
 
 #include "CABACWriter.h"
+#include "EncCu.h"
 #include "CommonLib/BitStream.h"
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/Picture.h"
@@ -14,7 +15,7 @@
 
 #include <cassert>
 
-void EncSlice::compressSlice(Picture& pic, size_t sliceIdx, CtuCompressor& ctuCompressor, CabacRdState& cabacRd)
+void EncSlice::compressSlice(Picture& pic, size_t sliceIdx, EncCu& encCu, CabacRdState& cabacRd)
 {
   Slice& slice = pic.slice(sliceIdx);
   slice.substreamSizes.clear();
@@ -24,16 +25,6 @@ void EncSlice::compressSlice(Picture& pic, size_t sliceIdx, CtuCompressor& ctuCo
   const UInt frameWidthInCtus        = pic.widthInCtus;
   const bool depSliceSegmentsEnabled = slice.pps.dependentSliceSegmentsEnabled;
   const bool wavefrontsEnabled       = slice.pps.entropyCodingSyncEnabled;
-
-  if (!ctuCompressor.usesCabacRdState())
-  {
-    for (UInt ctuTsAddr = startCtuTsAddr; ctuTsAddr < boundingCtuTsAddr; ++ctuTsAddr)
-    {
-      const UInt ctuRsAddr = pic.ctuTsToRsAddrMap[ctuTsAddr];
-      ctuCompressor.compressCtu(pic, ctuRsAddr, slice, cabacRd);
-    }
-    return;
-  }
 
   CABACWriter(cabacRd.levels[0][CI_CURR_BEST]).initCtxModels(slice);
 
@@ -84,7 +75,7 @@ void EncSlice::compressSlice(Picture& pic, size_t sliceIdx, CtuCompressor& ctuCo
     cabacRd.goOn.load(cabacRd.levels[0][CI_CURR_BEST]);
     cabacRd.goOn.setBinCountingEnableFlag(true);
 
-    ctuCompressor.compressCtu(pic, ctuRsAddr, slice, cabacRd);
+    encCu.compressCtu(pic, ctuRsAddr, slice, cabacRd);
 
     cabacRd.levels[0][CI_CURR_BEST].init(nullptr);
     cabacRd.levels[0][CI_CURR_BEST].setBinCountingEnableFlag(true);

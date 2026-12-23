@@ -6,20 +6,10 @@
 #include <array>
 #include <cassert>
 #include <cstdlib>
-#include <vector>
 
 namespace
 {
 constexpr UInt kDeblockGridLuma = 8;
-
-struct EdgeSegment
-{
-  UInt x, y;
-  DeblockEdgeDir direction;
-  ComponentID component;
-  UInt strength;
-  Int qpP, qpQ;
-};
 
 struct DeblockSliceCfg
 {
@@ -34,7 +24,6 @@ struct DeblockSliceCfg
 
 void filterLeaf(const std::array<PelBuf, MAX_NUM_COMPONENT>& rec,
                 ChromaFormat                                 chromaFormat,
-                std::vector<EdgeSegment>*                    trace,
                 const PictureCodingStructure&                pcs,
                 const CodingUnit&                            cu,
                 const DeblockSliceCfg&                       cfg,
@@ -71,20 +60,14 @@ void filterLeaf(const std::array<PelBuf, MAX_NUM_COMPONENT>& rec,
         if (cu.sliceStartCtuTsAddr != p->sliceStartCtuTsAddr && !cfg.lfCrossSliceBoundary) continue;
 
         const ComponentID primaryComp = chroma ? COMPONENT_Cb : COMPONENT_Y;
-        EdgeSegment seg{x, y, direction, primaryComp, 2u, p->qp, cu.qp};
-        if (trace) trace->push_back(seg);
         filterDeblockSegment(rec[primaryComp], chromaFormat, cfg.bitDepth[toChannelType(primaryComp)],
                              cfg.chromaQpOffset[primaryComp], cfg.betaOffsetDiv2, cfg.tcOffsetDiv2,
-                             seg.x, seg.y, seg.direction, seg.component,
-                             seg.strength, seg.qpP, seg.qpQ, chroma ? 2u : 4u);
+                             x, y, direction, primaryComp, 2u, p->qp, cu.qp, chroma ? 2u : 4u);
         if (chroma)
         {
-          seg.component = COMPONENT_Cr;
-          if (trace) trace->push_back(seg);
           filterDeblockSegment(rec[COMPONENT_Cr], chromaFormat, cfg.bitDepth[CHANNEL_TYPE_CHROMA],
                                cfg.chromaQpOffset[COMPONENT_Cr], cfg.betaOffsetDiv2, cfg.tcOffsetDiv2,
-                               seg.x, seg.y, seg.direction, seg.component,
-                               seg.strength, seg.qpP, seg.qpQ, 2u);
+                               x, y, direction, COMPONENT_Cr, 2u, p->qp, cu.qp, 2u);
         }
       }
     }
@@ -103,7 +86,7 @@ void deblockIntraImpl(const std::array<PelBuf, MAX_NUM_COMPONENT>& rec,
     {
       const DeblockSliceCfg cfg = cfgForCtu(addr);
       pcs.traverseCtuLeaves(addr, [&](const CodingUnit& cu, bool) {
-        filterLeaf(rec, chromaFormat, nullptr, pcs, cu, cfg, direction);
+        filterLeaf(rec, chromaFormat, pcs, cu, cfg, direction);
       });
     }
   }
