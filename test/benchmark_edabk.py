@@ -234,6 +234,15 @@ def parse_bench_stats(stdout: str):
         res["rmd_candidates_per_pu"] = float(kv["RMD_cands/PU"])
     if "max_RMD_cands/PU" in kv:
         res["max_rmd_candidates_per_pu"] = int(kv["max_RMD_cands/PU"])
+    if "Stage1_SATD/CTU" in kv:
+        res["stage1_satd_per_ctu"] = float(kv["Stage1_SATD/CTU"])
+        res["max_stage1_satd_per_ctu"] = int(kv["max_Stage1_SATD/CTU"])
+        res["late_satd_per_ctu"] = float(kv["Late_SATD/CTU"])
+        res["max_late_satd_per_ctu"] = int(kv["max_Late_SATD/CTU"])
+        res["pre_pus_per_ctu"] = float(kv["Pre_PUs/CTU"])
+        res["used_pus_per_ctu"] = float(kv["Used_PUs/CTU"])
+        res["wasted_satd_per_ctu"] = float(kv["Wasted_SATD/CTU"])
+        res["mpm0_miss_pct"] = float(kv["MPM0_miss_pct"])
     return res
 
 

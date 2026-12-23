@@ -234,9 +234,11 @@ int main(int argc, char* argv[])
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   {
     const BenchCounters& bc   = BenchCounters::instance();
-    const double         ctus = (bc.ctuCalls > 0u) ? static_cast<double>(bc.ctuCalls) : 1.0;
-    const double         rmds = (bc.rmdCalls > 0u) ? static_cast<double>(bc.rmdCalls) : 1.0;
-    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f max_TU_calls/CTU=%llu RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f CABAC_estBit_calls=%llu CABAC_estBit_calls/CTU=%.2f RMD_calls=%llu RMD_calls/CTU=%.2f max_RMD_calls/CTU=%llu SATD_samples=%llu SATD_samples/CTU=%.2f max_SATD_samples/CTU=%llu TU_samples=%llu TU_samples/CTU=%.2f max_TU_samples/CTU=%llu TU_4x4=%llu TU_8x8=%llu TU_16x16=%llu TU_32x32=%llu max_TU_4x4/CTU=%llu max_TU_8x8/CTU=%llu max_TU_16x16/CTU=%llu max_TU_32x32/CTU=%llu RMD_cands/PU=%.2f max_RMD_cands/PU=%llu\n",
+    const double         ctus      = (bc.ctuCalls > 0u) ? static_cast<double>(bc.ctuCalls) : 1.0;
+    const double         rmds      = (bc.rmdCalls > 0u) ? static_cast<double>(bc.rmdCalls) : 1.0;
+    const double         s2Pus     = (bc.stage2RmdPus > 0u) ? static_cast<double>(bc.stage2RmdPus) : 1.0;
+    const double         mpm0Miss  = (static_cast<double>(bc.mpm0MissCount) * 100.0) / s2Pus;
+    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f max_TU_calls/CTU=%llu RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f CABAC_estBit_calls=%llu CABAC_estBit_calls/CTU=%.2f RMD_calls=%llu RMD_calls/CTU=%.2f max_RMD_calls/CTU=%llu SATD_samples=%llu SATD_samples/CTU=%.2f max_SATD_samples/CTU=%llu TU_samples=%llu TU_samples/CTU=%.2f max_TU_samples/CTU=%llu TU_4x4=%llu TU_8x8=%llu TU_16x16=%llu TU_32x32=%llu max_TU_4x4/CTU=%llu max_TU_8x8/CTU=%llu max_TU_16x16/CTU=%llu max_TU_32x32/CTU=%llu RMD_cands/PU=%.2f max_RMD_cands/PU=%llu Stage1_SATD/CTU=%.2f max_Stage1_SATD/CTU=%llu Late_SATD/CTU=%.2f max_Late_SATD/CTU=%llu Pre_PUs/CTU=%.2f Used_PUs/CTU=%.2f Wasted_SATD/CTU=%.2f MPM0_miss_pct=%.2f\n",
                 static_cast<unsigned long long>(bc.ctuCalls),
                 static_cast<unsigned long long>(bc.tuCalls),
                 static_cast<double>(bc.tuCalls) / ctus,
@@ -265,7 +267,15 @@ int main(int argc, char* argv[])
                 static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[2]),
                 static_cast<unsigned long long>(bc.maxTuCountBySizePerCtu[3]),
                 static_cast<double>(bc.rmdCandidateCount) / rmds,
-                static_cast<unsigned long long>(bc.maxRmdCandidatesPerPu));
+                static_cast<unsigned long long>(bc.maxRmdCandidatesPerPu),
+                static_cast<double>(bc.stage1SatdSamples) / ctus,
+                static_cast<unsigned long long>(bc.maxStage1SatdSamplesPerCtu),
+                static_cast<double>(bc.lateSatdSamples) / ctus,
+                static_cast<unsigned long long>(bc.maxLateSatdSamplesPerCtu),
+                static_cast<double>(bc.preAnalysisPus) / ctus,
+                static_cast<double>(bc.usedPreAnalysisPus) / ctus,
+                static_cast<double>(bc.wastedSatdSamples) / ctus,
+                mpm0Miss);
   }
 #endif
   return 0;

@@ -527,19 +527,17 @@ void FlatEncCu::computeBlockEdgeMetrics(uint32_t lx,
 }
 
 // Returns true when global/local source-luma edge homogeneity justifies skipping split (Min & Cheung, IEEE TCSVT 2015).
-bool FlatEncCu::shouldSkipCuSplitByEdge(const Area&     cuArea,
-                                         const Position& ctuOrig,
-                                         uint32_t        depth,
-                                         Int             qp) const
+bool FlatEncCu::shouldSkipCuSplitByEdgeLocal(uint32_t lx,
+                                             uint32_t ly,
+                                             uint32_t blockSize,
+                                             uint32_t depth,
+                                             Int      qp) const
 {
-  const uint32_t blockSize = cuArea.width;
   if (blockSize < 8u)
   {
     return false;
   }
 
-  const uint32_t lx        = static_cast<uint32_t>(cuArea.x - ctuOrig.x);
-  const uint32_t ly        = static_cast<uint32_t>(cuArea.y - ctuOrig.y);
   const uint32_t log2N     = static_cast<uint32_t>(g_aucConvertToBit[blockSize]) + 2u;
   const uint32_t subSize   = blockSize >> 1;
   const uint32_t log2Sub   = log2N - 1u;
@@ -651,7 +649,7 @@ void FlatEncCu::initIntraPattern(const Picture&    pic,
 namespace
 {
 constexpr uint32_t kAngleMid64[8] = { 2u, 7u, 14u, 22u, 30u, 38u, 47u, 58u };
-constexpr UInt     kGradFallback[7] = { 10u, 26u, 18u, 6u, 14u, 22u, 30u };
+constexpr UInt     kGradFallback[10] = { 10u, 26u, 18u, 6u, 14u, 22u, 30u, 34u, 2u, 25u };
 
 static inline uint32_t findAngleIdx(uint32_t minor, uint32_t major)
 {
@@ -693,7 +691,127 @@ static inline void appendBinModes(uint32_t bin, bool used[35], UInt* outModes, I
     appendUniqueMode(bin + 2u, used, outModes, count, limit);
   }
 }
+
+// Pure geometry intra-CTU availability flags for HW-01.5 original-reference pre-analysis.
+// Use the LT, RT and LB anchors in the same segment order as UnitTools.
+void buildIntraCtuOrigRefAvailabilityFlags(uint32_t lx,
+                                           uint32_t ly,
+                                           uint32_t puWidth,
+                                           uint32_t puHeight,
+                                           uint32_t clipW,
+                                           uint32_t clipH,
+                                           Bool*    bNeighborFlagsOut)
+{
+  const int32_t tuWidthInUnits  = static_cast<int32_t>(puWidth >> 2u);
+  const int32_t tuHeightInUnits = static_cast<int32_t>(puHeight >> 2u);
+  const int32_t leftUnits       = tuHeightInUnits * 2;
+  assert(tuWidthInUnits > 0 && tuHeightInUnits > 0);
+
+  const int32_t axLT = static_cast<int32_t>(lx);
+  const int32_t ayLT = static_cast<int32_t>(ly);
+  const int32_t axRT = axLT + static_cast<int32_t>(puWidth) - 4;
+  const int32_t ayRT = ayLT;
+  const int32_t axLB = axLT;
+  const int32_t ayLB = ayLT + static_cast<int32_t>(puHeight) - 4;
+
+  auto isCellAvail = [&](int32_t cx, int32_t cy, int32_t ax, int32_t ay) -> Bool
+  {
+    if (cx < 0 || cy < 0 ||
+        static_cast<uint32_t>(cx + 3) >= clipW ||
+        static_cast<uint32_t>(cy + 3) >= clipH)
+    {
+      return false;
+    }
+    const uint32_t nbZ  = zOrderInCtu4x4(static_cast<uint32_t>(cx), static_cast<uint32_t>(cy));
+    const uint32_t refZ = zOrderInCtu4x4(static_cast<uint32_t>(ax), static_cast<uint32_t>(ay));
+    return nbZ < refZ;
+  };
+
+  // Above-Left
+  bNeighborFlagsOut[leftUnits] = isCellAvail(axLT - 4, ayLT - 4, axLT, ayLT);
+
+  // Above
+  for (int32_t k = 0; k < tuWidthInUnits; ++k)
+  {
+    const Bool avail = isCellAvail(axLT + k * 4, ayLT - 4, axLT, ayLT);
+    bNeighborFlagsOut[leftUnits + 1 + k] = avail;
+  }
+
+  // Above-Right
+  for (int32_t k = 0; k < tuWidthInUnits; ++k)
+  {
+    const Bool avail = isCellAvail(axRT + (k + 1) * 4, ayRT - 4, axRT, ayRT);
+    bNeighborFlagsOut[leftUnits + 1 + tuWidthInUnits + k] = avail;
+  }
+
+  // Left
+  for (int32_t k = 0; k < tuHeightInUnits; ++k)
+  {
+    const Bool avail = isCellAvail(axLT - 4, ayLT + k * 4, axLT, ayLT);
+    bNeighborFlagsOut[leftUnits - 1 - k] = avail;
+  }
+
+  // Below-Left
+  for (int32_t k = 0; k < tuHeightInUnits; ++k)
+  {
+    const Bool avail = isCellAvail(axLB - 4, ayLB + (k + 1) * 4, axLB, ayLB);
+    bNeighborFlagsOut[leftUnits - 1 - tuHeightInUnits - k] = avail;
+  }
+}
 } // namespace
+
+void FlatEncCu::initOrigIntraPattern(uint32_t lx,
+                                     uint32_t ly,
+                                     uint32_t puWidth,
+                                     uint32_t puHeight,
+                                     uint32_t clipW,
+                                     uint32_t clipH,
+                                     Int      bitDepth,
+                                     bool     useStrongIntraSmoothing)
+{
+  Bool bNeighborFlags[4 * MAX_NUM_PART_IDXS_IN_CTU_WIDTH + 1] = {};
+  buildIntraCtuOrigRefAvailabilityFlags(lx, ly, puWidth, puHeight, clipW, clipH, bNeighborFlags);
+
+  const UInt    uiROIWidth  = (puWidth << 1u) + 1u;
+  const UInt    uiROIHeight = (puHeight << 1u) + 1u;
+  const CPelBuf origCtuBuf(m_ctuOrigY.data(), static_cast<ptrdiff_t>(MAX_CU_SIZE), clipW, clipH);
+  PelBuf        reference(m_unfilteredRef.data(), uiROIWidth, uiROIWidth, uiROIHeight);
+  PelBuf        filtered(m_filteredRef.data(), uiROIWidth, uiROIWidth, uiROIHeight);
+
+  prepareIntraReferences(origCtuBuf, Position(static_cast<Int>(lx), static_cast<Int>(ly)), { 4u, 4u },
+                         bNeighborFlags, bitDepth, 0, reference);
+  // HW-01.5-compliant intra-CTU border clamp: fills only CTU top/left border refs from m_ctuOrigY.
+  if (ly == 0u)
+  {
+    for (uint32_t k = 0u; k < (puWidth << 1u); ++k)
+    {
+      const uint32_t cx       = std::min<uint32_t>(lx + k, clipW - 1u);
+      reference.at(1u + k, 0) = m_ctuOrigY[cx];
+    }
+  }
+  if (lx == 0u)
+  {
+    for (uint32_t k = 0u; k < (puHeight << 1u); ++k)
+    {
+      const uint32_t cy       = std::min<uint32_t>(ly + k, clipH - 1u);
+      reference.at(0, 1u + k) = m_ctuOrigY[static_cast<size_t>(cy) * MAX_CU_SIZE];
+    }
+  }
+  if (lx == 0u && ly == 0u)
+  {
+    reference.at(0, 0) = m_ctuOrigY[0];
+  }
+  else if (lx == 0u && ly > 0u)
+  {
+    reference.at(0, 0) = m_ctuOrigY[static_cast<size_t>(ly - 1u) * MAX_CU_SIZE];
+  }
+  else if (ly == 0u && lx > 0u)
+  {
+    reference.at(0, 0) = m_ctuOrigY[lx - 1u];
+  }
+
+  filterIntraReferences(reference, filtered, bitDepth, useStrongIntraSmoothing);
+}
 
 Int FlatEncCu::selectGradientAngularModes(const int16_t* edgeX,
                                           const int16_t* edgeY,
@@ -746,7 +864,7 @@ Int FlatEncCu::selectGradientAngularModes(const int16_t* edgeX,
   Int  count = 0;
   if (totalMag == 0u)
   {
-    for (Int i = 0; i < 7 && count < maxAngular; ++i)
+    for (Int i = 0; i < 10 && count < maxAngular; ++i)
     {
       appendUniqueMode(kGradFallback[i], used, outAng, count, maxAngular);
     }
@@ -816,20 +934,16 @@ Int FlatEncCu::selectGradientAngularModes(const int16_t* edgeX,
     }
     appendBinModes(static_cast<uint32_t>(pn), used, outAng, count, maxAngular);
   }
-  for (Int i = 0; i < 7 && count < maxAngular; ++i)
+  for (Int i = 0; i < 10 && count < maxAngular; ++i)
   {
     appendUniqueMode(kGradFallback[i], used, outAng, count, maxAngular);
   }
   return count;
 }
 
-Int FlatEncCu::buildGradientRmdCandidateList(const int16_t* edgeX,
-                                              const int16_t* edgeY,
-                                              uint32_t       clipW,
-                                              uint32_t       clipH,
-                                              const Area&    localPuArea,
-                                              const Int      mpm[NUM_MOST_PROBABLE_MODES],
-                                              UInt           outModes[kMaxGradientRmdCandidates])
+Int FlatEncCu::buildGradientRmdCandidateList(
+  const std::array<uint8_t, kPreAnalysisAngModes>& angles,
+  const Int mpm[NUM_MOST_PROBABLE_MODES], UInt outModes[kMaxGradientRmdCandidates])
 {
   bool used[35]{};
   Int  count     = 0;
@@ -838,17 +952,11 @@ Int FlatEncCu::buildGradientRmdCandidateList(const int16_t* edgeX,
     appendUniqueMode(uiMode, used, outModes, count, static_cast<Int>(kMaxGradientRmdCandidates));
   };
 
-  // Quota separation for #31 readiness: Planar(0) + DC(1) + fixed 5 angular modes (independent of MPM),
-  // then append non-duplicate MPM slots (<= 3) without backfilling overlaps into angular (total <= 10).
-  tryAppend(0u);
-  tryAppend(1u);
-
-  UInt      angList[35]{};
-  const Int angCount = selectGradientAngularModes(
-    edgeX, edgeY, clipW, clipH, localPuArea, static_cast<Int>(kMaxGradientAngularCandidates), angList);
-  for (Int i = 0; i < angCount; ++i)
+  tryAppend(PLANAR_IDX);
+  tryAppend(DC_IDX);
+  for (uint8_t mode : angles)
   {
-    tryAppend(angList[i]);
+    tryAppend(mode);
   }
   for (UInt i = 0; i < NUM_MOST_PROBABLE_MODES; ++i)
   {
@@ -860,6 +968,126 @@ Int FlatEncCu::buildGradientRmdCandidateList(const int16_t* edgeX,
   return count;
 }
 
+void FlatEncCu::runCtuPreAnalysis(const CtuPreAnalysisCfg& cfg, const Pel* origY, ptrdiff_t origStride)
+{
+  m_ctuClipW = cfg.clipW;
+  m_ctuClipH = cfg.clipH;
+  m_preTable.puFlags.fill(0u);
+  m_preTable.skipCuSplitByEdge.fill(0u);
+
+  if (cfg.clipW == 0u || cfg.clipH == 0u)
+  {
+    return;
+  }
+
+  for (uint32_t y = 0u; y < cfg.clipH; ++y)
+  {
+    const Pel* srcRow = origY + static_cast<ptrdiff_t>(y) * origStride;
+    Pel*       dstRow = m_ctuOrigY.data() + static_cast<size_t>(y) * MAX_CU_SIZE;
+    std::memcpy(dstRow, srcRow, static_cast<size_t>(cfg.clipW) * sizeof(Pel));
+  }
+  computeCtuEdgeMaps(cfg.clipW, cfg.clipH);
+
+  auto preAnalyzePu = [&](uint32_t lx, uint32_t ly, uint32_t puW, uint32_t puH)
+  {
+    const uint32_t slot = CtuPreAnalysisTable::puSlotIndex(lx, ly, puW);
+    const Area     localPu(static_cast<Int>(lx), static_cast<Int>(ly), puW, puH);
+    UInt           angList[35]{};
+    const Int      angCnt  = selectGradientAngularModes(
+      m_ctuLocalEdge[0].data(), m_ctuLocalEdge[1].data(), cfg.clipW, cfg.clipH, localPu,
+      static_cast<Int>(kPreAnalysisAngModes), angList);
+    assert(angCnt == static_cast<Int>(kPreAnalysisAngModes));
+    (void)angCnt;
+
+    UInt baseModes[kPreAnalysisBaseModes]{};
+    baseModes[0] = PLANAR_IDX;
+    baseModes[1] = DC_IDX;
+    for (uint32_t i = 0u; i < kPreAnalysisAngModes; ++i)
+    {
+      m_preTable.angModes[slot][i] = static_cast<uint8_t>(angList[i]);
+      baseModes[2u + i]            = angList[i];
+    }
+
+    EDABK_BENCH_INC_RMD();
+    initOrigIntraPattern(lx, ly, puW, puH, cfg.clipW, cfg.clipH, cfg.bitDepth,
+                         cfg.useStrongIntraSmoothing);
+
+    const UInt    roiWidth  = (puW << 1u) + 1u;
+    const UInt    roiHeight = (puH << 1u) + 1u;
+    const CPelBuf unfilteredBuf(m_unfilteredRef.data(), roiWidth, roiWidth, roiHeight);
+    const CPelBuf filteredBuf(m_filteredRef.data(), roiWidth, roiWidth, roiHeight);
+    const CPelBuf origPu(m_ctuOrigY.data() + static_cast<size_t>(ly) * MAX_CU_SIZE + lx,
+                         static_cast<ptrdiff_t>(MAX_CU_SIZE), puW, puH);
+    PelBuf        predBuf(m_scratchPred.data(), static_cast<ptrdiff_t>(puW), puW, puH);
+
+    for (uint32_t i = 0u; i < kPreAnalysisBaseModes; ++i)
+    {
+      const UInt uiMode     = baseModes[i];
+      const Bool bUseFilter = shouldFilterIntraReferences(COMPONENT_Y, uiMode, puW, puH,
+                                                          cfg.chromaFormat, cfg.intraSmoothingDisabled);
+      predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf, uiMode, CHANNEL_TYPE_LUMA, cfg.bitDepth, true);
+      EDABK_BENCH_ADD_STAGE1_SATD_SAMPLES(puW, puH);
+      const Distortion had = RdCost::calcHad(cfg.bitDepth, origPu, predBuf);
+      assert(cfg.bitDepth > 8 || had <= 2088960u);
+      m_preTable.satd[slot][i] = static_cast<uint32_t>(had);
+    }
+    m_preTable.puFlags[slot] = CtuPreAnalysisTable::kFlagValid;
+    EDABK_BENCH_ADD_RMD_CANDIDATES(kPreAnalysisBaseModes);
+  };
+
+  struct PreCuNode
+  {
+    uint32_t lx;
+    uint32_t ly;
+    uint32_t w;
+    uint32_t h;
+    uint32_t depth;
+  };
+  std::array<PreCuNode, kMaxCuDepth * 3u + 1u> stack{};
+  int                                          sp = 0;
+  stack[0]                                        = { 0u, 0u, cfg.ctuWidth, cfg.ctuHeight, 0u };
+
+  while (sp >= 0)
+  {
+    const PreCuNode node       = stack[static_cast<size_t>(sp--)];
+    const bool      isBoundary = (node.lx + node.w > cfg.clipW) || (node.ly + node.h > cfg.clipH);
+    bool            skipEdge   = false;
+    if (!isBoundary)
+    {
+      skipEdge = shouldSkipCuSplitByEdgeLocal(node.lx, node.ly, node.w, node.depth, cfg.qp);
+      if (node.w >= 8u)
+      {
+        m_preTable.skipCuSplitByEdge[CtuPreAnalysisTable::puSlotIndex(node.lx, node.ly, node.w)] = skipEdge ? 1u : 0u;
+      }
+      preAnalyzePu(node.lx, node.ly, node.w, node.h);
+      if (node.depth == cfg.maxDiff && node.w > (1u << cfg.quadtreeTULog2MinSize) && !skipEdge)
+      {
+        const uint32_t hw = node.w >> 1u;
+        const uint32_t hh = node.h >> 1u;
+        for (uint32_t j = 0u; j < 4u; ++j)
+        {
+          preAnalyzePu(node.lx + (j & 1u) * hw, node.ly + (j >> 1u) * hh, hw, hh);
+        }
+      }
+    }
+
+    if (node.depth < cfg.maxDiff && (isBoundary || !skipEdge))
+    {
+      const uint32_t hw = node.w >> 1u;
+      const uint32_t hh = node.h >> 1u;
+      for (int32_t partIdx = 3; partIdx >= 0; --partIdx)
+      {
+        const uint32_t sx = node.lx + (static_cast<uint32_t>(partIdx) & 1u) * hw;
+        const uint32_t sy = node.ly + (static_cast<uint32_t>(partIdx) >> 1u) * hh;
+        if (sx < cfg.clipW && sy < cfg.clipH)
+        {
+          stack[static_cast<size_t>(++sp)] = { sx, sy, hw, hh, node.depth + 1u };
+        }
+      }
+    }
+  }
+}
+
 Int FlatEncCu::selectLumaRoughModesTopK(const Picture& pic,
                                          const Slice&   slice,
                                          const Area&    puArea,
@@ -869,22 +1097,12 @@ Int FlatEncCu::selectLumaRoughModesTopK(const Picture& pic,
 {
   const Int k = getRmdCandidateCount(puArea.width);
 
-  EDABK_BENCH_INC_RMD();
-  initIntraPattern(pic, slice, COMPONENT_Y, puArea, m_trialCu.ctuRsAddr, true, m_trialCu);
-
   uint64_t candCostList[FAST_UDI_MAX_RDMODE_NUM];
   for (Int i = 0; i < k; ++i)
   {
     outModes[i]     = 0;
     candCostList[i] = FixedPointRdCost::kMaxCost;
   }
-
-  const Int     bitDepth  = slice.sps.bitDepths.recon[CHANNEL_TYPE_LUMA];
-  const UInt    roiWidth  = (puArea.width << 1) + 1;
-  const UInt    roiHeight = (puArea.height << 1) + 1;
-  const CPelBuf unfilteredBuf(m_unfilteredRef.data(), roiWidth, roiWidth, roiHeight);
-  const CPelBuf filteredBuf(m_filteredRef.data(), roiWidth, roiWidth, roiHeight);
-  PelBuf        predBuf(m_scratchPred.data(), puArea.width, puArea.size());
 
   std::array<int32_t, 3> mpm{};
   deriveIntraLumaMPM(pic.pcs, puArea.pos(), m_trialCu.sliceStartCtuTsAddr, m_trialCu.tileIdx,
@@ -894,43 +1112,85 @@ Int FlatEncCu::selectLumaRoughModesTopK(const Picture& pic,
     outMpm[i] = mpm[i];
   }
 
-  Int  triedCount = 0;
-  auto evalMode   = [&](UInt uiMode)
-  {
-    const Bool bUseFilter = shouldFilterIntraReferences(COMPONENT_Y, uiMode, puArea.width, puArea.height,
-                                                        pic.chromaFormat, slice.sps.intraSmoothingDisabled);
-    predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf, uiMode, CHANNEL_TYPE_LUMA, bitDepth, true);
-    EDABK_BENCH_ADD_SATD_SAMPLES(puArea.width, puArea.height);
-    const Distortion uiSad        = RdCost::calcHad(bitDepth, origPu, predBuf);
-    const uint32_t   modeFracBits = StaticRateEstimator::estimateLumaModeFracBits(m_rateTable, uiMode, outMpm);
-    const uint64_t   cost         = FixedPointRdCost::calcRmdCostFracBitsQ12(uiSad, modeFracBits, slice.sliceQp);
-    updateCandList(uiMode, cost, UInt(k), outModes, candCostList);
-    ++triedCount;
-  };
+  const Int bitDepth = slice.sps.bitDepths.recon[CHANNEL_TYPE_LUMA];
+  PelBuf    predBuf(m_scratchPred.data(), puArea.width, puArea.size());
 
   if (m_fastRmdMode == FastRmdMode::Full35)
   {
+    EDABK_BENCH_INC_RMD();
+    initIntraPattern(pic, slice, COMPONENT_Y, puArea, m_trialCu.ctuRsAddr, true, m_trialCu);
+    const UInt    roiWidth  = (puArea.width << 1) + 1;
+    const UInt    roiHeight = (puArea.height << 1) + 1;
+    const CPelBuf unfilteredBuf(m_unfilteredRef.data(), roiWidth, roiWidth, roiHeight);
+    const CPelBuf filteredBuf(m_filteredRef.data(), roiWidth, roiWidth, roiHeight);
     for (Int modeIdx = 0; modeIdx < 35; ++modeIdx)
     {
-      evalMode(UInt(modeIdx));
+      const UInt uiMode     = UInt(modeIdx);
+      const Bool bUseFilter = shouldFilterIntraReferences(COMPONENT_Y, uiMode, puArea.width, puArea.height,
+                                                          pic.chromaFormat, slice.sps.intraSmoothingDisabled);
+      predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf, uiMode, CHANNEL_TYPE_LUMA, bitDepth, true);
+      EDABK_BENCH_ADD_SATD_SAMPLES(puArea.width, puArea.height);
+      const Distortion uiSad        = RdCost::calcHad(bitDepth, origPu, predBuf);
+      const uint32_t   modeFracBits = StaticRateEstimator::estimateLumaModeFracBits(m_rateTable, uiMode, outMpm);
+      const uint64_t   cost         = FixedPointRdCost::calcRmdCostFracBitsQ12(uiSad, modeFracBits, slice.sliceQp);
+      updateCandList(uiMode, cost, UInt(k), outModes, candCostList);
     }
-    EDABK_BENCH_ADD_RMD_CANDIDATES(static_cast<uint32_t>(triedCount));
+    EDABK_BENCH_ADD_RMD_CANDIDATES(35u);
     return k;
   }
 
-  const Area localPuArea(puArea.x - m_streamCtuOrig.x,
-                         puArea.y - m_streamCtuOrig.y,
-                         puArea.width,
-                         puArea.height);
-  UInt      candModes[kMaxGradientRmdCandidates]{};
-  const Int candCount = buildGradientRmdCandidateList(
-    m_ctuLocalEdge[0].data(), m_ctuLocalEdge[1].data(), m_ctuClipW, m_ctuClipH, localPuArea, outMpm, candModes);
-  for (Int i = 0; i < candCount; ++i)
+  // Stage 2 is the first point at which the real MPM list affects the ranking.
+  const uint32_t lx   = static_cast<uint32_t>(puArea.x - m_streamCtuOrig.x);
+  const uint32_t ly   = static_cast<uint32_t>(puArea.y - m_streamCtuOrig.y);
+  const uint32_t slot = CtuPreAnalysisTable::puSlotIndex(lx, ly, puArea.width);
+  assert(m_preTable.isValid(slot));
+  UInt modes[kMaxGradientRmdCandidates]{};
+  const Int count = buildGradientRmdCandidateList(m_preTable.angModes[slot], outMpm, modes);
+  constexpr Int baseCount = static_cast<Int>(kPreAnalysisBaseModes);
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+  m_preTable.puFlags[slot] |= CtuPreAnalysisTable::kFlagConsumed;
+  const auto end = modes + baseCount;
+  EDABK_BENCH_RECORD_STAGE2_MPM0(std::find(modes, end, static_cast<UInt>(outMpm[0])) != end);
+#endif
+  auto rankMode = [&](UInt mode, Distortion had)
   {
-    evalMode(candModes[i]);
+    const uint32_t bits = StaticRateEstimator::estimateLumaModeFracBits(m_rateTable, mode, outMpm);
+    const uint64_t cost = FixedPointRdCost::calcRmdCostFracBitsQ12(had, bits, slice.sliceQp);
+    updateCandList(mode, cost, UInt(k), outModes, candCostList);
+  };
+  for (Int i = 0; i < baseCount; ++i)
+  {
+    rankMode(modes[i], m_preTable.satd[slot][i]);
   }
 
-  EDABK_BENCH_ADD_RMD_CANDIDATES(static_cast<uint32_t>(triedCount));
+  // Only missing MPMs require another prediction, using the same original reference.
+  if (count > baseCount)
+  {
+    initOrigIntraPattern(lx, ly, puArea.width, puArea.height, m_ctuClipW, m_ctuClipH, bitDepth,
+                         slice.sps.useStrongIntraSmoothing);
+    const UInt    roiWidth  = (puArea.width << 1u) + 1u;
+    const UInt    roiHeight = (puArea.height << 1u) + 1u;
+    const CPelBuf unfilteredBuf(m_unfilteredRef.data(), roiWidth, roiWidth, roiHeight);
+    const CPelBuf filteredBuf(m_filteredRef.data(), roiWidth, roiWidth, roiHeight);
+    for (Int i = baseCount; i < count; ++i)
+    {
+      const UInt uiMode     = modes[i];
+      const Bool bUseFilter = shouldFilterIntraReferences(COMPONENT_Y, uiMode, puArea.width, puArea.height,
+                                                          pic.chromaFormat, slice.sps.intraSmoothingDisabled);
+      predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf, uiMode, CHANNEL_TYPE_LUMA, bitDepth, true);
+      EDABK_BENCH_ADD_LATE_SATD_SAMPLES(puArea.width, puArea.height);
+      rankMode(uiMode, RdCost::calcHad(bitDepth, origPu, predBuf));
+    }
+    EDABK_BENCH_ADD_RMD_CANDIDATES(static_cast<uint32_t>(count - baseCount));
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+    const uint64_t totalPuCands = static_cast<uint64_t>(count);
+    if (totalPuCands > BenchCounters::instance().maxRmdCandidatesPerPu)
+    {
+      BenchCounters::instance().maxRmdCandidatesPerPu = totalPuCands;
+    }
+#endif
+  }
+
   return k;
 }
 
@@ -1794,7 +2054,28 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
     root.cuArea          = Area(ctuOrig.x, ctuOrig.y, slice.sps.ctuWidth, slice.sps.ctuHeight);
     root.entered         = false;
     root.partIdxInParent = 0;
-    precomputeCtuEdgeMaps(pic, root.cuArea);
+    if (m_fastRmdMode == FastRmdMode::Gradient10)
+    {
+      const Area        clipped = root.cuArea.clipTo(picWidth, picHeight);
+      const CPelBuf     orgY    = m_ctuOrig.planeBuf(COMPONENT_Y);
+      CtuPreAnalysisCfg preCfg{};
+      preCfg.ctuWidth                = slice.sps.ctuWidth;
+      preCfg.ctuHeight               = slice.sps.ctuHeight;
+      preCfg.clipW                   = clipped.width;
+      preCfg.clipH                   = clipped.height;
+      preCfg.maxDiff                 = maxDiff;
+      preCfg.quadtreeTULog2MinSize   = slice.sps.quadtreeTULog2MinSize;
+      preCfg.bitDepth                = slice.sps.bitDepths.recon[CHANNEL_TYPE_LUMA];
+      preCfg.chromaFormat            = pic.chromaFormat;
+      preCfg.qp                      = slice.sliceQp;
+      preCfg.intraSmoothingDisabled  = slice.sps.intraSmoothingDisabled;
+      preCfg.useStrongIntraSmoothing = slice.sps.useStrongIntraSmoothing;
+      runCtuPreAnalysis(preCfg, orgY.buf, orgY.stride);
+    }
+    else
+    {
+      precomputeCtuEdgeMaps(pic, root.cuArea);
+    }
   }
 
   int sp = 0;
@@ -1825,8 +2106,17 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
       bool skipCuSplitByEdge = false;
       if (!f.isBoundary)
       {
-        skipCuSplitByEdge = shouldSkipCuSplitByEdge(f.cuArea, ctuOrig, d, slice.sliceQp);
-        bool bestAllZero  = false;
+        const uint32_t lx = static_cast<uint32_t>(f.cuArea.x - ctuOrig.x);
+        const uint32_t ly = static_cast<uint32_t>(f.cuArea.y - ctuOrig.y);
+        if (m_fastRmdMode == FastRmdMode::Gradient10 && f.cuArea.width >= 8u)
+        {
+          skipCuSplitByEdge = (m_preTable.skipCuSplitByEdge[CtuPreAnalysisTable::puSlotIndex(lx, ly, f.cuArea.width)] != 0u);
+        }
+        else
+        {
+          skipCuSplitByEdge = shouldSkipCuSplitByEdgeLocal(lx, ly, f.cuArea.width, d, slice.sliceQp);
+        }
+        bool bestAllZero = false;
         checkIntraMode(pic, slice, ctuRsAddr, d, SIZE_2Nx2N, f, bestAllZero);
 
         if (d == maxDiff && f.cuArea.width > (1u << slice.sps.quadtreeTULog2MinSize) &&
@@ -1975,4 +2265,32 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
 
     --sp;
   }
+
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+  if (m_fastRmdMode == FastRmdMode::Gradient10)
+  {
+    uint32_t prePus     = 0u;
+    uint32_t usedPus    = 0u;
+    uint64_t wastedSatd = 0u;
+    for (uint32_t s = 0u; s < kMaxPreAnalysisPus; ++s)
+    {
+      const uint8_t fl = m_preTable.puFlags[s];
+      if ((fl & CtuPreAnalysisTable::kFlagValid) == 0u)
+      {
+        continue;
+      }
+      ++prePus;
+      if ((fl & CtuPreAnalysisTable::kFlagConsumed) != 0u)
+      {
+        ++usedPus;
+      }
+      else
+      {
+        const uint64_t puAreaPels = (s == 0u) ? 4096ull : ((s < 5u) ? 1024ull : ((s < 21u) ? 256ull : ((s < 85u) ? 64ull : 16ull)));
+        wastedSatd += kPreAnalysisBaseModes * puAreaPels;
+      }
+    }
+    EDABK_BENCH_RECORD_PRE_USAGE(prePus, usedPus, wastedSatd);
+  }
+#endif
 }
