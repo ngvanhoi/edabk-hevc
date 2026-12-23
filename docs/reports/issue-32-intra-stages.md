@@ -10,7 +10,13 @@ Mốc trước khi tách là [`838abd9`](https://github.com/ngvanhoi/edabk-hevc/
 | [IntraRdoSearch](../../source/Lib/EncoderLib/IntraRdoSearch.cpp#L341-L445) | MPM thực, SATD bổ sung, xếp hạng ổn định, Full RDO luma/chroma và tái tạo. Dựng [RQT thử](../../source/Lib/EncoderLib/IntraRdoSearch.cpp#L550-L622) tại một nơi. |
 | [FlatEncCu](../../source/Lib/EncoderLib/FlatEncCu.cpp#L111-L172) | Duyệt cây CU, so sánh partition, lưu RQT và hệ số thắng trước khi thử tiếp, rollback và commit vào PCS. |
 
-[Giao diện logic](../PROJECT_SPEC.md#L140-L152) giữ 341 vị trí PU, 7 SATD và 5 chỉ số hướng trên mỗi PU, 341 byte cờ PU và 85 byte cờ CU. Tổng cộng 11.679 byte trước padding. Dùng lại scratch dự đoán giữa hai tầng. Chỉ số vector cần phân biệt SATD tính trước với SATD bổ sung. Phần FPGA xuất lại vector sau khi hai bên duyệt mốc. Không thay đổi số học Transform, RDOQ, LUT H, λ, SAO hay Exact.
+[Giao diện logic](../PROJECT_SPEC.md#L140-L152) giữ 341 vị trí PU, 7 SATD và 5 chỉ số hướng trên mỗi PU, 341 byte cờ PU và 85 byte cờ CU. Tổng cộng 11.679 byte trước padding. Hai tầng dùng lại scratch dự đoán trong C++. Không thay đổi số học Transform, RDOQ, LUT H, λ, SAO hay Exact.
+
+### Ba điểm cần thống nhất khi xuất vector và tích hợp RTL
+
+1. **Giữ luma gốc đúng CTU.** Khi thiếu MPM trong G7, [Stage 2](../../source/Lib/EncoderLib/IntraRdoSearch.cpp#L417-L433) dùng luma gốc và [quy tắc biên nội CTU](../../source/Lib/EncoderLib/IntraPreAnalysis.cpp#L392-L438) để tính late SATD. Nếu Stage 1 bắt đầu CTU kế tiếp khi Stage 2 còn xử lý CTU hiện tại, phải giữ bảng G7, luma gốc và kích thước vùng hợp lệ `clipW`, `clipH` của cùng CTU đến lần đọc cuối. Phân biệt SATD G7 với late SATD trong vector. Cách bố trí bộ đệm do phía RTL quyết định.
+2. **So sánh theo cờ hợp lệ.** [Stage 1](../../source/Lib/EncoderLib/IntraPreAnalysis.cpp#L569-L579) đặt lại cờ đầu CTU. `angModes` và `satd` ở slot không hợp lệ có thể còn dữ liệu CTU trước. So sánh bit 0 (`kFlagValid`) của `puFlags` tại cả 341 slot, chỉ so sánh mode và SATD khi slot hợp lệ. Nếu vector có độ dài cố định, công cụ xuất có thể ghi 0 vào các trường bỏ qua. Loại bit 1 (`kFlagConsumed`) khỏi đối chiếu chức năng vì đây là [cờ thống kê của Stage 2](../../source/Lib/EncoderLib/IntraRdoSearch.cpp#L401-L405).
+3. **Dùng cùng mốc Golden Model.** [#15](https://github.com/ngvanhoi/edabk-hevc/issues/15) và [#18](https://github.com/ngvanhoi/edabk-hevc/issues/18) đang tham chiếu `gen2-all-intra-ip` của Gen 2. Sau khi hai bên duyệt và gắn tag `gen2.1-rmd-opt`, phía FPGA xuất lại vector Gen 2.1 cho #15 và đối chiếu RTL ở #18 với cùng commit. Ghi tag và SHA commit cùng bộ vector để tránh trộn hai thế hệ.
 
 ## Hồi quy
 
