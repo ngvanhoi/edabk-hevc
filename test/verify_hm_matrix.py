@@ -293,6 +293,12 @@ def main() -> int:
         for cid, desc, yp, w, h, fr, qp, ed_ex, hm_ex, exp_hm_rej in edge_specs:
             cases.append((cid, "EDGE_STRESS", desc, yp, w, h, fr, qp, ed_ex, hm_ex, exp_hm_rej))
 
+        # A second frame exercises the non-IDR slice flag in addition to the SPS.
+        for mode in (0, 1, 2):
+            flags = [f"--TMVPMode={mode}"]
+            cases.append((f"P3-TMVP-{mode}", "EDGE_STRESS", flags[0], yuv_64_3f, 64, 64, 2, 32,
+                          flags, flags, False))
+
         # 5. Tiles, WPP & Multi-Slice parity cases (16)
         tile_wpp_slice_specs = [
             ("P4-TWS-01", "512x256 2x1 uniform tiles LFCrossTile=1", yuv_512x256_2f, 512, 256, 1, 27, ["--TileUniformSpacing=1", "--NumTileColumnsMinus1=1", "--LFCrossTileBoundaryFlag=1"]),

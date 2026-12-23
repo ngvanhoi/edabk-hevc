@@ -774,8 +774,9 @@ void testEncLibInitReleaseValidation()
   {
     EncCfg cfg     = makeValidCfg();
     cfg.tmvpModeId = validTmvp;
-    std::string errMsg;
-    TEST_CHECK(validateEncCfg(cfg, errMsg));
+    EncLib encoder;
+    TEST_CHECK(encoder.init(cfg));
+    TEST_CHECK(encoder.sps().spsTemporalMVPEnabled == (validTmvp != 0));
   }
 
   // After a rejected init(), re-initializing with valid cfg succeeds and stays deterministic.

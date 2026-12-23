@@ -45,14 +45,16 @@ bool areSameFilePath(const std::string& pathA, const std::string& pathB)
       return true;
     }
   }
-  std::error_code ecCanonA, ecCanonB;
-  const auto      canonA = std::filesystem::weakly_canonical(pathA, ecCanonA);
-  const auto      canonB = std::filesystem::weakly_canonical(pathB, ecCanonB);
-  if (!ecCanonA && !ecCanonB && canonA == canonB)
+  // A new filename without an existing prefix can stay relative under weakly_canonical.
+  const auto absA = std::filesystem::absolute(pathA, ecA);
+  const auto absB = std::filesystem::absolute(pathB, ecB);
+  if (ecA || ecB)
   {
-    return true;
+    return false;
   }
-  return false;
+  const auto canonA = std::filesystem::weakly_canonical(absA, ecA);
+  const auto canonB = std::filesystem::weakly_canonical(absB, ecB);
+  return !ecA && !ecB && canonA == canonB;
 }
 
 bool canOpenOutputPath(const std::string& path)

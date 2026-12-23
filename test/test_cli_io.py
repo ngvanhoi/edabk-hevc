@@ -321,6 +321,14 @@ def main() -> int:
         shared_bo = d / "shared_out.dat"
         run_std_case("BASE-05", "BASE", "Path alias -b == -o rejects and preserves existing file", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_b=shared_bo, custom_o=shared_bo, pre_files={shared_bo: b"KEEP_ME_SENTINEL"}, check_pre_preserved=True)
 
+        for case_id, reverse in (("BASE-12", False), ("BASE-13", True)):
+            target = make_case_dir(case_id) / "new-output"
+            run_std_case(case_id, "BASE", "Relative and absolute paths to the same new output",
+                         ["--mode=fast"], expect_rc_zero=False, expect_err_substr="must be distinct",
+                         custom_b=target if reverse else target.name, custom_o=target.name if reverse else target)
+            add_result(case_id + "-absent", "BASE", "No output created on alias", not target.exists(),
+                       "absent", "created" if target.exists() else "absent")
+
         if Path("/dev/full").exists():
             run_std_case("BASE-06", "BASE", "Bitstream write failure to /dev/full returns rc!=0", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_b="/dev/full")
         else:

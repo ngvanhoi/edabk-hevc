@@ -238,7 +238,7 @@ void populateSequenceAndPictureParams(const EncCfg&   cfg,
   sps.quadtreeTUMaxDepthIntra = resolveModeFlagPolicy(cfg).effectiveTuMaxDepthIntra;
   sps.useAMP                        = cfg.useAMP;
   sps.numShortTermRefPicSets        = 2u;
-  sps.spsTemporalMVPEnabled         = (cfg.tmvpModeId == 1);
+  sps.spsTemporalMVPEnabled         = (cfg.tmvpModeId == 1 || cfg.tmvpModeId == 2);
   sps.useSAO                        = cfg.useSAO;
   sps.useStrongIntraSmoothing       = cfg.useStrongIntraSmoothing;
   sps.intraSmoothingDisabled        = false;
@@ -778,6 +778,7 @@ void EncLib::encodePicture(Int                                           poc,
   templateSlice.encCABACTableIdx       = I_SLICE;
   templateSlice.nalUnitType            = nalType;
   templateSlice.tLayer                 = 0u;
+  // HM mode 2 disables TMVP on the first GOP entry, which is every All-Intra picture.
   templateSlice.enableTMVPFlag         = (cfg.tmvpModeId == 1);
   templateSlice.lfCrossSliceBoundaryFlag       = m_impl->pps.loopFilterAcrossSlicesEnabled;
   templateSlice.deblockingFilterOverrideFlag   = m_impl->pps.deblockingFilterControlPresent ? m_impl->pps.deblockingFilterOverrideEnabled : false;
