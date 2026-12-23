@@ -32,7 +32,7 @@ Với hình học mặc định [#28](issue-28-rmd-tu-counters-orig-view.md#L143
 
 ## Kết quả Cloud trên bốn clip tự nhiên
 
-**Đạt các ngưỡng đo trên clip tự nhiên.** Chờ kiểm tra `screen_content_9f` trên Cloud riêng và duyệt chung trước khi chốt Gen 2.1. Chưa gắn tag.
+**Đạt các ngưỡng đo trên clip tự nhiên.** Kết quả Class F được báo cáo riêng bên dưới.
 
 Cả 5 job thành công. Có 48 điểm Fast mỗi tập (4 clip × 3 cấu hình × 4 QP). HM 20.0 giải mã khớp ảnh tái tạo của Release ở 96/96 điểm, tương ứng 4.752 frame. Bitstream của bản bật bộ đếm khớp Release ở 96/96 điểm. So với dữ liệu B + LUT H đã lưu từ #31, cả bitstream và ảnh tái tạo khớp SHA256 ở 48/48 điểm có đối chứng, gồm 16 điểm nhanh 2×1 và 32 điểm đầy đủ 1×1, 2×1. Các cấu hình còn lại chưa có hash cũ trên clip tự nhiên.
 
@@ -77,6 +77,32 @@ Tính trung bình đều 16 điểm clip–QP mỗi dòng. Cực đại lấy tr
 
 Max SATD 171.808 giảm 76,03% so với mốc 716.800 của #28. Max TU 2.084 nằm trong ngân sách 2.272. PedestrianArea QP 22 ở 2×2 LF0 đạt 28.448 mẫu late SATD/CTU. Mốc quan sát 28.304 của #31 chỉ bao phủ 1×1 và 2×1. Cả hai số đều là quan sát trên tập đo.
 
-### Dữ liệu tái lập
+## Class F trên Codex Cloud riêng
 
-[JSON #32](data/issue-32-results.json) lưu kết quả Fast hai tập, hash, bộ đếm và đường cong HM 20.0 đã dùng. [JSON Gen 2](data/gen2-baseline-full90f-results.json) cung cấp các đường cong còn lại. Để tính lại từng cặp, ghép bốn dòng cùng clip và tile với bốn dòng anchor theo QP, gọi `compute_bdrate_vs_anchor(..., round_digits=None)` trong [benchmark_edabk.py](../../test/benchmark_edabk.py), sau đó lấy trung bình bốn clip. Để chạy lại trên Cloud, dùng workflow `benchmark-full90f.yml` tại `f49d198` với `modes=fast`, `configs=1x1,2x1-lf0,2x2-lf0`, `qps=22,27,32,37`, `presets=medium,slow`, `enable_stats=true` và anchor mặc định.
+Đo `screen_content_9f` với BasketballDrillText 832×480, YUV 4:2:0 8-bit, 50 fps, chín frame 0, 50, …, 400. Dùng `cfg/encoder_intra_main.cfg`, QP 22/27/32/37, Fast Release tại `5c34e26` (GCC 14.2) và anchor 1×1 chạy trực tiếp bằng `TAppEncoderStatic` HM 20.0. Với hai hoặc bốn tile, đặt `NumTileColumnsMinus1=1`, `NumTileRowsMinus1=0` hoặc `1`, `TileUniformSpacing=1` và `LFCrossTileBoundaryFlag=0`. FPS và RSS cực đại đo trên CPU ở QP 32.
+
+| Tile | BD-Y vs HM | BD-YUV vs HM | FPS | MiB | Max SATD/CTU | Max late/CTU | Max TU/CTU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1×1 | +6,4254% | +6,5761% | 1,16 | 19,4 | 169.568 | 26.208 | 2.128 |
+| 2×1 LF0 | +6,9137% | +7,0765% | 1,40 | 19,4 | 169.568 | 26.208 | 2.128 |
+| 2×2 LF0 | +7,7821% | +7,9417% | 1,53 | 19,4 | 169.568 | 26.208 | 2.128 |
+
+Tải trung bình mỗi CTU trên bốn QP, mỗi điểm gồm 936 CTU. Cả hai bộ đếm CABAC estimation đều bằng 0.
+
+| Tile | RMD | Stage 1 | Late | SATD tổng | Lượt TU | Mẫu TU | RDOQ |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1×1 | 302,9 | 129.952 | 12.393 | 142.344 | 1.483,7 | 77.808 | 1.007,7 |
+| 2×1 LF0 | 302,9 | 129.952 | 12.492 | 142.444 | 1.484,8 | 77.831 | 1.008,9 |
+| 2×2 LF0 | 302,9 | 129.952 | 12.604 | 142.556 | 1.489,3 | 77.926 | 1.012,4 |
+
+Cả ba cấu hình đạt trần BD-Y +9,0%. Tại 12/12 điểm, bitstream và ảnh tái tạo của PR khớp từng byte với `838abd9` và bản PR bật bộ đếm. HM giải mã khớp 108/108 frame Fast. [#31](issue-31-orig-ref-rmd.md) đã dùng chín frame này để hiệu chỉnh LUT H nên phép đo chỉ kiểm chứng hồi quy trên clip đó. Dataset, bitstream và ảnh tái tạo được giữ riêng tư.
+
+## Kết luận cho #32
+
+Ba tập đạt các [ngưỡng bắt buộc](../PROJECT_SPEC.md#L98-L106). HM giải mã khớp 4.860 frame tại 108 điểm Fast. Cực đại quan sát được là 171.808 mẫu SATD/CTU và 2.128 lượt TU/CTU, dưới trần 250.000 và 2.272. Cần hai bên duyệt đặc tả và kết quả trước khi gắn tag `gen2.1-rmd-opt` để bàn giao cho #15 và #18.
+
+**[Mục tiêu nâng cao](../DESIGN_TARGETS.md#L48).** Đạt mốc ≤ 204.800 mẫu SATD/CTU. Trên `full_90f`, BD-Y chưa đạt +3,5% và +4,0% so với HM ở 1×1 và 2×1, cũng chưa đạt −1,5% so với x265-medium ở 2×1. Chưa có số đo timing hoặc tài nguyên RTL.
+
+## Dữ liệu tái lập
+
+[JSON #32](data/issue-32-results.json) lưu kết quả Fast ba tập, hash, bộ đếm và đường cong HM 20.0 đã dùng. `commit` và `workflow_run` áp dụng cho hai tập tự nhiên. `screen_content_commit` và `screen_content_base` ghi hai phiên bản đối chiếu trên Cloud riêng. [JSON Gen 2](data/gen2-baseline-full90f-results.json) cung cấp các đường cong còn lại. Để tính lại từng cặp, ghép bốn dòng cùng clip và tile với bốn dòng anchor theo QP, gọi `compute_bdrate_vs_anchor(..., round_digits=None)` trong [benchmark_edabk.py](../../test/benchmark_edabk.py). Lấy trung bình bốn clip cho `full_90f` và giữ riêng kết quả Class F. Để chạy lại hai tập tự nhiên trên Cloud, dùng workflow `benchmark-full90f.yml` tại `f49d198` với `modes=fast`, `configs=1x1,2x1-lf0,2x2-lf0`, `qps=22,27,32,37`, `presets=medium,slow`, `enable_stats=true` và anchor mặc định.
