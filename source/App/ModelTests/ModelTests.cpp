@@ -356,7 +356,15 @@ void testCabacEstimatorAndResetBits()
 void testBinEncoderVlcAndNalRoundtrip()
 {
   OutputBitstream bs;
-  BinEncoder      enc;
+  bs.write(0x12345678u, 32u);
+  bs.write(0xau, 4u);
+  bs.write(0x12345678u, 32u);
+  bs.writeAlignZero();
+  const std::vector<uint8_t> expectedBytes{ 0x12, 0x34, 0x56, 0x78, 0xa1, 0x23, 0x45, 0x67, 0x80 };
+  TEST_CHECK(bs.getByteStream() == expectedBytes);
+  bs.clear();
+
+  BinEncoder enc;
   enc.init(&bs);
   enc.getCtx().init(I_SLICE, 32);
   enc.start();
@@ -758,10 +766,22 @@ void testEncLibInitReleaseValidation()
   expectRejected([](EncCfg& c) { c.quadtreeTUMaxDepthInter = 6; });
   expectRejected([](EncCfg& c) { c.log2MaxTransformSkipBlockSize = 3; });
   expectRejected([](EncCfg& c) { c.mode = static_cast<EncMode>(99); });
+  expectRejected([](EncCfg& c) { c.mode = EncMode::Fast; c.fastRmdMode = static_cast<FastRmdMode>(2); });
+  expectRejected([](EncCfg& c) { c.level = "1"; c.sourceWidth = 512; c.sourceHeight = 256; c.frameRate = 1; });
+  expectRejected([](EncCfg& c) { c.level = "1.0"; c.sourceWidth = 576; c.frameRate = 15; });
+  expectRejected([](EncCfg& c) { c.level = "1"; c.sourceWidth = c.sourceHeight = 192; c.frameRate = 16; });
+  expectRejected([](EncCfg& c) { c.level = "8.5"; });
   expectRejected([](EncCfg& c) { c.level = "garbage"; });
   expectRejected([](EncCfg& c) { c.level = ""; });
   expectRejected([](EncCfg& c) { c.tmvpModeId = -1; });
   expectRejected([](EncCfg& c) { c.tmvpModeId = 3; });
+
+  EncCfg levelOne = makeValidCfg();
+  levelOne.level = "1";
+  levelOne.sourceWidth = levelOne.sourceHeight = 192;
+  levelOne.frameRate = 15;
+  std::string levelError;
+  TEST_CHECK(validateEncCfg(levelOne, levelError));
 
   for (const char* validLvl : { "none", "NONE", "0", "4.1", "5.1" })
   {

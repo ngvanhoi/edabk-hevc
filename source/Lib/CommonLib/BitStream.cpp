@@ -37,7 +37,7 @@ void OutputBitstream::write(UInt uiBits, UInt uiNumberOfBits)
   }
 
   const UInt topword   = (uiNumberOfBits - nextNumHeldBits) & ~7u;
-  const UInt writeBits = (static_cast<UInt>(m_heldBits) << topword) | (uiBits >> nextNumHeldBits);
+  const UInt writeBits = (static_cast<UInt64>(m_heldBits) << topword) | (uiBits >> nextNumHeldBits);
 
   switch (numTotalBits >> 3)
   {

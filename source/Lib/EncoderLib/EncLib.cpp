@@ -49,48 +49,54 @@ Profile::Name parseProfileName(const std::string& name)
   return Profile::MAIN;
 }
 
-bool tryParseLevelName(const std::string& name, Level::Name& out)
+struct MainLevel
 {
-  std::string lowerName = name;
-  for (char& ch : lowerName)
+  const char* name;
+  Level::Name idc;
+  UInt64      maxLumaPs;
+  UInt64      maxLumaSr;
+};
+
+const MainLevel* findMainLevel(std::string name)
+{
+  // HEVC Annex A, HM 20.0 mainLevelTierInfo. Level 8.5 is unavailable for Main.
+  static constexpr MainLevel levels[] = {
+    { "none", Level::NONE,            0,          0 },
+    { "1",    Level::LEVEL1,      36864,     552960 },
+    { "2",    Level::LEVEL2,     122880,    3686400 },
+    { "2.1",  Level::LEVEL2_1,   245760,    7372800 },
+    { "3",    Level::LEVEL3,     552960,   16588800 },
+    { "3.1",  Level::LEVEL3_1,   983040,   33177600 },
+    { "4",    Level::LEVEL4,    2228224,   66846720 },
+    { "4.1",  Level::LEVEL4_1,  2228224,  133693440 },
+    { "5",    Level::LEVEL5,    8912896,  267386880 },
+    { "5.1",  Level::LEVEL5_1,  8912896,  534773760 },
+    { "5.2",  Level::LEVEL5_2,  8912896, 1069547520 },
+    { "6",    Level::LEVEL6,   35651584, 1069547520 },
+    { "6.1",  Level::LEVEL6_1, 35651584, 2139095040 },
+    { "6.2",  Level::LEVEL6_2, 35651584, 4278190080 },
+    { "6.3",  Level::LEVEL6_3, 80216064, 4812963840 },
+  };
+  for (char& ch : name)
   {
     ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
   }
-  if (lowerName == "none" || lowerName == "0")
+  if (name == "0")
   {
-    out = Level::NONE;
-    return true;
+    name = "none";
   }
-  struct MapEntry
+  if (name.size() == 3 && name.substr(1) == ".0" && name[0] >= '1' && name[0] <= '6')
   {
-    const char* key;
-    Level::Name val;
-  };
-  static const MapEntry table[] = {
-    { "1", Level::LEVEL1 },     { "1.0", Level::LEVEL1 },   { "2", Level::LEVEL2 },
-    { "2.0", Level::LEVEL2 },   { "2.1", Level::LEVEL2_1 }, { "3", Level::LEVEL3 },
-    { "3.0", Level::LEVEL3 },   { "3.1", Level::LEVEL3_1 }, { "4", Level::LEVEL4 },
-    { "4.0", Level::LEVEL4 },   { "4.1", Level::LEVEL4_1 }, { "5", Level::LEVEL5 },
-    { "5.0", Level::LEVEL5 },   { "5.1", Level::LEVEL5_1 }, { "5.2", Level::LEVEL5_2 },
-    { "6", Level::LEVEL6 },     { "6.0", Level::LEVEL6 },   { "6.1", Level::LEVEL6_1 },
-    { "6.2", Level::LEVEL6_2 }, { "6.3", Level::LEVEL6_3 }, { "8.5", Level::LEVEL8_5 },
-  };
-  for (const auto& e : table)
+    name.resize(1);
+  }
+  for (const auto& level : levels)
   {
-    if (lowerName == e.key)
+    if (name == level.name)
     {
-      out = e.val;
-      return true;
+      return &level;
     }
   }
-  return false;
-}
-
-Level::Name parseLevelName(const std::string& name)
-{
-  Level::Name out = Level::NONE;
-  (void)tryParseLevelName(name, out);
-  return out;
+  return nullptr;
 }
 
 void copyFrameToOrgPlanes(const std::array<CPelBuf, MAX_NUM_COMPONENT>& src, Picture& pic)
@@ -201,7 +207,7 @@ void populateSequenceAndPictureParams(const EncCfg&   cfg,
   sps.ptl.profileSpace              = 0u;
   sps.ptl.tierFlag                  = Level::MAIN;
   sps.ptl.profileIdc                = parseProfileName(cfg.profile);
-  sps.ptl.levelIdc                  = parseLevelName(cfg.level);
+  sps.ptl.levelIdc                  = findMainLevel(cfg.level)->idc;
   sps.ptl.progressiveSourceFlag     = false;
   sps.ptl.interlacedSourceFlag      = false;
   sps.ptl.nonPackedConstraintFlag   = false;
@@ -404,6 +410,11 @@ bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
     errMsg = "Unsupported EncMode";
     return false;
   }
+  if (cfg.mode == EncMode::Fast && cfg.fastRmdMode != FastRmdMode::Full35 && cfg.fastRmdMode != FastRmdMode::Gradient10)
+  {
+    errMsg = "Unsupported FastRmdMode";
+    return false;
+  }
   if (cfg.sourceWidth <= 0 || cfg.sourceHeight <= 0)
   {
     errMsg = "SourceWidth and SourceHeight must be > 0";
@@ -465,11 +476,22 @@ bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
     errMsg = "EncLib currently supports Profile=main only (got '" + cfg.profile + "')";
     return false;
   }
-  Level::Name parsedLevel = Level::NONE;
-  if (!tryParseLevelName(cfg.level, parsedLevel))
+  const MainLevel* level = findMainLevel(cfg.level);
+  if (!level)
   {
-    errMsg = "Unsupported Level '" + cfg.level + "'";
+    errMsg = "Unsupported Level '" + cfg.level + "' for Main profile";
     return false;
+  }
+  if (level->idc != Level::NONE)
+  {
+    const UInt64 w = cfg.sourceWidth;
+    const UInt64 h = cfg.sourceHeight;
+    if (w * h > level->maxLumaPs || w * w > 8 * level->maxLumaPs || h * h > 8 * level->maxLumaPs ||
+        w * h > level->maxLumaSr / cfg.frameRate)
+    {
+      errMsg = "Coded picture size or frame rate exceeds Level " + cfg.level;
+      return false;
+    }
   }
   if (cfg.tmvpModeId < 0 || cfg.tmvpModeId > 2)
   {

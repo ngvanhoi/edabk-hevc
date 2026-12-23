@@ -329,6 +329,14 @@ def main() -> int:
             add_result(case_id + "-absent", "BASE", "No output created on alias", not target.exists(),
                        "absent", "created" if target.exists() else "absent")
 
+        target = make_case_dir("BASE-14") / "new-output"
+        link = target.with_name("link")
+        link.symlink_to(target.name)
+        run_std_case("BASE-14", "BASE", "Dangling output link aliases a new file", [],
+                     expect_rc_zero=False, custom_b=target, custom_o=link)
+        add_result("BASE-14-absent", "BASE", "No output created on alias", not target.exists(),
+                   "absent", "created" if target.exists() else "absent")
+
         if Path("/dev/full").exists():
             run_std_case("BASE-06", "BASE", "Bitstream write failure to /dev/full returns rc!=0", [], expect_rc_zero=False, in_file=yuv_64_1f, custom_b="/dev/full")
         else:
@@ -593,6 +601,10 @@ def main() -> int:
         run_std_case("MODE-03", "MODE", "66x66 --mode=fast --ConformanceWindowMode=1 encodes & HM decodes exact recon", ["--mode=fast", "--ConformanceWindowMode=1"], expect_rc_zero=True, w=66, h=66, in_file=yuv_66_1f, verify_hm=True)
         run_std_case("MODE-04", "MODE", "64x64 --mode=fast --MaxPartitionDepth=3 encodes & HM decodes exact recon", ["--mode=fast", "--MaxPartitionDepth=3"], expect_rc_zero=True, verify_hm=True)
         run_std_case("MODE-05", "MODE", "64x64 --mode=fast --QuadtreeTULog2MaxSize=3 encodes & HM decodes exact recon", ["--mode=fast", "--QuadtreeTULog2MaxSize=3"], expect_rc_zero=True, verify_hm=True)
+        _, _, _, warning = run_std_case("MODE-RDOQ", "MODE", "Fast uses fixed RDOQ",
+                                        ["--mode=fast", "--RDOQ=0", "--RDOQTS=0"], verify_hm=True)
+        add_result("MODE-RDOQ-warning", "MODE", "Fast reports ignored RDOQ options",
+                   "always uses integer RDOQ" in warning, "RDOQ warning", warning.strip())
         run_std_case("MODE-06", "MODE", "--mode=invalid rejected cleanly", ["--mode=invalid"], expect_rc_zero=False, expect_err_substr="mode")
 
         # Texture only in the top-left luma CTU triggers local offsets rejected at picture level.

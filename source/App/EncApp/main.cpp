@@ -65,6 +65,11 @@ bool canOpenOutputPath(const std::string& path)
   }
   std::error_code             ec;
   const std::filesystem::path fsPath(path);
+  // Two distinct names can still create the same target through a dangling symlink.
+  if (std::filesystem::is_symlink(fsPath, ec) && !std::filesystem::exists(fsPath, ec))
+  {
+    return false;
+  }
   if (std::filesystem::is_directory(fsPath, ec))
   {
     return false;
@@ -108,6 +113,11 @@ int main(int argc, char* argv[])
   {
     printUsage(argv[0]);
     return 0;
+  }
+
+  if (opts.enc.mode == EncMode::Fast && (!opts.enc.useRDOQ || !opts.enc.useRDOQTS))
+  {
+    std::cerr << "Warning: --mode=fast always uses integer RDOQ. RDOQ and RDOQTS only control --mode=exact.\n";
   }
 
   const bool writeRecon = !opts.reconFile.empty();
