@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-Exhaustive CLI & I/O Regression Suite for edabk-hevc (189 cases).
+Exhaustive CLI & I/O Regression Suite for edabk-hevc.
 
 Covers:
-  - BASE (11): path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
-  - CLI  (36): help, missing values, unknown flags, syntax/types, int wraparound, nan/inf doubles
-  - CFG  (16): .cfg parsing, malformed lines, directory rejection, duplicate keys, precedence, out-of-scope rejection
-  - VAL  (42): domain bounds, interdependent CU/TU geometry, FrameRate, DBF offsets, SAO rates, Level, TMVPMode, overflow
-  - IO   (18): missing/empty/truncated YUV, FrameSkip, output preservation, read-only output, /dev/full, aliases
-  - DIM  (11): 4:2:0 even/padding/CTU/MinCU boundary dimensions
-  - MODE (6) : --mode=exact|fast validation and TAppDecoder bit-exact recon check
-  - TILE (25): Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
-  - FAST (24): --mode=fast multi-level SIZE_NxN RQT matrix, tool flags, QP extremes, multi-frame reuse
+  - BASE: path aliasing (direct/symlink/hardlink), /dev/full, odd 4:2:0 dims, valid controls
+  - CLI: help, missing values, unknown flags, syntax/types, int wraparound, nan/inf doubles
+  - CFG: .cfg parsing, malformed lines, directory rejection, duplicate keys, precedence, out-of-scope rejection
+  - VAL: domain bounds, interdependent CU/TU geometry, FrameRate, DBF offsets, SAO rates, Level, TMVPMode, overflow
+  - IO: missing/empty/truncated YUV, FrameSkip, output preservation, read-only output, /dev/full, aliases
+  - DIM: 4:2:0 even/padding/CTU/MinCU boundary dimensions
+  - MODE: --mode=exact|fast validation and TAppDecoder bit-exact recon check
+  - TILE: Tiles (uniform/non-uniform), WPP, Multi-Slice (Exact & Fast + HM decode) & invalid combos
+  - FAST: --mode=fast multi-level SIZE_NxN RQT matrix, tool flags, QP extremes, multi-frame reuse
 """
 
 import argparse
@@ -100,7 +100,7 @@ def verify_hm_decode(hm_dec: str, case_dir: Path, bs_path: Path, recon_path: Pat
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run 189-case CLI & I/O regression suite for edabk-hevc.")
+    parser = argparse.ArgumentParser(description="Run CLI & I/O regression suite for edabk-hevc.")
     parser.add_argument("--encoder", default=str(EDABK_ROOT / "build/bin/EncApp"))
     parser.add_argument("--hm-decoder", default=find_default_hm_decoder())
     parser.add_argument("--no-hm-decoder", action="store_true", help="Skip external HM decoder verification")

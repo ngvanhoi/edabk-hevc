@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Extended HM Bit-Exact Parity Matrix for edabk-hevc (~219 cases).
+Extended HM Bit-Exact Parity Matrix for edabk-hevc.
 
 Compares standalone EncApp byte-for-byte (str.bin, rec.yuv, and TAppDecoderStatic decode)
 against an external HM reference encoder across:
@@ -8,7 +8,7 @@ against an external HM reference encoder across:
   - CU/TU geometry matrix (56 cases): MaxPartitionDepth 1..4, QuadtreeTULog2Min/MaxSize, TUMaxDepthIntra
   - Pruned 8-flag coding tool Cartesian product (96 cases): RDOQ, RDOQTS, TransformSkip,
     TransformSkipFast, SignHideFlag, SAO, SAOLcuBoundary, Deblocking (LoopFilterDisable)
-  - Edge & stress cases (15 cases): non-64 dims w/ ConfWin=1, DR=0/1/2, ReWriteParamSetsFlag=0,
+  - Edge & stress cases: non-64 dims w/ ConfWin=1, DR=0/1/2, ReWriteParamSetsFlag=0,
     StrongIntraSmoothing=0, LoopFilterOffsetInPPS=0, Beta/Tc offsets, TestSAODisableAtPictureLevel=1,
     FastUDIUseMPMEnabled=0, CabacZeroWordPadding=0, 17-frame POC progression, Depth=3 + TS + SAO.
 
@@ -125,30 +125,33 @@ def run_parity_case(spec, work: Path, ed_enc: str, hm_enc: str, hm_dec: str, cfg
 
     status = "PASS"
     reason = "bit-exact str.bin, rec.yuv & HM decode"
-    if rc_hm != 0:
-        if expected_hm_reject:
-            status = "EXPECTED_HM_REJECT"
-            reason = f"ed_rc={rc_ed}, hm_rc={rc_hm} (documented HM rejection)"
-        else:
-            status = "FAIL"
-            reason = f"unexpected HM error hm_rc={rc_hm}, ed_rc={rc_ed}: {(err_hm or out_hm).strip()[-180:]}"
-    elif rc_ed != 0:
+    documented_reject = (expected_hm_reject and rc_hm != 0 and
+                         "Intra period must be larger than GOP size for periodic IDR pictures" in out_hm + err_hm)
+    if rc_ed != 0:
         status = "FAIL"
         reason = f"EncApp failed rc={rc_ed}: {err_ed.strip()}"
+    elif rc_hm != 0 and not documented_reject:
+        status = "FAIL"
+        reason = f"unexpected HM error hm_rc={rc_hm}: {(err_hm or out_hm).strip()[-180:]}"
     else:
         rc_dec, out_dec, err_dec = run_cmd([hm_dec, "-b", ed_bin, "-o", dec_rec], d)
         if rc_dec != 0:
             status = "FAIL"
             reason = f"HM decoder failed rc={rc_dec}: {(err_dec or out_dec).strip()}"
+        elif sha256_file(ed_rec) != sha256_file(dec_rec):
+            status = "FAIL"
+            reason = "EncApp reconstruction differs from HM decoder"
+        elif documented_reject:
+            status = "EXPECTED_HM_REJECT"
+            reason = "HM rejects periodic IDR with IntraPeriod=1. EncApp reconstruction matches HM decode."
         else:
             ed_b_sha = sha256_file(ed_bin)
             hm_b_sha = sha256_file(hm_bin)
             ed_r_sha = sha256_file(ed_rec)
             hm_r_sha = sha256_file(hm_rec)
-            dec_r_sha = sha256_file(dec_rec)
-            if ed_b_sha != hm_b_sha or ed_r_sha != hm_r_sha or ed_r_sha != dec_r_sha:
+            if ed_b_sha != hm_b_sha or ed_r_sha != hm_r_sha:
                 status = "FAIL"
-                reason = f"MISMATCH bin={ed_b_sha == hm_b_sha} rec={ed_r_sha == hm_r_sha} dec={ed_r_sha == dec_r_sha}"
+                reason = f"MISMATCH bin={ed_b_sha == hm_b_sha} rec={ed_r_sha == hm_r_sha} dec=True"
 
     return {
         "id": cid,

@@ -1,4 +1,4 @@
-cmake_minimum_required( VERSION 3.10 FATAL_ERROR )
+cmake_minimum_required( VERSION 3.13 FATAL_ERROR )
 project( EDABK_HEVC LANGUAGES CXX )
 
 find_program( CCACHE_FOUND ccache )
@@ -49,17 +49,16 @@ endif()
 add_subdirectory( "source/Lib/CommonLib" )
 add_subdirectory( "source/Lib/EncoderLib" )
 add_subdirectory( "source/App/EncApp" )
-add_subdirectory( "source/App/ModelTests" )
 
-enable_testing()
-add_test( NAME ModelTests COMMAND ModelTests )
-
-find_package( Python3 COMPONENTS Interpreter QUIET )
-if( Python3_Interpreter_FOUND )
+include( CTest )
+if( BUILD_TESTING )
+  find_package( Python3 3.10 COMPONENTS Interpreter REQUIRED )
+  add_subdirectory( "source/App/ModelTests" )
+  add_test( NAME ModelTests COMMAND ModelTests )
   add_test(
     NAME CliIoRegression
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/test_cli_io.py"
-            --encoder $<TARGET_FILE:EncApp>
+            --encoder $<TARGET_FILE:EncApp> --require-hm-decoder
   )
   add_test(
     NAME BenchmarkUtilsTest

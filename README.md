@@ -26,6 +26,11 @@ See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) for the system specification (`
 
 ## Build and test
 
+Use CMake 3.13+ and a C++17 compiler. Tests require Python 3.10+ and HM 20.0.
+Set `HM_DECODER` to the absolute path of `TAppDecoderStatic` if HM is outside the
+sibling `HM/bin` or `HEVC_reference_software/bin` directory. Use `-DBUILD_TESTING=OFF`
+to build the encoder alone.
+
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
