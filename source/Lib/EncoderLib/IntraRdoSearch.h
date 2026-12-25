@@ -36,6 +36,7 @@ public:
   static constexpr uint32_t kMaxRqtNodesPerCtu = 341u;
   static constexpr uint32_t kCtuLumaPels       = IntraPreAnalysis::kCtuLumaPels;
   static constexpr uint32_t kCtuChromaPels     = kCtuLumaPels >> 2;
+  static constexpr uint32_t kMaxTuPels         = static_cast<uint32_t>(MAX_TU_SIZE * MAX_TU_SIZE);
   static constexpr uint32_t kStreamCanvasW_Y   = 1u + 2u * MAX_CU_SIZE;
   static constexpr uint32_t kStreamCanvasH_Y   = 1u + MAX_CU_SIZE;
   static constexpr uint32_t kStreamCanvasW_C   = 1u + MAX_CU_SIZE;
@@ -43,12 +44,50 @@ public:
   static constexpr uint32_t kMaxGradientRmdCandidates = 10u;
   using CtuPreAnalysisTable = IntraPreAnalysis::CtuPreAnalysisTable;
 
+  struct YuvView
+  {
+    Pel*     y         = nullptr;
+    Pel*     cb        = nullptr;
+    Pel*     cr        = nullptr;
+    uint32_t lumaWidth = 0;
+
+    PelBuf planeBuf(ComponentID comp) const
+    {
+      const uint32_t w = (comp == COMPONENT_Y) ? lumaWidth : (lumaWidth >> 1);
+      Pel*           p = (comp == COMPONENT_Y) ? y : ((comp == COMPONENT_Cb) ? cb : cr);
+      return PelBuf(p, static_cast<ptrdiff_t>(w), w, w);
+    }
+
+    PelBuf subPlaneBuf(ComponentID comp, const Area& lumaSubArea) const
+    {
+      const uint32_t shift = (comp == COMPONENT_Y) ? 0u : 1u;
+      return planeBuf(comp).subBuf(static_cast<uint32_t>(lumaSubArea.x) >> shift,
+                                   static_cast<uint32_t>(lumaSubArea.y) >> shift,
+                                   lumaSubArea.width >> shift,
+                                   lumaSubArea.height >> shift);
+    }
+  };
+
+  struct CoeffView
+  {
+    TCoeff* y  = nullptr;
+    TCoeff* cb = nullptr;
+    TCoeff* cr = nullptr;
+
+    TCoeff* data(ComponentID comp) const
+    {
+      return (comp == COMPONENT_Y) ? y : ((comp == COMPONENT_Cb) ? cb : cr);
+    }
+  };
+
   struct YuvBlock
   {
     std::array<Pel, kCtuLumaPels>   y{};
     std::array<Pel, kCtuChromaPels> cb{};
     std::array<Pel, kCtuChromaPels> cr{};
     uint32_t                        lumaWidth = 0;
+
+    operator YuvView() { return { y.data(), cb.data(), cr.data(), lumaWidth }; }
 
     PelBuf planeBuf(ComponentID comp)
     {
@@ -119,7 +158,7 @@ public:
   };
 
   Trial evaluate(Picture& pic, const Slice& slice, UInt ctuRsAddr, const Area& cuArea,
-                 uint32_t depth, PartSize partSize, YuvBlock& rec);
+                 uint32_t depth, PartSize partSize, YuvView rec);
 
   /// Builds the Gradient10 RMD candidate list with strict MPM-independent angular quota:
   /// Planar(0), DC(1), fixed kMaxGradientAngularCandidates angular modes, then unique valid
@@ -133,12 +172,12 @@ private:
 
   void estIntraPredLuma(Picture&     pic,
                         const Slice& slice,
-                        YuvBlock&    rec,
+                        YuvView      rec,
                         Distortion&  outDistY);
 
   void estIntraPredChroma(Picture&     pic,
                           const Slice& slice,
-                          YuvBlock&    rec,
+                          YuvView      rec,
                           Distortion&  outDistC);
 
   void intraCodingTuBlock(Picture&     pic,
@@ -180,11 +219,12 @@ private:
   IntraPreAnalysis&      m_pre;
   IntraPredictionScratch& m_scratch;
 
-  std::array<std::array<Pel, kCtuLumaPels>, MAX_NUM_COMPONENT> m_sharedPredTs{};
-  std::array<Pel, kCtuLumaPels>                       m_scratchResi{};
-  std::array<Pel, kCtuLumaPels>                       m_scratchReco{};
-  std::array<Pel, kCtuLumaPels>                       m_bestTuReco{};
-  std::array<TCoeff, kCtuLumaPels>                    m_bestTuCoeff{};
+  // Single-TU scratch buffers (max TU in HEVC is MAX_TU_SIZE = 32 -> 1,024 samples).
+  std::array<Pel, kMaxTuPels>                         m_sharedPredTs{};
+  std::array<Pel, kMaxTuPels>                         m_scratchResi{};
+  std::array<Pel, kMaxTuPels>                         m_scratchReco{};
+  std::array<Pel, kMaxTuPels>                         m_bestTuReco{};
+  std::array<TCoeff, kMaxTuPels>                      m_bestTuCoeff{};
 
   CoeffBlock                                          m_trialCoeffs{};
   std::array<TCoeff, kCtuLumaPels>                    m_bestPuCoeffY{};

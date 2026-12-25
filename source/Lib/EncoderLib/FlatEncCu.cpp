@@ -30,16 +30,69 @@ FlatEncCu::FlatEncCu(TrQuant&               trQuant,
   , m_rdo(trQuant, rateTable, fastRmdMode, m_ctuOrig, m_pre, m_scratch)
 {
   m_ctuOrig.lumaWidth = MAX_CU_SIZE;
+  static constexpr std::array<uint16_t, kMaxCuDepth> kDepthMaxLeaves   = { 64u, 16u, 4u, 1u };
+  static constexpr std::array<uint16_t, kMaxCuDepth> kDepthMaxRqtNodes = { 341u, 85u, 21u, 5u };
+
+  uint32_t lumaOff       = 0u;
+  uint32_t chromaOff     = 0u;
+  uint16_t bestLeafOff   = 0u;
+  uint16_t splitLeafOff  = 0u;
+  uint16_t bestRqtOff    = 0u;
+  uint16_t splitRqtOff   = 0u;
+
   for (uint32_t d = 0; d < kMaxCuDepth; ++d)
   {
-    const uint32_t w        = MAX_CU_SIZE >> d;
-    m_recPoolA[d].lumaWidth = w;
-    m_recPoolB[d].lumaWidth = w;
-    m_bestRec[d]            = &m_recPoolA[d];
-    m_tempRec[d]            = &m_recPoolB[d];
-    m_bestCoeff[d]          = &m_coeffPoolA[d];
-    m_splitCoeff[d]         = &m_coeffPoolB[d];
+    const uint32_t w          = static_cast<uint32_t>(MAX_CU_SIZE) >> d;
+    const uint32_t lumaPels   = w * w;
+    const uint32_t chromaPels = lumaPels >> 2;
+
+    m_bestRec[d] = { m_recStorageA.y.data() + lumaOff,
+                     m_recStorageA.cb.data() + chromaOff,
+                     m_recStorageA.cr.data() + chromaOff,
+                     w };
+    m_tempRec[d] = { m_recStorageB.y.data() + lumaOff,
+                     m_recStorageB.cb.data() + chromaOff,
+                     m_recStorageB.cr.data() + chromaOff,
+                     w };
+
+    m_bestCoeff[d] = { m_bestCoeffY.data() + lumaOff,
+                       m_bestCoeffCb.data() + chromaOff,
+                       m_bestCoeffCr.data() + chromaOff };
+    if (d + 1u < kMaxCuDepth)
+    {
+      m_splitCoeff[d] = { m_splitCoeffY.data() + lumaOff,
+                          m_splitCoeffCb.data() + chromaOff,
+                          m_splitCoeffCr.data() + chromaOff };
+    }
+    else
+    {
+      m_splitCoeff[d] = {};
+    }
+
+    CuStackFrame& sf = m_stack[d];
+    sf.bestLeafCap   = kDepthMaxLeaves[d];
+    sf.bestRqtCap    = kDepthMaxRqtNodes[d];
+    sf.bestLeaves    = m_bestLeavesStorage.data() + bestLeafOff;
+    sf.bestRqtPool   = m_bestRqtStorage.data() + bestRqtOff;
+    bestLeafOff      = static_cast<uint16_t>(bestLeafOff + sf.bestLeafCap);
+    bestRqtOff       = static_cast<uint16_t>(bestRqtOff + sf.bestRqtCap);
+
+    if (d + 1u < kMaxCuDepth)
+    {
+      sf.splitLeafCap = kDepthMaxLeaves[d];
+      sf.splitRqtCap  = kDepthMaxRqtNodes[d];
+      sf.splitLeaves  = m_splitLeavesStorage.data() + splitLeafOff;
+      sf.splitRqtPool = m_splitRqtStorage.data() + splitRqtOff;
+      splitLeafOff    = static_cast<uint16_t>(splitLeafOff + sf.splitLeafCap);
+      splitRqtOff     = static_cast<uint16_t>(splitRqtOff + sf.splitRqtCap);
+    }
+
+    lumaOff   += lumaPels;
+    chromaOff += chromaPels;
   }
+  assert(lumaOff == kPackedLumaPelsAll && chromaOff == kPackedChromaPelsAll);
+  assert(bestLeafOff == kPackedBestLeaves && splitLeafOff == kPackedSplitLeaves);
+  assert(bestRqtOff == kPackedBestRqtNodes && splitRqtOff == kPackedSplitRqtNodes);
   m_publishCu.rqt.nodes.reserve(kMaxRqtNodesPerCtu);
 }
 
@@ -89,6 +142,7 @@ void FlatEncCu::loadCtuOrigFromOrgFrame(ChromaFormat                            
 
 void FlatEncCu::addSplitFlagFracBits(const Picture& pic,
                                       const Slice&   slice,
+                                      UInt           ctuRsAddr,
                                       const Area&    cuArea,
                                       uint32_t       depth,
                                       bool           splitFlag,
@@ -97,8 +151,6 @@ void FlatEncCu::addSplitFlagFracBits(const Picture& pic,
   const UInt maxDiff = slice.sps.log2DiffMaxMinCodingBlockSize;
   if (depth < maxDiff)
   {
-    const UInt ctuRsAddr = (static_cast<UInt>(cuArea.y) / pic.ctuHeight) * pic.widthInCtus +
-                           (static_cast<UInt>(cuArea.x) / pic.ctuWidth);
     const UInt ctx = querySplitFlagContext(pic.pcs,
                                            cuArea.pos(),
                                            static_cast<uint8_t>(depth),
@@ -118,7 +170,7 @@ void FlatEncCu::checkIntraMode(Picture&      pic,
 {
   const Area& cuArea = frame.cuArea;
 
-  const auto     trial     = m_rdo.evaluate(pic, slice, ctuRsAddr, cuArea, depth, partSize, *m_tempRec[depth]);
+  const auto     trial     = m_rdo.evaluate(pic, slice, ctuRsAddr, cuArea, depth, partSize, m_tempRec[depth]);
   const auto&    cu        = trial.cu;
   const uint64_t totalCost = FixedPointRdCost::calcRdCostFracBitsQ16(trial.fracBits, trial.dist, cu.qp);
 
@@ -131,12 +183,12 @@ void FlatEncCu::checkIntraMode(Picture&      pic,
 
     const size_t lumaSamples   = cuArea.size().area();
     const size_t chromaSamples = lumaToChroma420(cuArea.size()).area();
-    std::memcpy(m_bestCoeff[depth]->y.data(), trial.coeffs.y.data(), lumaSamples * sizeof(TCoeff));
-    std::memcpy(m_bestCoeff[depth]->cb.data(), trial.coeffs.cb.data(), chromaSamples * sizeof(TCoeff));
-    std::memcpy(m_bestCoeff[depth]->cr.data(), trial.coeffs.cr.data(), chromaSamples * sizeof(TCoeff));
+    std::memcpy(m_bestCoeff[depth].y, trial.coeffs.y.data(), lumaSamples * sizeof(TCoeff));
+    std::memcpy(m_bestCoeff[depth].cb, trial.coeffs.cb.data(), chromaSamples * sizeof(TCoeff));
+    std::memcpy(m_bestCoeff[depth].cr, trial.coeffs.cr.data(), chromaSamples * sizeof(TCoeff));
 
     const uint16_t numRqtNodes = static_cast<uint16_t>(cu.rqt.nodes.size());
-    assert(numRqtNodes <= kMaxRqtNodesPerCtu);
+    assert(numRqtNodes <= frame.bestRqtCap);
     for (uint16_t i = 0; i < numRqtNodes; ++i)
     {
       frame.bestRqtPool[i] = cu.rqt.nodes[i];
@@ -206,7 +258,7 @@ void FlatEncCu::publishFinalCtuToPcs(Picture&            pic,
                                       uint32_t            ctuRsAddr,
                                       const Area&         ctuArea,
                                       const CuStackFrame& rootFrame,
-                                      const CoeffBlock&   ctuCoeffs)
+                                      CoeffView           ctuCoeffs)
 {
   PictureCodingStructure& pcs     = pic.pcs;
   const Position          ctuOrig = pcs.ctuOrigin(ctuRsAddr);
@@ -359,7 +411,7 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
 
         if (f.bestCost != FixedPointRdCost::kMaxCost)
         {
-          addSplitFlagFracBits(pic, slice, f.cuArea, d, false, f.bestFracBits);
+          addSplitFlagFracBits(pic, slice, ctuRsAddr, f.cuArea, d, false, f.bestFracBits);
           f.bestCost      = FixedPointRdCost::calcRdCostFracBitsQ16(f.bestFracBits, f.bestDist, slice.sliceQp);
           f.parentAllZero = bestAllZero;
         }
@@ -397,7 +449,7 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
     {
       if (!f.isBoundary)
       {
-        addSplitFlagFracBits(pic, slice, f.cuArea, d, true, f.splitFracBits);
+        addSplitFlagFracBits(pic, slice, ctuRsAddr, f.cuArea, d, true, f.splitFracBits);
       }
       const uint64_t splitCost = FixedPointRdCost::calcRdCostFracBitsQ16(f.splitFracBits, f.splitDist, slice.sliceQp);
 
@@ -410,6 +462,7 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
         std::swap(m_bestRec[d], m_tempRec[d]);
         std::swap(m_bestCoeff[d], m_splitCoeff[d]);
 
+        assert(f.splitLeafCount <= f.bestLeafCap && f.splitRqtCount <= f.bestRqtCap);
         f.bestLeafCount = f.splitLeafCount;
         for (uint16_t i = 0; i < f.splitLeafCount; ++i)
         {
@@ -432,14 +485,14 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
         for (UInt c = 0; c < numComps; ++c)
         {
           const ComponentID comp = ComponentID(c);
-          m_rdo.targetRecSubBuf(pic, comp, lumaToComponent420(clipped, comp)).copyFrom(m_bestRec[d]->subPlaneBuf(comp, localArea));
+          m_rdo.targetRecSubBuf(pic, comp, lumaToComponent420(clipped, comp)).copyFrom(m_bestRec[d].subPlaneBuf(comp, localArea));
         }
       }
     }
 
     if (d == 0u)
     {
-      publishFinalCtuToPcs(pic, ctuRsAddr, f.cuArea, f, *m_bestCoeff[0]);
+      publishFinalCtuToPcs(pic, ctuRsAddr, f.cuArea, f, m_bestCoeff[0]);
     }
     else
     {
@@ -452,14 +505,14 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
       const uint32_t partIdx = f.partIdxInParent;
 
       const uint16_t rqtBase = p.splitRqtCount;
-      assert(rqtBase + f.bestRqtCount <= kMaxRqtNodesPerCtu);
+      assert(rqtBase + f.bestRqtCount <= p.splitRqtCap);
       for (uint16_t i = 0; i < f.bestRqtCount; ++i)
       {
         p.splitRqtPool[rqtBase + i] = f.bestRqtPool[i];
       }
       p.splitRqtCount = static_cast<uint16_t>(rqtBase + f.bestRqtCount);
 
-      assert(p.splitLeafCount + f.bestLeafCount <= kMaxLeavesPerCtu);
+      assert(p.splitLeafCount + f.bestLeafCount <= p.splitLeafCap);
       for (uint16_t i = 0; i < f.bestLeafCount; ++i)
       {
         CuLeaf leaf      = f.bestLeaves[i];
@@ -469,12 +522,12 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
 
       const size_t qLumaPels   = f.cuArea.size().area();
       const size_t qChromaPels = lumaToChroma420(f.cuArea.size()).area();
-      std::memcpy(m_splitCoeff[d - 1u]->y.data() + partIdx * qLumaPels,
-                  m_bestCoeff[d]->y.data(), qLumaPels * sizeof(TCoeff));
-      std::memcpy(m_splitCoeff[d - 1u]->cb.data() + partIdx * qChromaPels,
-                  m_bestCoeff[d]->cb.data(), qChromaPels * sizeof(TCoeff));
-      std::memcpy(m_splitCoeff[d - 1u]->cr.data() + partIdx * qChromaPels,
-                  m_bestCoeff[d]->cr.data(), qChromaPels * sizeof(TCoeff));
+      std::memcpy(m_splitCoeff[d - 1u].y + partIdx * qLumaPels,
+                  m_bestCoeff[d].y, qLumaPels * sizeof(TCoeff));
+      std::memcpy(m_splitCoeff[d - 1u].cb + partIdx * qChromaPels,
+                  m_bestCoeff[d].cb, qChromaPels * sizeof(TCoeff));
+      std::memcpy(m_splitCoeff[d - 1u].cr + partIdx * qChromaPels,
+                  m_bestCoeff[d].cr, qChromaPels * sizeof(TCoeff));
 
       const UInt hw = f.cuArea.width;
       const UInt hh = f.cuArea.height;
@@ -482,7 +535,7 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
       for (UInt c = 0; c < MAX_NUM_COMPONENT; ++c)
       {
         const ComponentID comp = ComponentID(c);
-        m_tempRec[d - 1u]->subPlaneBuf(comp, dstLumaArea).copyFrom(m_bestRec[d]->planeBuf(comp));
+        m_tempRec[d - 1u].subPlaneBuf(comp, dstLumaArea).copyFrom(m_bestRec[d].planeBuf(comp));
       }
 
       p.splitFracBits += f.bestFracBits;

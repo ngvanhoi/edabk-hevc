@@ -89,6 +89,15 @@ private:
     Area             ctuLumaArea{};
   };
 
+  struct CtuGridCoord
+  {
+    UInt cx      = 0;
+    UInt cy      = 0;
+    UInt tileCol = 0;
+    UInt tileX0  = 0;
+    UInt tileX1  = 0;
+  };
+
   struct CtuContext
   {
     UInt ctuRsAddr = 0;
@@ -126,20 +135,20 @@ private:
                            const CtuContext& ctx,
                            const FlatEncCu&  flatEncCu);
 
-  void runStage3SaoDecisionAndCabac(Picture&               pic,
-                                    Slice&                 curSlice,
-                                    UInt                   ctuTsAddr,
-                                    const CtuContext&      ctx,
-                                    const FlatEncCu&       flatEncCu,
-                                    EncSlice&              encSlice,
-                                    BinEncoder&            binEncoder,
-                                    const StaticRateTable& rateTable,
-                                    const Bool*            sliceSaoEnabled,
-                                    int64_t                lambdaYQ16,
-                                    int64_t                lambdaCQ16,
-                                    uint32_t               chromaWeightQ12,
-                                    SAOBlkParam&           outCodedSao,
-                                    SAOBlkParam&           outReconSao);
+  void runStage3SaoDecisionAndCabac(Picture&                       pic,
+                                    Slice&                         curSlice,
+                                    UInt                           ctuTsAddr,
+                                    const CtuContext&              ctx,
+                                    const FlatEncCu&               flatEncCu,
+                                    EncSlice&                      encSlice,
+                                    BinEncoder&                    binEncoder,
+                                    const StaticRateTable&         rateTable,
+                                    const Bool*                    sliceSaoEnabled,
+                                    int64_t                        lambdaYQ16,
+                                    const std::array<int64_t, 2>&  lambdaChromaQ16,
+                                    const std::array<uint32_t, 2>& chromaWeightQ12,
+                                    SAOBlkParam&                   outCodedSao,
+                                    SAOBlkParam&                   outReconSao);
 
   void runStage4SaoRecon(const Picture&     pic,
                          const Slice&       curSlice,
@@ -163,6 +172,7 @@ private:
   UInt           m_numTileRows    = 1;
   bool           m_crossTileSeam  = false;
   bool           m_initialized    = false;
+  std::vector<CtuGridCoord> m_ctuGrid;
 
   // Stage 1: pre-DBF Intra neighbor line buffers.
   std::array<std::vector<Pel>, MAX_NUM_COMPONENT> m_intraAboveRow;

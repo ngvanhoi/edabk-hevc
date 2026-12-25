@@ -3647,6 +3647,248 @@ void testIssue31PreAnalysisDecoupling()
   }
 }
 
+void testIssue45SaoDivFreeRamAndDspRdCost()
+{
+  // 1. RAM shrink upper bounds (#45)
+  TEST_CHECK(sizeof(EncSampleAdaptiveOffset::StreamingCompSaoStats) == 288u);
+  TEST_CHECK(sizeof(EncSampleAdaptiveOffset::StreamingCtuSaoStats) == 864u);
+  TEST_CHECK(sizeof(IntraRdoSearch) <= 102400u);
+  TEST_CHECK(sizeof(FlatEncCu) <= 440000u);
+
+  // 2. DSP48E2 27x18 (26u x 17u) invariants & chromaQpOffset weighted SSE accuracy
+  for (Int qp = 0; qp <= 51; ++qp)
+  {
+    TEST_CHECK(FixedPointRdCost::kLambdaMant17[static_cast<size_t>(qp)] > 0u);
+    TEST_CHECK(FixedPointRdCost::kLambdaMant17[static_cast<size_t>(qp)] <= FixedPointRdCost::kDspMaxUnsignedB);
+    TEST_CHECK(FixedPointRdCost::kSqrtLambdaMant17[static_cast<size_t>(qp)] > 0u);
+    TEST_CHECK(FixedPointRdCost::kSqrtLambdaMant17[static_cast<size_t>(qp)] <= FixedPointRdCost::kDspMaxUnsignedB);
+
+    const uint64_t exactLam = FixedPointRdCost::lambdaQ16(qp);
+    const uint64_t dspLam   = FixedPointRdCost::lambdaDspQ16(qp);
+    const uint8_t  lamShift = FixedPointRdCost::kLambdaShift17[static_cast<size_t>(qp)];
+    if (lamShift == 0u)
+    {
+      TEST_CHECK(dspLam == exactLam);
+    }
+    const uint64_t absDiff = (dspLam >= exactLam) ? (dspLam - exactLam) : (exactLam - dspLam);
+    if (lamShift > 0u)
+    {
+      TEST_CHECK(absDiff <= (1ull << (lamShift - 1u)));
+    }
+    // Max relative error across QP 0..51 is 0.00042% (< 1 / 100000)
+    TEST_CHECK(absDiff * 100000ull < exactLam);
+    TEST_CHECK(FixedPointRdCost::mulLambdaQ16Dsp(1u, qp) == dspLam);
+  }
+
+  std::array<Pel, 64> origData{};
+  std::array<Pel, 64> curData{};
+  for (size_t i = 0; i < 64; ++i)
+  {
+    origData[i] = static_cast<Pel>((i * 29u + 11u) & 0xFFu);
+    curData[i]  = static_cast<Pel>((i * 13u + 97u) & 0xFFu);
+  }
+  const CPelBuf  origBuf(origData.data(), 8, 8, 8);
+  const CPelBuf  curBuf(curData.data(), 8, 8, 8);
+  const uint64_t rawSse = RdCost::calcSsd(8, origBuf, curBuf);
+
+  for (Int qp : { 0, 12, 22, 32, 37, 51 })
+  {
+    for (Int qpOff : { -12, -5, -1, 0, 3, 8, 12 })
+    {
+      const Int    qpc    = getScaledChromaQP(qp + qpOff, CHROMA_420);
+      const double weight = std::pow(2.0, static_cast<double>(qp - qpc) / 3.0);
+      RdCost       refRd;
+      BitDepths    bd{};
+      bd.recon[0] = 8;
+      bd.recon[1] = 8;
+      refRd.setLambda(1.0, bd);
+      refRd.setDistortionWeight(COMPONENT_Cb, weight);
+      refRd.setDistortionWeight(COMPONENT_Cr, weight);
+
+      for (ComponentID comp : { COMPONENT_Cb, COMPONENT_Cr })
+      {
+        const Distortion refDist = refRd.calcDistPart(8, curBuf, origBuf, comp);
+        const Distortion fixDist = FixedPointRdCost::calcWeightedSse(8, curBuf, origBuf, comp, qp, qpOff, CHROMA_420);
+        const long long  diff    = static_cast<long long>(fixDist) - static_cast<long long>(refDist);
+        const long long  tol     = static_cast<long long>((rawSse + 8191ull) >> 13) + 1;
+        TEST_CHECK(std::llabs(diff) <= tol);
+      }
+    }
+  }
+
+  // 3. Bit-exact equivalence of division-free 7-step SAO offset derivation vs division-based oracle
+  auto refRoundDiv = [](Int64 num, Int64 den) -> Int
+  {
+    if (num >= 0)
+    {
+      return static_cast<Int>((num * 2 + den) / (den * 2));
+    }
+    return -static_cast<Int>(((-num) * 2 + den) / (den * 2));
+  };
+  auto refDeriveSingleClass = [&](Int typeIdc, int64_t lambdaQ16, uint16_t countU16, int32_t diffS32, Int classOrBand, int64_t& outCost) -> Int
+  {
+    constexpr Int offsetTh = 7;
+    outCost                = lambdaQ16;
+    if (countU16 == 0u)
+    {
+      return 0;
+    }
+    Int q = Clip3(-offsetTh, offsetTh, refRoundDiv(diffS32, countU16));
+    if (typeIdc != SAO_TYPE_BO)
+    {
+      if ((classOrBand == SAO_CLASS_EO_FULL_VALLEY || classOrBand == SAO_CLASS_EO_HALF_VALLEY) && q < 0)
+      {
+        q = 0;
+      }
+      if ((classOrBand == SAO_CLASS_EO_HALF_PEAK || classOrBand == SAO_CLASS_EO_FULL_PEAK) && q > 0)
+      {
+        q = 0;
+      }
+    }
+    Int     iter    = q;
+    Int     outOff  = 0;
+    int64_t minCost = lambdaQ16;
+    while (iter != 0)
+    {
+      Int64 rate = (typeIdc == SAO_TYPE_BO) ? (std::abs(iter) + 2) : (std::abs(iter) + 1);
+      if (std::abs(iter) == offsetTh)
+      {
+        --rate;
+      }
+      const Int64   tempDist = Int64(countU16) * iter * iter - Int64(diffS32) * iter * 2;
+      const int64_t tempCost = tempDist * 65536 + lambdaQ16 * static_cast<int64_t>(rate);
+      if (tempCost < minCost)
+      {
+        minCost = tempCost;
+        outOff  = iter;
+        outCost = tempCost;
+      }
+      iter = (iter > 0) ? (iter - 1) : (iter + 1);
+    }
+    return outOff;
+  };
+
+  BitDepths depths{};
+  depths.recon[0] = 8;
+  depths.recon[1] = 8;
+  const Bool sliceEnabled[MAX_NUM_COMPONENT] = { 1, 1, 1 };
+
+  uint32_t rng = 0x45A0BEEFu;
+  auto nextU32 = [&]() -> uint32_t
+  {
+    rng ^= rng << 13;
+    rng ^= rng >> 17;
+    rng ^= rng << 5;
+    return rng;
+  };
+
+  for (Int qp : { 0, 12, 22, 27, 32, 37, 51 })
+  {
+    StaticRateTable rt;
+    rt.initForIntraQp(qp);
+    const Int qpcCb = getScaledChromaQP(qp - 3, CHROMA_420);
+    const Int qpcCr = getScaledChromaQP(qp + 4, CHROMA_420);
+    const int64_t lamY = static_cast<int64_t>(FixedPointRdCost::lambdaDspQ16(qp));
+    const std::array<int64_t, 2> lamC = {
+      static_cast<int64_t>(FixedPointRdCost::lambdaDspQ16(qpcCb)),
+      static_cast<int64_t>(FixedPointRdCost::lambdaDspQ16(qpcCr)),
+    };
+    const std::array<uint32_t, 2> wC = {
+      FixedPointRdCost::chromaWeightForQpcQ12(qp, qpcCb),
+      FixedPointRdCost::chromaWeightForQpcQ12(qp, qpcCr),
+    };
+
+    for (int trial = 0; trial < 24; ++trial)
+    {
+      EncSampleAdaptiveOffset::StreamingCtuSaoStats stats{};
+      for (Int c = 0; c < MAX_NUM_COMPONENT; ++c)
+      {
+        for (UInt t = 0; t < EncSampleAdaptiveOffset::kNumSaoEoTypes; ++t)
+        {
+          for (UInt s = 0; s < EncSampleAdaptiveOffset::kNumActiveEoClasses; ++s)
+          {
+            const uint16_t cnt = (trial == 0) ? 4096u : static_cast<uint16_t>(nextU32() % 4097u);
+            int32_t        dif = 0;
+            if (cnt > 0u)
+            {
+              if (trial < 8)
+              {
+                // Exact rounding-threshold boundary cases: 2*|diff| == (2*k - 1)*cnt (+0, -1, +1)
+                const int32_t k     = static_cast<int32_t>((trial % 7) + 1);
+                const int32_t edge2 = (2 * k - 1) * static_cast<int32_t>(cnt) + (static_cast<int32_t>(s) - 1);
+                dif                 = (edge2 / 2) * ((s < 2u) ? 1 : -1);
+              }
+              else
+              {
+                const int32_t maxD = static_cast<int32_t>(cnt) * 255;
+                dif                = static_cast<int32_t>(nextU32() % static_cast<uint32_t>(2 * maxD + 1)) - maxD;
+              }
+            }
+            stats[c].eoCount[t][s] = cnt;
+            stats[c].eoDiff[t][s]  = dif;
+          }
+        }
+        for (Int b = 0; b < NUM_SAO_BO_CLASSES; ++b)
+        {
+          const uint16_t cnt = (trial == 1) ? 4096u : static_cast<uint16_t>(nextU32() % 513u);
+          int32_t        dif = 0;
+          if (cnt > 0u)
+          {
+            const int32_t maxD = static_cast<int32_t>(cnt) * 31;
+            dif                = static_cast<int32_t>(nextU32() % static_cast<uint32_t>(2 * maxD + 1)) - maxD;
+          }
+          stats[c].boCount[b] = cnt;
+          stats[c].boDiff[b]  = dif;
+        }
+      }
+
+      SAOBlkParam codedGot, reconGot;
+      EncSampleAdaptiveOffset::decideSingleCtuFixedPoint(
+        CHROMA_420, depths, sliceEnabled, stats, rt, lamY, lamC, wC, nullptr, nullptr, codedGot, reconGot);
+
+      // Verify any chosen NEW mode offsets match the division-based reference oracle identically
+      for (Int c = 0; c < MAX_NUM_COMPONENT; ++c)
+      {
+        const SAOOffset& got = codedGot[c];
+        if (got.modeIdc != SAO_MODE_NEW)
+        {
+          continue;
+        }
+        const int64_t lamComp = (c == COMPONENT_Y) ? lamY : lamC[c - COMPONENT_Cb];
+        if (got.typeIdc == SAO_TYPE_BO)
+        {
+          int64_t costBO[NUM_SAO_BO_CLASSES]{};
+          Int     refOff[NUM_SAO_BO_CLASSES]{};
+          for (Int b = 0; b < NUM_SAO_BO_CLASSES; ++b)
+          {
+            refOff[b] = refDeriveSingleClass(SAO_TYPE_BO, lamComp, stats[c].boCount[b], stats[c].boDiff[b], b, costBO[b]);
+          }
+          for (Int i = 0; i < 4; ++i)
+          {
+            const Int band = (got.typeAuxInfo + i) % NUM_SAO_BO_CLASSES;
+            TEST_CHECK(got.offset[band] == refOff[band]);
+          }
+        }
+        else
+        {
+          constexpr Int slotToClass[4] = {
+            SAO_CLASS_EO_FULL_VALLEY, SAO_CLASS_EO_HALF_VALLEY, SAO_CLASS_EO_HALF_PEAK, SAO_CLASS_EO_FULL_PEAK
+          };
+          int64_t dummy = 0;
+          for (UInt s = 0; s < 4u; ++s)
+          {
+            const Int cls = slotToClass[s];
+            const Int exp = refDeriveSingleClass(got.typeIdc, lamComp, stats[c].eoCount[got.typeIdc][s],
+                                                 stats[c].eoDiff[got.typeIdc][s], cls, dummy);
+            TEST_CHECK(got.offset[cls] == exp);
+          }
+          TEST_CHECK(got.offset[SAO_CLASS_EO_PLAIN] == 0);
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 int main()
@@ -3673,6 +3915,7 @@ int main()
   testFastModeZeroPerCtuHeapAlloc();
   testFastRmdGradientEdgeCases();
   testIssue31PreAnalysisDecoupling();
+  testIssue45SaoDivFreeRamAndDspRdCost();
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   testBenchCountersExactGeometry();
   testBenchCountersCabacAndTileImbalance();

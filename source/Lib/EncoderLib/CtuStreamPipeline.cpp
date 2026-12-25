@@ -288,6 +288,33 @@ void CtuStreamPipeline::init(const SequenceParams& sps, const PictureParams& pps
 #endif
   }
   const size_t totalCtus = static_cast<size_t>(m_widthInCtus) * m_heightInCtus;
+  m_ctuGrid.resize(totalCtus);
+  {
+    std::vector<UInt> colStart(m_numTileCols, 0u);
+    for (UInt c = 1u; c < m_numTileCols; ++c)
+    {
+      colStart[c] = colStart[c - 1u] + colWidths[c - 1u];
+    }
+    UInt rowStart = 0u;
+    for (UInt tr = 0u; tr < m_numTileRows; ++tr)
+    {
+      const UInt rH = rowHeights[tr];
+      for (UInt tc = 0u; tc < m_numTileCols; ++tc)
+      {
+        const UInt cX0 = colStart[tc];
+        const UInt cX1 = cX0 + colWidths[tc];
+        for (UInt dy = 0u; dy < rH; ++dy)
+        {
+          const UInt cy = rowStart + dy;
+          for (UInt cx = cX0; cx < cX1; ++cx)
+          {
+            m_ctuGrid[static_cast<size_t>(cy) * m_widthInCtus + cx] = { cx, cy, tc, cX0, cX1 };
+          }
+        }
+      }
+      rowStart += rH;
+    }
+  }
   m_sliceBs.getFIFO().reserve(
     std::max<size_t>(65536u, totalCtus * kMaxCabacBytesPerCtu8Bit + kSliceHeaderReserveBytes));
 #ifndef NDEBUG
@@ -320,6 +347,7 @@ void CtuStreamPipeline::destroy()
   m_saoTileSeamCols.clear();
   m_substreams.clear();
   m_sliceBs.clear();
+  m_ctuGrid.clear();
 #ifndef NDEBUG
   m_reservedSubstreamCaps.clear();
   m_reservedSliceBsCap = 0u;
@@ -378,16 +406,14 @@ void CtuStreamPipeline::resetFrameLineBuffers()
 CtuStreamPipeline::CtuContext CtuStreamPipeline::makeCtuContext(const Picture& pic, UInt ctuTsAddr) const
 {
   CtuContext ctx;
-  ctx.ctuRsAddr          = pic.ctuTsToRsAddrMap[ctuTsAddr];
-  ctx.cx                 = ctx.ctuRsAddr % m_widthInCtus;
-  ctx.cy                 = ctx.ctuRsAddr / m_widthInCtus;
-  ctx.tileIdx            = pic.tileIdxMap[ctx.ctuRsAddr];
-  ctx.tileCol            = ctx.tileIdx % m_numTileCols;
-  const TileInfo& tile   = pic.tiles[ctx.tileIdx];
-  const UInt      tileX0 = tile.firstCtuRsAddr % m_widthInCtus;
-  const UInt      tileX1 = tileX0 + tile.widthInCtus;
-  ctx.isLeftOfTile       = (ctx.cx == tileX0 && ctx.cx > 0u);
-  ctx.isRightOfTile      = (ctx.cx + 1u == tileX1 && (ctx.cx + 1u) < m_widthInCtus);
+  ctx.ctuRsAddr              = pic.ctuTsToRsAddrMap[ctuTsAddr];
+  const CtuGridCoord& coord  = m_ctuGrid[ctx.ctuRsAddr];
+  ctx.cx                     = coord.cx;
+  ctx.cy                     = coord.cy;
+  ctx.tileIdx                = pic.tileIdxMap[ctx.ctuRsAddr];
+  ctx.tileCol                = coord.tileCol;
+  ctx.isLeftOfTile           = (ctx.cx == coord.tileX0 && ctx.cx > 0u);
+  ctx.isRightOfTile          = (ctx.cx + 1u == coord.tileX1 && (ctx.cx + 1u) < m_widthInCtus);
 
   ctx.ctuX0 = ctx.cx * m_sps.ctuWidth;
   ctx.ctuY0 = ctx.cy * m_sps.ctuHeight;
@@ -858,20 +884,20 @@ void CtuStreamPipeline::runStage2Deblocking(const Picture&    pic,
   }
 }
 
-void CtuStreamPipeline::runStage3SaoDecisionAndCabac(Picture&               pic,
-                                                      Slice&                 curSlice,
-                                                      UInt                   ctuTsAddr,
-                                                      const CtuContext&      ctx,
-                                                      const FlatEncCu&       flatEncCu,
-                                                      EncSlice&              encSlice,
-                                                      BinEncoder&            binEncoder,
-                                                      const StaticRateTable& rateTable,
-                                                      const Bool*            sliceSaoEnabled,
-                                                      int64_t                lambdaYQ16,
-                                                      int64_t                lambdaCQ16,
-                                                      uint32_t               chromaWeightQ12,
-                                                      SAOBlkParam&           outCodedSao,
-                                                      SAOBlkParam&           outReconSao)
+void CtuStreamPipeline::runStage3SaoDecisionAndCabac(Picture&                       pic,
+                                                      Slice&                         curSlice,
+                                                      UInt                           ctuTsAddr,
+                                                      const CtuContext&              ctx,
+                                                      const FlatEncCu&               flatEncCu,
+                                                      EncSlice&                      encSlice,
+                                                      BinEncoder&                    binEncoder,
+                                                      const StaticRateTable&         rateTable,
+                                                      const Bool*                    sliceSaoEnabled,
+                                                      int64_t                        lambdaYQ16,
+                                                      const std::array<int64_t, 2>&  lambdaChromaQ16,
+                                                      const std::array<uint32_t, 2>& chromaWeightQ12,
+                                                      SAOBlkParam&                   outCodedSao,
+                                                      SAOBlkParam&                   outReconSao)
 {
   const UInt numComps = getNumberValidComponents(pic.chromaFormat);
 
@@ -899,7 +925,7 @@ void CtuStreamPipeline::runStage3SaoDecisionAndCabac(Picture&               pic,
     const bool statDeferRight = (ctx.ctuX0 + ctx.ctuW < static_cast<UInt>(pic.picWidth));
     const bool statDeferBelow = (ctx.ctuY0 + ctx.ctuH < static_cast<UInt>(pic.picHeight));
 
-    EncSampleAdaptiveOffset::CtuSaoStats ctuStats{};
+    EncSampleAdaptiveOffset::StreamingCtuSaoStats ctuStats{};
     EncSampleAdaptiveOffset::collectCtuStatsStreaming(pic.chromaFormat,
                                                       curSlice.sps.bitDepths,
                                                       m_cfg.saoLcuBoundary,
@@ -930,7 +956,7 @@ void CtuStreamPipeline::runStage3SaoDecisionAndCabac(Picture&               pic,
                                                          ctuStats,
                                                          rateTable,
                                                          lambdaYQ16,
-                                                         lambdaCQ16,
+                                                         lambdaChromaQ16,
                                                          chromaWeightQ12,
                                                          leftReconPtr,
                                                          aboveReconPtr,
@@ -1313,12 +1339,6 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
     s.setSaoEnabledFlag(CHANNEL_TYPE_CHROMA, m_cfg.useSAO);
   }
 
-  const Int      sliceQp         = pic.slice(0).sliceQp;
-  const Int      chromaQp        = getScaledChromaQP(sliceQp, pic.chromaFormat);
-  const int64_t  lambdaYQ16      = static_cast<int64_t>(FixedPointRdCost::lambdaQ16(sliceQp));
-  const int64_t  lambdaCQ16      = static_cast<int64_t>(FixedPointRdCost::lambdaQ16(chromaQp));
-  const uint32_t chromaWeightQ12 = FixedPointRdCost::chromaWeightQ12(sliceQp);
-
   outTotalBinsInNalUnits    = 0u;
   outTotalBytesInVclNalUnits = 0u;
 
@@ -1329,7 +1349,20 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
       sb.clear();
     }
 
-    Slice& curSlice = pic.slice(sIdx);
+    Slice&         curSlice = pic.slice(sIdx);
+    const Int      sliceQp  = curSlice.sliceQp;
+    const Int      qpcCb    = getScaledChromaQP(sliceQp + curSlice.pps.chromaQpOffset[COMPONENT_Cb], pic.chromaFormat);
+    const Int      qpcCr    = getScaledChromaQP(sliceQp + curSlice.pps.chromaQpOffset[COMPONENT_Cr], pic.chromaFormat);
+    const int64_t  lambdaYQ16 = static_cast<int64_t>(FixedPointRdCost::lambdaDspQ16(sliceQp));
+    const std::array<int64_t, 2> lambdaChromaQ16 = {
+      static_cast<int64_t>(FixedPointRdCost::lambdaDspQ16(qpcCb)),
+      static_cast<int64_t>(FixedPointRdCost::lambdaDspQ16(qpcCr)),
+    };
+    const std::array<uint32_t, 2> chromaWeightQ12 = {
+      FixedPointRdCost::chromaWeightForQpcQ12(sliceQp, qpcCb),
+      FixedPointRdCost::chromaWeightForQpcQ12(sliceQp, qpcCr),
+    };
+
     curSlice.substreamSizes.reserve(m_substreams.size());
     encSlice.beginSliceEncode(pic, sIdx, binEncoder);
 
@@ -1354,7 +1387,7 @@ void CtuStreamPipeline::encodeFrame(Picture&                                    
                                    rateTable,
                                    sliceSaoEnabled,
                                    lambdaYQ16,
-                                   lambdaCQ16,
+                                   lambdaChromaQ16,
                                    chromaWeightQ12,
                                    curCodedSao,
                                    curReconSao);
