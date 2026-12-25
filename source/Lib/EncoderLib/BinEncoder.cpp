@@ -1,4 +1,5 @@
 #include "BinEncoder.h"
+#include "CommonLib/BenchCounters.h"
 
 #include <algorithm>
 #include <cassert>
@@ -84,6 +85,7 @@ UInt BinEncoder::getNumWrittenBits() const
 void BinEncoder::encodeBin(UInt binValue, uint16_t ctxId)
 {
   m_uiBinsCoded += m_binCountIncrement;
+  EDABK_BENCH_INC_CABAC_CTX_BIN();
 
   BinProbModel& ctxModel = (*this)[ctxId];
   const UInt    uiLPS    = ctxModel.getLPS(m_uiRange);
@@ -115,6 +117,7 @@ void BinEncoder::encodeBin(UInt binValue, uint16_t ctxId)
 void BinEncoder::encodeBinEP(UInt binValue)
 {
   m_uiBinsCoded += m_binCountIncrement;
+  EDABK_BENCH_ADD_CABAC_EP_BINS(1u);
 
   if (m_uiRange == 256)
   {
@@ -135,6 +138,10 @@ void BinEncoder::encodeBinEP(UInt binValue)
 void BinEncoder::encodeBinsEP(UInt binValues, Int numBins)
 {
   m_uiBinsCoded += numBins & -m_binCountIncrement;
+  if (numBins > 0)
+  {
+    EDABK_BENCH_ADD_CABAC_EP_BINS(static_cast<uint32_t>(numBins));
+  }
 
   if (m_uiRange == 256)
   {
@@ -188,6 +195,7 @@ void BinEncoder::encodeAlignedBinsEP(UInt binValues, Int numBins)
 void BinEncoder::encodeBinTrm(UInt binValue)
 {
   m_uiBinsCoded += m_binCountIncrement;
+  EDABK_BENCH_INC_CABAC_TRM_BIN();
   m_uiRange -= 2;
   if (binValue)
   {

@@ -236,7 +236,7 @@ void EncCu::addSplitFlagCost(const Picture& pic,
 
 void EncCu::compressCtu(Picture& pic, UInt ctuRsAddr, const Slice& slice, CabacRdState& cabacRd)
 {
-  EDABK_BENCH_INC_CTU();
+  EDABK_BENCH_BEGIN_CTU_TILE(pic.tileIdxMap[ctuRsAddr]);
   const Position ctuOrig = pic.pcs.ctuOrigin(ctuRsAddr);
   const Area     ctuArea(ctuOrig.x, ctuOrig.y, slice.sps.ctuWidth, slice.sps.ctuHeight);
 

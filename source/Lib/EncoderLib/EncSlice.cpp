@@ -8,6 +8,7 @@
 
 #include "CABACWriter.h"
 #include "EncCu.h"
+#include "CommonLib/BenchCounters.h"
 #include "CommonLib/BitStream.h"
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/Picture.h"
@@ -181,6 +182,11 @@ void EncSlice::encodeSingleCtu(Picture&           pic,
     }
   }
 
+  EDABK_BENCH_BEGIN_CABAC_CTU(pic.tileIdxMap[ctuRsAddr]);
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+  const uint64_t benchBitsBefore = static_cast<uint64_t>(binEncoder.getNumWrittenBits());
+#endif
+
   if (slice.sps.useSAO)
   {
     bool bIsSAOSliceEnabled = false;
@@ -213,6 +219,9 @@ void EncSlice::encodeSingleCtu(Picture&           pic,
     m_entropySyncCtx.loadContexts(binEncoder);
   }
 
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+  bool benchTerminatedSubstream = false;
+#endif
   if (ctuTsAddr + 1u == boundingCtuTsAddr ||
       (ctuXPosInCtus + 1u == tileXPosInCtus + currentTile.widthInCtus &&
        (ctuYPosInCtus + 1u == tileYPosInCtus + currentTile.heightInCtus || wavefrontsEnabled)))
@@ -220,6 +229,9 @@ void EncSlice::encodeSingleCtu(Picture&           pic,
     sliceWriter.codeTerminatingBit(1);
     sliceWriter.codeSliceFinish();
     substreams[uiSubStrm].writeByteAlignment();
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+    benchTerminatedSubstream = true;
+#endif
 
     if (ctuTsAddr + 1u != boundingCtuTsAddr)
     {
@@ -227,6 +239,17 @@ void EncSlice::encodeSingleCtu(Picture&           pic,
                              substreams[uiSubStrm].countStartCodeEmulations());
     }
   }
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+  {
+    // After finish()+writeByteAlignment(), substreams holds all flushed bits with 0 buffered.
+    const uint64_t benchBitsAfter = benchTerminatedSubstream
+                                      ? static_cast<uint64_t>(substreams[uiSubStrm].getNumberOfWrittenBits())
+                                      : static_cast<uint64_t>(binEncoder.getNumWrittenBits());
+    const uint64_t benchCtuBytes =
+      (benchBitsAfter >= benchBitsBefore) ? ((benchBitsAfter - benchBitsBefore + 7u) >> 3) : 0u;
+    EDABK_BENCH_END_CABAC_CTU(benchCtuBytes);
+  }
+#endif
 }
 
 void EncSlice::finishSliceEncode(Slice& slice, BinEncoder& binEncoder, UInt& numBinsCoded)

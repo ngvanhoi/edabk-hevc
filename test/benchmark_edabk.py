@@ -129,6 +129,32 @@ def compute_psnr(orig_yuv: Path, rec_yuv: Path, w: int, h: int):
     return y_psnr, yuv_psnr
 
 
+def compute_ssim(orig_yuv: Path, rec_yuv: Path, w: int, h: int) -> float | None:
+    cmd = [
+        "ffmpeg", "-hide_banner",
+        "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-i", str(rec_yuv),
+        "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-i", str(orig_yuv),
+        "-lavfi", "ssim=shortest=1", "-f", "null", "-",
+    ]
+    p = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    for line in p.stderr.splitlines():
+        if "SSIM " in line and "All:" in line:
+            m = re.search(r"All:([0-9.]+)", line)
+            if m:
+                val = float(m.group(1))
+                if math.isfinite(val) and 0.0 < val <= 1.0:
+                    return val
+    return None
+
+
+def ssim_to_db(ssim_val) -> float | None:
+    if not isinstance(ssim_val, (int, float)) or isinstance(ssim_val, bool):
+        return None
+    if not math.isfinite(ssim_val) or not (0.0 < ssim_val < 1.0):
+        return None
+    return -10.0 * math.log10(1.0 - ssim_val)
+
+
 def polyfit_cubic(x, y):
     n = 4
     A = [[x[i] ** (3 - j) for j in range(n)] for i in range(n)]
@@ -243,6 +269,21 @@ def parse_bench_stats(stdout: str):
         res["used_pus_per_ctu"] = float(kv["Used_PUs/CTU"])
         res["wasted_satd_per_ctu"] = float(kv["Wasted_SATD/CTU"])
         res["mpm0_miss_pct"] = float(kv["MPM0_miss_pct"])
+    if "CABAC_bins/CTU" in kv:
+        res["cabac_ctx_bins_per_ctu"] = float(kv["CABAC_ctx_bins/CTU"])
+        res["max_cabac_ctx_bins_per_ctu"] = int(kv["max_CABAC_ctx_bins/CTU"])
+        res["cabac_ep_bins_per_ctu"] = float(kv["CABAC_ep_bins/CTU"])
+        res["max_cabac_ep_bins_per_ctu"] = int(kv["max_CABAC_ep_bins/CTU"])
+        res["cabac_trm_bins_per_ctu"] = float(kv["CABAC_trm_bins/CTU"])
+        res["cabac_bins_per_ctu"] = float(kv["CABAC_bins/CTU"])
+        res["max_cabac_bins_per_ctu"] = int(kv["max_CABAC_bins/CTU"])
+        res["cabac_bytes_per_ctu"] = float(kv["CABAC_bytes/CTU"])
+        res["max_cabac_bytes_per_ctu"] = int(kv["max_CABAC_bytes/CTU"])
+    if "Tiles" in kv:
+        res["tiles"] = int(kv["Tiles"])
+        res["tile_tu_imbalance"] = float(kv["Tile_TU_imbalance"])
+        res["tile_satd_imbalance"] = float(kv["Tile_SATD_imbalance"])
+        res["tile_bins_imbalance"] = float(kv["Tile_bins_imbalance"])
     return res
 
 
@@ -273,61 +314,84 @@ def compute_bdrate_vs_anchor(configs: dict, anchor_label: str, *, round_digits: 
     a_rates = [r.get("bitrate_kbps") for r in anchor]
     a_y = [r.get("y_psnr_db") for r in anchor]
     a_yuv = [r.get("yuv_psnr_db") for r in anchor]
+    a_ssim_db = [ssim_to_db(r.get("ssim")) for r in anchor]
     for label, runs in configs.items():
         if label == anchor_label or not isinstance(runs, list) or len(runs) != 4 or not all(isinstance(r, dict) for r in runs):
             continue
         t_rates = [r.get("bitrate_kbps") for r in runs]
         bd_y = bjontegaard_bdrate(a_rates, a_y, t_rates, [r.get("y_psnr_db") for r in runs])
         bd_yuv = bjontegaard_bdrate(a_rates, a_yuv, t_rates, [r.get("yuv_psnr_db") for r in runs])
+        t_ssim_db = [ssim_to_db(r.get("ssim")) for r in runs]
+        bd_ssim = (
+            bjontegaard_bdrate(a_rates, a_ssim_db, t_rates, t_ssim_db)
+            if (all(v is not None for v in a_ssim_db) and all(v is not None for v in t_ssim_db))
+            else None
+        )
         if round_digits is None:
-            out[label] = {
+            entry = {
                 "bd_rate_y_pct": bd_y,
                 "bd_rate_yuv_pct": bd_yuv,
             }
+            if bd_ssim is not None:
+                entry["bd_rate_ssim_pct"] = bd_ssim
+            out[label] = entry
         else:
-            out[label] = {
+            entry = {
                 "bd_rate_y_pct": round(bd_y, round_digits) if bd_y is not None else None,
                 "bd_rate_yuv_pct": round(bd_yuv, round_digits) if bd_yuv is not None else None,
             }
+            if bd_ssim is not None:
+                entry["bd_rate_ssim_pct"] = round(bd_ssim, round_digits)
+            out[label] = entry
     return out
 
 
-def accumulate_bdrate(accum: dict, label: str, bd_y, bd_yuv) -> None:
-    """Accumulate BD-Y and BD-YUV independently so one degenerate metric does not drop the other."""
+def accumulate_bdrate(accum: dict, label: str, bd_y, bd_yuv, bd_ssim=None) -> None:
+    """Accumulate BD-Y, BD-YUV, and optional BD-SSIM independently so one degenerate metric does not drop the others."""
     if bd_y is not None:
-        accum.setdefault(label, {"y": [], "yuv": []})["y"].append(bd_y)
+        accum.setdefault(label, {"y": [], "yuv": [], "ssim": []})["y"].append(bd_y)
     if bd_yuv is not None:
-        accum.setdefault(label, {"y": [], "yuv": []})["yuv"].append(bd_yuv)
+        accum.setdefault(label, {"y": [], "yuv": [], "ssim": []})["yuv"].append(bd_yuv)
+    if bd_ssim is not None:
+        accum.setdefault(label, {"y": [], "yuv": [], "ssim": []})["ssim"].append(bd_ssim)
 
 
 def summarize_bdrate_accum(accum: dict) -> dict:
-    """Average unrounded BD-Y/BD-YUV buckets independently and report valid clip counts."""
+    """Average unrounded BD-Y/BD-YUV (and optional BD-SSIM) buckets independently and report valid clip counts."""
     out = {}
     for label, buckets in accum.items():
         ys = buckets.get("y", [])
         yuvs = buckets.get("yuv", [])
-        if not ys and not yuvs:
+        ssims = buckets.get("ssim", [])
+        if not ys and not yuvs and not ssims:
             continue
         my = (sum(ys) / len(ys)) if ys else None
         myuv = (sum(yuvs) / len(yuvs)) if yuvs else None
-        out[label] = {
+        entry = {
             "avg_bd_rate_y_pct": round(my, 2) if my is not None else None,
             "avg_bd_rate_yuv_pct": round(myuv, 2) if myuv is not None else None,
             "valid_clips_y": len(ys),
             "valid_clips_yuv": len(yuvs),
         }
+        if ssims:
+            entry["avg_bd_rate_ssim_pct"] = round(sum(ssims) / len(ssims), 2)
+            entry["valid_clips_ssim"] = len(ssims)
+        out[label] = entry
     return out
 
 
 def round_bdrate_map(raw_map: dict, digits: int = 2) -> dict:
-    """Round each BD-rate Y/YUV entry to digits while preserving None."""
-    return {
-        lbl: {
+    """Round each BD-rate Y/YUV (and optional SSIM) entry to digits while preserving None."""
+    out = {}
+    for lbl, bd_pair in raw_map.items():
+        entry = {
             "bd_rate_y_pct": round(bd_pair["bd_rate_y_pct"], digits) if bd_pair["bd_rate_y_pct"] is not None else None,
             "bd_rate_yuv_pct": round(bd_pair["bd_rate_yuv_pct"], digits) if bd_pair["bd_rate_yuv_pct"] is not None else None,
         }
-        for lbl, bd_pair in raw_map.items()
-    }
+        if "bd_rate_ssim_pct" in bd_pair:
+            entry["bd_rate_ssim_pct"] = round(bd_pair["bd_rate_ssim_pct"], digits) if bd_pair["bd_rate_ssim_pct"] is not None else None
+        out[lbl] = entry
+    return out
 
 
 def merge_clip_profile_result(merged: dict | None, pdata: dict, cname: str, tile_configs: list[str], prof: str) -> dict:
@@ -422,12 +486,12 @@ def aggregate_full90f_clips(clip_entries: list[tuple[str, dict, list[str]]], com
         raw_edabk = compute_bdrate_vs_anchor(clip_res["configs"], anchor_label, round_digits=None)
         clip_res["bdrate_vs_edabk"] = round_bdrate_map(raw_edabk)
         for label, bd_pair in raw_edabk.items():
-            accumulate_bdrate(bd_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"])
+            accumulate_bdrate(bd_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"], bd_pair.get("bd_rate_ssim_pct"))
 
         raw_x265m = compute_bdrate_vs_anchor(clip_res["configs"], "x265-medium (1T)", round_digits=None)
         clip_res["bdrate_vs_x265_medium"] = round_bdrate_map(raw_x265m)
         for label, bd_pair in raw_x265m.items():
-            accumulate_bdrate(bd_x265m_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"])
+            accumulate_bdrate(bd_x265m_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"], bd_pair.get("bd_rate_ssim_pct"))
 
         merged["clips"][cname] = clip_res
         if env_lines:
@@ -743,7 +807,7 @@ def find_reusable_runs(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standardized CPU/RAM/BD-rate/HW-load benchmark for edabk-hevc.")
     parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
-    parser.add_argument("--set", dest="dataset_set", choices=["quick_9f", "full_90f", "screen_content_9f"], default="quick_9f")
+    parser.add_argument("--set", dest="dataset_set", choices=["quick_9f", "full_90f", "screen_content_9f", "4k_evaluation"], default="quick_9f")
     parser.add_argument("--encoder", default=str(DEFAULT_ENCODER))
     parser.add_argument("--stats-encoder", default="", help="Optional EDABK_ENABLE_BENCH_COUNTERS=ON binary")
     parser.add_argument("--stats-qps", default="", help="Optional comma-separated QPs to run --stats-encoder on (default: all --qps)")
@@ -1017,6 +1081,7 @@ def main() -> int:
                     bitrate_kbps = (bs_bytes * 8.0) / (frames / float(fps)) / 1000.0
                     enc_fps = frames / max(elapsed, 1e-6)
                     y_psnr, yuv_psnr = compute_psnr(yuv, rec, w, h)
+                    ssim_val = compute_ssim(yuv, rec, w, h)
                     row = {
                         "qp": qp,
                         "elapsed_s": round(elapsed, 3),
@@ -1027,6 +1092,8 @@ def main() -> int:
                         "y_psnr_db": round(y_psnr, 3),
                         "yuv_psnr_db": round(yuv_psnr, 3),
                     }
+                    if ssim_val is not None:
+                        row["ssim"] = round(ssim_val, 6)
                     if kind == "edabk":
                         row["bitstream_sha256"] = file_sha256(bs)
                         row["recon_sha256"] = file_sha256(rec)
@@ -1050,15 +1117,28 @@ def main() -> int:
                         )
                         if "rmd_candidates_per_pu" in hw_stats:
                             rmd_str += f" RMD_cands/PU={hw_stats['rmd_candidates_per_pu']:.2f} maxCands/PU={hw_stats['max_rmd_candidates_per_pu']}"
+                        cabac_str = (
+                            f" CABAC_bins/CTU={hw_stats['cabac_bins_per_ctu']:.1f}"
+                            f" maxBins/CTU={hw_stats['max_cabac_bins_per_ctu']}"
+                            f" maxBytes/CTU={hw_stats['max_cabac_bytes_per_ctu']}"
+                            if "cabac_bins_per_ctu" in hw_stats else ""
+                        )
+                        tile_str = (
+                            f" TileImb(TU/SATD/Bins)={hw_stats['tile_tu_imbalance']:.2f}/{hw_stats['tile_satd_imbalance']:.2f}/{hw_stats['tile_bins_imbalance']:.2f}"
+                            if ("tiles" in hw_stats and hw_stats["tiles"] > 1) else ""
+                        )
                         hw_str = (
                             f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f}"
                             f"{max_tu_str}"
                             f" RDOQ/CTU={hw_stats['rdoq_calls_per_ctu']:.1f}"
                             f"{rmd_str}"
+                            f"{cabac_str}"
+                            f"{tile_str}"
                             f" CABAC_est/CTU={hw_stats['cabac_est_calls_per_ctu']:.1f}"
                             f" CABAC_estBit/CTU={hw_stats['cabac_estbit_calls_per_ctu']:.1f}"
                         )
-                    print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{hw_str}", flush=True)
+                    ssim_str = f" SSIM={ssim_val:.5f}" if ssim_val is not None else ""
+                    print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{ssim_str}{hw_str}", flush=True)
                     shutil.rmtree(rdir, ignore_errors=True)
                 clip_res["configs"][label] = runs
 
@@ -1069,7 +1149,7 @@ def main() -> int:
             raw_edabk = compute_bdrate_vs_anchor(clip_res["configs"], anchor_label, round_digits=None)
             clip_res["bdrate_vs_edabk"] = round_bdrate_map(raw_edabk)
             for label, bd_pair in raw_edabk.items():
-                accumulate_bdrate(bd_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"])
+                accumulate_bdrate(bd_accum, label, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"], bd_pair.get("bd_rate_ssim_pct"))
 
             reused_set = set(reused_configs)
             for label, runs in clip_res["configs"].items():
@@ -1105,7 +1185,7 @@ def main() -> int:
             raw_x265m = compute_bdrate_vs_anchor(clip_res["configs"], "x265-medium (1T)", round_digits=None)
             clip_res["bdrate_vs_x265_medium"] = round_bdrate_map(raw_x265m)
             for lbl, bd_pair in raw_x265m.items():
-                accumulate_bdrate(bd_x265m_accum, lbl, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"])
+                accumulate_bdrate(bd_x265m_accum, lbl, bd_pair["bd_rate_y_pct"], bd_pair["bd_rate_yuv_pct"], bd_pair.get("bd_rate_ssim_pct"))
 
             report["clips"][cname] = clip_res
 
@@ -1124,7 +1204,8 @@ def main() -> int:
         for label, entry in avg_bd.items():
             my_s = f"{entry['avg_bd_rate_y_pct']:+.2f}%" if entry["avg_bd_rate_y_pct"] is not None else "—"
             myuv_s = f"{entry['avg_bd_rate_yuv_pct']:+.2f}%" if entry["avg_bd_rate_yuv_pct"] is not None else "—"
-            print(f"  {label:20s}: Y={my_s} (n={entry['valid_clips_y']}), YUV={myuv_s} (n={entry['valid_clips_yuv']})")
+            mssim_s = f", SSIM={entry['avg_bd_rate_ssim_pct']:+.2f}% (n={entry['valid_clips_ssim']})" if entry.get("avg_bd_rate_ssim_pct") is not None else ""
+            print(f"  {label:20s}: Y={my_s} (n={entry['valid_clips_y']}), YUV={myuv_s} (n={entry['valid_clips_yuv']}){mssim_s}")
         report["summary"]["avg_bdrate_vs_edabk"] = avg_bd
 
         avg_bd_x265m = summarize_bdrate_accum(bd_x265m_accum)
@@ -1133,7 +1214,8 @@ def main() -> int:
             for label, entry in avg_bd_x265m.items():
                 my_s = f"{entry['avg_bd_rate_y_pct']:+.2f}%" if entry["avg_bd_rate_y_pct"] is not None else "—"
                 myuv_s = f"{entry['avg_bd_rate_yuv_pct']:+.2f}%" if entry["avg_bd_rate_yuv_pct"] is not None else "—"
-                print(f"  {label:20s}: Y={my_s} (n={entry['valid_clips_y']}), YUV={myuv_s} (n={entry['valid_clips_yuv']})")
+                mssim_s = f", SSIM={entry['avg_bd_rate_ssim_pct']:+.2f}% (n={entry['valid_clips_ssim']})" if entry.get("avg_bd_rate_ssim_pct") is not None else ""
+                print(f"  {label:20s}: Y={my_s} (n={entry['valid_clips_y']}), YUV={myuv_s} (n={entry['valid_clips_yuv']}){mssim_s}")
         report["summary"]["avg_bdrate_vs_x265_medium"] = avg_bd_x265m
 
         if args.json_out:
