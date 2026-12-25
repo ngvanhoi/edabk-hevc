@@ -20,7 +20,8 @@ public:
   FlatEncCu(TrQuant&               trQuant,
             const StaticRateTable& rateTable,
             bool                   enableAllZeroEarlyStop = true,
-            FastRmdMode            fastRmdMode            = FastRmdMode::Gradient10);
+            FastRmdMode            fastRmdMode            = FastRmdMode::Gradient10,
+            FastQuantMode          fastQuantMode          = FastQuantMode::DirectParallelRdoq);
 
   // The search and CU pools hold references into this instance.
   FlatEncCu(const FlatEncCu&) = delete;

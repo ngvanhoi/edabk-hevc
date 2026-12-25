@@ -98,7 +98,7 @@ void TrQuant::forwardBlock(const TuQuantParams& params, CPelBuf residual, CoeffB
 
 void TrQuant::forwardBlockFixedPoint(const TuQuantParams& params, const StaticRateTable& rateTable,
                                      CPelBuf residual, CoeffBuf coefficients, TCoeff& uiAbsSum,
-                                     const QpParam& cQP)
+                                     const QpParam& cQP, FixedPointQuantOp quantOp)
 {
   EDABK_BENCH_INC_TU(residual.width, residual.height);
   assert(residual == coefficients);
@@ -127,7 +127,19 @@ void TrQuant::forwardBlockFixedPoint(const TuQuantParams& params, const StaticRa
     forwardTransform2D(channelBitDepth, params.useDst, residual, transformed, maxLog2TrDynamicRange);
   }
 
-  quantIntRdoq(params, rateTable, transformed, coefficients, uiAbsSum, cQP);
+  switch (quantOp)
+  {
+    case FixedPointQuantOp::Dzq:
+      quantIntDzq(params, transformed, coefficients, uiAbsSum, cQP);
+      break;
+    case FixedPointQuantOp::ParallelRdoq:
+      quantIntParallelRdoq(params, rateTable, transformed, coefficients, uiAbsSum, cQP);
+      break;
+    case FixedPointQuantOp::Rdoq:
+    default:
+      quantIntRdoq(params, rateTable, transformed, coefficients, uiAbsSum, cQP);
+      break;
+  }
 }
 
 void TrQuant::inverseBlock(const TuQuantParams& params, PelBuf residual, CCoeffBuf coefficients,

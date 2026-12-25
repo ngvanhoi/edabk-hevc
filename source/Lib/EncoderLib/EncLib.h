@@ -9,6 +9,7 @@
 
 #include "CommonLib/Buffer.h"
 #include "CommonLib/CommonDef.h"
+#include "CommonLib/FixedPointQuant.h"
 #include "CommonLib/Picture.h"
 #include "NALWriter.h"
 
@@ -85,8 +86,9 @@ struct EncCfg
   bool               waveFrontSynchro             = false;
   std::string        profile                      = "main";
   std::string level                        = "none";
-  EncMode     mode                         = EncMode::Exact;
-  FastRmdMode fastRmdMode                  = FastRmdMode::Gradient10;
+  EncMode       mode                         = EncMode::Exact;
+  FastRmdMode   fastRmdMode                  = FastRmdMode::Gradient10;
+  FastQuantMode fastQuantMode                = FastQuantMode::DirectParallelRdoq;
 };
 
 struct EncFrameStats

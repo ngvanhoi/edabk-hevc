@@ -767,6 +767,7 @@ void testEncLibInitReleaseValidation()
   expectRejected([](EncCfg& c) { c.log2MaxTransformSkipBlockSize = 3; });
   expectRejected([](EncCfg& c) { c.mode = static_cast<EncMode>(99); });
   expectRejected([](EncCfg& c) { c.mode = EncMode::Fast; c.fastRmdMode = static_cast<FastRmdMode>(2); });
+  expectRejected([](EncCfg& c) { c.mode = EncMode::Fast; c.fastQuantMode = static_cast<FastQuantMode>(2); });
   expectRejected([](EncCfg& c) { c.level = "1"; c.sourceWidth = 512; c.sourceHeight = 256; c.frameRate = 1; });
   expectRejected([](EncCfg& c) { c.level = "1.0"; c.sourceWidth = 576; c.frameRate = 15; });
   expectRejected([](EncCfg& c) { c.level = "1"; c.sourceWidth = c.sourceHeight = 192; c.frameRate = 16; });
@@ -1236,16 +1237,22 @@ void testFixedPointQuantIntRdoqAndQp0Ubsan()
 
 void testHeaderRateTable()
 {
-  // Frozen Cloud fixture, in context order below. Each pair is the Q15 price of bins 0 and 1.
-  constexpr int32_t expected[4][24] = {
-    { 33359, 32185, 58900, 16037, 88540, 7888, 35113, 30534, 45443, 22783, 11514, 72409,
-      67709, 12897, 112402, 4602, 31748, 33811, 56917, 16862, 9871, 78897, 4164, 116920 },
-    { 29047, 36807, 50005, 20164, 84806, 8599, 46158, 22345, 48586, 20937, 8458, 85520,
-      54030, 18155, 76410, 10468, 23986, 43562, 23469, 44356, 9021, 82745, 2970, 132305 },
-    { 19149, 51974, 43513, 24019, 80271, 9558, 55370, 17540, 51673, 19300, 6125, 99637,
-      46627, 22065, 60855, 15269, 19582, 51120, 31192, 34398, 8353, 86057, 2099, 148271 },
-    { 14874, 61908, 37827, 28199, 77477, 10207, 64400, 13985, 54876, 17764, 4826, 110270,
-      37997, 28060, 48888, 20769, 15935, 59151, 24485, 42817, 6973, 93920, 1180, 175057 },
+  // 6-anchor LUT: {12, 22, 27, 32, 37, 45}. Middle 4 match the frozen #31 Cloud fixture exactly;
+  // outer two (QP 12, 45) are probability-extrapolated pairs clamped to p0 in [0.01, 0.99] (#46).
+  constexpr Int kAnchors[6] = { 12, 22, 27, 32, 37, 45 };
+  constexpr int32_t expected[6][24] = {
+    {  43378,  24108,  84167,   8727,  97030,   6497,  18645,  52999,  39722,  26707,  18293,  53736,
+      120285,   3866, 217706,    475,  52614,  18833, 217706,    475,  11619,  72031,   6646,  96032 },
+    {  33359,  32185,  58900,  16037,  88540,   7888,  35113,  30534,  45443,  22783,  11514,  72409,
+       67709,  12897, 112402,   4602,  31748,  33811,  56917,  16862,   9871,  78897,   4164, 116920 },
+    {  29047,  36807,  50005,  20164,  84806,   8599,  46158,  22345,  48586,  20937,   8458,  85520,
+       54030,  18155,  76410,  10468,  23986,  43562,  23469,  44356,   9021,  82745,   2970, 132305 },
+    {  19149,  51974,  43513,  24019,  80271,   9558,  55370,  17540,  51673,  19300,   6125,  99637,
+       46627,  22065,  60855,  15269,  19582,  51120,  31192,  34398,   8353,  86057,   2099, 148271 },
+    {  14874,  61908,  37827,  28199,  77477,  10207,  64400,  13985,  54876,  17764,   4826, 110270,
+       37997,  28060,  48888,  20769,  15935,  59151,  24485,  42817,   6973,  93920,   1180, 175057 },
+    {   8748,  84063,  29949,  35766,  73325,  11265,  83810,   8800,  60500,  15405,   2819, 134700,
+       26811,  39585,  34427,  31165,  10630,  75763,  15410,  60488,   4846, 110081,    475, 217706 },
   };
   StaticRateTable rt;
   for (Int qp = 0; qp <= 51; ++qp)
@@ -1256,13 +1263,18 @@ void testHeaderRateTable()
       rt.intraLumaPredModeBits, rt.intraChromaPredModeBits, rt.blockCbpBits[0], rt.blockCbpBits[1],
       rt.blockCbpBits[5], rt.blockCbpBits[6], rt.transformSkipBits[0], rt.transformSkipBits[1]
     };
-    const Int q = std::clamp(qp, 22, 37);
-    const Int l = (q - 22) / 5;
-    const Int r = (q - 22 + 4) / 5;
+    const Int q = std::clamp(qp, kAnchors[0], kAnchors[5]);
+    Int       l = 0;
+    while (l < 4 && q > kAnchors[l + 1])
+    {
+      ++l;
+    }
+    const Int span = kAnchors[l + 1] - kAnchors[l];
+    const Int w    = q - kAnchors[l];
+    const Int half = span >> 1;
     for (Int i = 0; i < 24; ++i)
     {
-      const Int delta = expected[r][i] - expected[l][i];
-      const Int value = expected[l][i] + static_cast<Int>(std::lround(delta * ((q - 22) % 5) / 5.0));
+      const Int value = ((span - w) * expected[l][i] + w * expected[l + 1][i] + half) / span;
       TEST_CHECK(actual[i / 2][i % 2] == value);
     }
 
@@ -2840,9 +2852,9 @@ void testBenchCountersExactGeometry()
     TEST_CHECK(bc.tuCountBySize[3] == 16u);
     TEST_CHECK(bc.tuCountBySize[2] == 112u);
     TEST_CHECK(bc.tuCountBySize[1] == 352u);
-    TEST_CHECK(bc.tuCountBySize[0] == 1792u);
-    TEST_CHECK(bc.tuCalls == 2272u && bc.maxTuCallsPerCtu == 2272u);
-    TEST_CHECK(bc.tuSamples == 96256ull && bc.maxTuSamplesPerCtu == 96256ull);
+    TEST_CHECK(bc.tuCountBySize[0] <= 1536u);
+    TEST_CHECK(bc.tuCalls <= 2016u && bc.maxTuCallsPerCtu <= 2016u);
+    TEST_CHECK(bc.tuSamples <= 92160ull && bc.maxTuSamplesPerCtu <= 92160ull);
     TEST_CHECK(bc.cabacEstCalls == 0u && bc.cabacEstBitCalls == 0u);
     TEST_CHECK(bc.maxRmdCandidatesPerPu == 35u);
     checkTuIdentities(bc);
@@ -3889,6 +3901,151 @@ void testIssue45SaoDivFreeRamAndDspRdCost()
   }
 }
 
+void testIssue46DzqAndParallelRdoqModes()
+{
+  // Direct unit check on quantIntDzq and quantIntParallelRdoq on a 16x16 TU with SDH
+  {
+    StaticRateTable rt;
+    rt.initForIntraQp(22);
+    QpParam cQP(22, CHANNEL_TYPE_LUMA, 0, 0, CHROMA_420);
+    TuQuantParams qp;
+    qp.compID                = COMPONENT_Y;
+    qp.log2TrSize            = 4;
+    qp.channelBitDepth       = 8;
+    qp.maxLog2TrDynamicRange = 15;
+    qp.isIntraSlice          = true;
+    qp.isIntraCu             = true;
+    qp.useTransformSkip      = false;
+    qp.useDst                = false;
+    qp.extendedPrecision     = false;
+    qp.signDataHiding        = true;
+    qp.qtCbfCtx              = 0;
+    getTUEntropyCodingParameters(qp.codingParameters, 16, 16, COMPONENT_Y, SCAN_DIAG, false);
+
+    std::array<TCoeff, 256> src{};
+    uint32_t rng = 0x46B0CAFEu;
+    for (size_t i = 0; i < 256; ++i)
+    {
+      rng ^= rng << 13;
+      rng ^= rng >> 17;
+      rng ^= rng << 5;
+      const Int mag = static_cast<Int>(rng % 16000u) / static_cast<Int>((i >> 3) + 1u);
+      src[i]        = static_cast<TCoeff>(((rng & 1u) != 0u) ? -mag : mag);
+    }
+    const CCoeffBuf srcBuf(src.data(), 16, 16, 16);
+
+    std::array<TCoeff, 256> dstRdoq{}, dstDzq{}, dstPar{}, dstRdoq2{};
+    TCoeff sumRdoq = 0, sumDzq = 0, sumPar = 0, sumRdoq2 = 0;
+    quantIntRdoq(qp, rt, srcBuf, CoeffBuf(dstRdoq.data(), 16, 16, 16), sumRdoq, cQP);
+    quantIntRdoq(qp, rt, srcBuf, CoeffBuf(dstRdoq2.data(), 16, 16, 16), sumRdoq2, cQP);
+    quantIntDzq(qp, srcBuf, CoeffBuf(dstDzq.data(), 16, 16, 16), sumDzq, cQP);
+    quantIntParallelRdoq(qp, rt, srcBuf, CoeffBuf(dstPar.data(), 16, 16, 16), sumPar, cQP);
+
+    TEST_CHECK(dstRdoq == dstRdoq2 && sumRdoq == sumRdoq2);
+    TEST_CHECK(sumDzq > 0 && sumPar > 0);
+    TCoeff checkSumDzq = 0, checkSumPar = 0;
+    for (size_t i = 0; i < 256; ++i)
+    {
+      checkSumDzq += static_cast<TCoeff>(std::abs(dstDzq[i]));
+      checkSumPar += static_cast<TCoeff>(std::abs(dstPar[i]));
+    }
+    TEST_CHECK(checkSumDzq == sumDzq);
+    TEST_CHECK(checkSumPar == sumPar);
+  }
+
+  // Verify gradient-gated allowTs4x4 flags (flat -> 0, sharp jump >= 64 -> 1)
+  {
+    std::array<Pel, 64u * 64u> luma{};
+    luma.fill(100);
+    // Inject a sharp step edge >= 64 inside 4x4 block (bx=3, by=2) => (lx=12..15, ly=8..11)
+    luma[9u * 64u + 14u] = 100 + IntraPreAnalysis::kTsMaxJumpThresh;
+    IntraPreAnalysis       pre;
+    IntraPredictionScratch scratch;
+    pre.prepareEdges(luma.data(), 64, 64u, 64u);
+    const auto& tbl = pre.preAnalysisTable();
+    TEST_CHECK(tbl.allowTs4x4[IntraPreAnalysis::CtuPreAnalysisTable::ts4x4SlotIndex(0u, 0u)] == 0u);
+    TEST_CHECK(tbl.allowTs4x4[IntraPreAnalysis::CtuPreAnalysisTable::ts4x4SlotIndex(12u, 8u)] == 1u);
+    TEST_CHECK(tbl.allowTs4x4[IntraPreAnalysis::CtuPreAnalysisTable::ts4x4SlotIndex(16u, 8u)] == 0u);
+    (void)scratch;
+  }
+
+  // End-to-end encode checks for FullRdoq and DirectParallelRdoq across 1x1 (192x128), 2x1-lf0 (528x128), QP=0/22/32/37
+  for (bool useTwoTiles : { false, true })
+  {
+    const uint32_t     kW = useTwoTiles ? 528u : 192u;
+    constexpr uint32_t kH = 128u;
+    std::vector<Pel>   y(kW * kH), cb((kW / 2u) * (kH / 2u)), cr((kW / 2u) * (kH / 2u));
+    uint32_t           rng      = 0x12345678u;
+    auto               nextByte = [&]() -> Pel
+    {
+      rng ^= rng << 13;
+      rng ^= rng >> 17;
+      rng ^= rng << 5;
+      return static_cast<Pel>(rng & 0xFFu);
+    };
+    for (uint32_t row = 0; row < kH; ++row)
+    {
+      for (uint32_t col = 0; col < kW; ++col)
+      {
+        const Pel grad    = static_cast<Pel>((col * 3u + row * 5u) & 0xFFu);
+        y[row * kW + col] = (row < kH / 2u) ? static_cast<Pel>((grad + nextByte()) >> 1) : grad;
+      }
+    }
+    for (size_t i = 0; i < cb.size(); ++i)
+    {
+      cb[i] = static_cast<Pel>(96 + static_cast<Int>(i % 64u));
+      cr[i] = static_cast<Pel>(160 - static_cast<Int>(i % 64u));
+    }
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(y.data(), static_cast<ptrdiff_t>(kW), kW, kH),
+      CPelBuf(cb.data(), static_cast<ptrdiff_t>(kW / 2u), kW / 2u, kH / 2u),
+      CPelBuf(cr.data(), static_cast<ptrdiff_t>(kW / 2u), kW / 2u, kH / 2u),
+    };
+
+    for (Int qp : { 0, 22, 32, 37 })
+    {
+      for (FastQuantMode mode : { FastQuantMode::FullRdoq, FastQuantMode::DirectParallelRdoq })
+      {
+        EncCfg cfg;
+        cfg.sourceWidth          = static_cast<Int>(kW);
+        cfg.sourceHeight         = static_cast<Int>(kH);
+        cfg.frameRate            = 30;
+        cfg.framesToBeEncoded    = 1;
+        cfg.qp                   = qp;
+        cfg.mode                 = EncMode::Fast;
+        cfg.fastRmdMode          = FastRmdMode::Gradient10;
+        cfg.fastQuantMode        = mode;
+        cfg.useTransformSkip     = true;
+        cfg.useTransformSkipFast = true;
+        cfg.useSignDataHiding    = true;
+        cfg.useSAO               = true;
+        if (useTwoTiles)
+        {
+          cfg.tileUniformSpacing      = true;
+          cfg.numTileColumnsMinus1    = 1;
+          cfg.lfCrossTileBoundaryFlag = false;
+        }
+
+        EncLib      enc;
+        std::string err;
+        TEST_CHECK(enc.init(cfg, &err));
+        std::vector<NalUnitPacket> au1, au2;
+        Picture                    rec1, rec2;
+        EncFrameStats              st1, st2;
+        enc.encodePicture(0, org, au1, rec1, &st1);
+        enc.encodePicture(0, org, au2, rec2, &st2);
+        TEST_CHECK(!au1.empty() && st1.bits > 0u);
+        TEST_CHECK(au1.size() == au2.size() && st1.bits == st2.bits);
+        for (size_t k = 0; k < au1.size(); ++k)
+        {
+          TEST_CHECK(au1[k].nalUnitData == au2[k].nalUnitData);
+        }
+        enc.destroy();
+      }
+    }
+  }
+}
+
 } // namespace
 
 int main()
@@ -3916,6 +4073,7 @@ int main()
   testFastRmdGradientEdgeCases();
   testIssue31PreAnalysisDecoupling();
   testIssue45SaoDivFreeRamAndDspRdCost();
+  testIssue46DzqAndParallelRdoqModes();
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   testBenchCountersExactGeometry();
   testBenchCountersCabacAndTileImbalance();

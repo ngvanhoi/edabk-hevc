@@ -21,7 +21,7 @@ public:
 
   void forwardBlockFixedPoint(const TuQuantParams& params, const StaticRateTable& rateTable,
                               CPelBuf residual, CoeffBuf coefficients, TCoeff& uiAbsSum,
-                              const QpParam& cQP);
+                              const QpParam& cQP, FixedPointQuantOp quantOp = FixedPointQuantOp::Rdoq);
 
   void inverseBlock(const TuQuantParams& params, PelBuf residual, CCoeffBuf coefficients,
                     const QpParam& cQP);

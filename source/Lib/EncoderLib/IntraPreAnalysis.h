@@ -33,6 +33,8 @@ public:
   static constexpr uint32_t kPreAnalysisBaseModes         = 7u;   // Planar(0), DC(1), 5 angular modes
   static constexpr uint32_t kMaxPreAnalysisPus            = 341u; // 1 + 4 + 16 + 64 + 256
   static constexpr uint32_t kMaxEdgePruneCus              = 85u;  // 1 + 4 + 16 + 64 (sizes 64..8)
+  static constexpr uint32_t kMaxTs4x4Blocks               = 256u; // 16 x 16 grid of 4x4 blocks in 64x64 CTU
+  static constexpr int32_t  kTsMaxJumpThresh              = 64;
 
   struct CtuPreAnalysisCfg
   {
@@ -59,6 +61,12 @@ public:
     std::array<std::array<uint8_t, kPreAnalysisAngModes>, kMaxPreAnalysisPus>   angModes{};
     std::array<uint8_t, kMaxPreAnalysisPus>                                             puFlags{};
     std::array<uint8_t, kMaxEdgePruneCus>                                               skipCuSplitByEdge{};
+    std::array<uint8_t, kMaxTs4x4Blocks>                                                allowTs4x4{};
+
+    static constexpr uint32_t ts4x4SlotIndex(uint32_t lx, uint32_t ly)
+    {
+      return ((ly >> 2u) << 4u) | (lx >> 2u);
+    }
 
     static constexpr uint32_t puSlotIndex(uint32_t lx, uint32_t ly, uint32_t puSize)
     {
@@ -102,6 +110,7 @@ public:
 
 private:
   void computeCtuEdgeMaps(uint32_t clipW, uint32_t clipH);
+  void computeCtuTsFlags(uint32_t clipW, uint32_t clipH);
   void computeBlockEdgeMetrics(uint32_t lx,
                                uint32_t ly,
                                uint32_t blockSize,

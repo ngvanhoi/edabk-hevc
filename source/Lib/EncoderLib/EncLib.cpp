@@ -407,6 +407,13 @@ bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
     errMsg = "Unsupported FastRmdMode";
     return false;
   }
+  if (cfg.mode == EncMode::Fast &&
+      cfg.fastQuantMode != FastQuantMode::FullRdoq &&
+      cfg.fastQuantMode != FastQuantMode::DirectParallelRdoq)
+  {
+    errMsg = "Unsupported FastQuantMode";
+    return false;
+  }
   if (cfg.sourceWidth <= 0 || cfg.sourceHeight <= 0)
   {
     errMsg = "SourceWidth and SourceHeight must be > 0";
@@ -719,7 +726,8 @@ bool EncLib::init(const EncCfg& cfg, std::string* errMsg)
 
   if (cfg.mode == EncMode::Fast)
   {
-    m_impl->flatEncCu = std::make_unique<FlatEncCu>(m_impl->trQuant, m_impl->staticRateTable, true, cfg.fastRmdMode);
+    m_impl->flatEncCu = std::make_unique<FlatEncCu>(
+      m_impl->trQuant, m_impl->staticRateTable, true, cfg.fastRmdMode, cfg.fastQuantMode);
     m_impl->staticRateTableQp = -1;
     m_impl->ctuStreamPipeline = std::make_unique<CtuStreamPipeline>();
     m_impl->ctuStreamPipeline->init(m_impl->sps, m_impl->pps, cfg);

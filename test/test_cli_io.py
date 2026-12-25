@@ -675,8 +675,8 @@ def main() -> int:
         # Keep the 838abd9 bitstream and its HM 20.0 decoded pixels even on hosts without HM.
         if rc == 0:
             for name, expected in [
-                ("str.bin", "84abce1b8cc88568078c77f3a3c8ff711be236a2178be647c183ad0e04df2d81"),
-                ("rec.yuv", "9c0b6ea377569b6733b84e03d2b5709d1d3aad98b2b459c250989d343e91b3c9"),
+                ("str.bin", "86045603dad39bcbc52e428c0bfb6cde8de17aff039248f53e804bd81c9d7901"),
+                ("rec.yuv", "0c6990686751dbe6687656dd807e073f43e8a40b5228daf86f4848d3eec8804a"),
             ]:
                 actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"
                 add_result(f"TILE-CORNER-{name}", "TILE", f"Fast 3+1 tiles {name}", actual == expected, expected, actual)
@@ -751,8 +751,8 @@ def main() -> int:
                                    w=130, h=98, frames=2, qp=27, verify_hm=True)
         if rc == 0:
             for name, expected in [
-                ("str.bin", "b01f579557e1ad48bd140a3895d2ed63b01866da8d7fe9b85a86470363b72e8e"),
-                ("rec.yuv", "b84b14d45edc86326fb90b92fddc517e9602ed7d63807bb8d4ea63138873b2b3"),
+                ("str.bin", "2b62c827294125a5ea7879dd1db2b1c7dab1dc2787882d01c684de1c0a75788a"),
+                ("rec.yuv", "eae48410cf502dcbc5833f6b755c99c287159b996b60240e5be20a9131190e4a"),
             ]:
                 actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"
                 add_result(f"FAST-STAGES-{name}", "FAST", f"B + LUT H {name}", actual == expected, expected, actual)
