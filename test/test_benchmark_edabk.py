@@ -1213,6 +1213,129 @@ class BenchmarkUtilsTest(unittest.TestCase):
         self.assertEqual(avg_bd["valid_clips_y"], 1)
         self.assertEqual(avg_bd["valid_clips_yuv"], 0)
 
+    def test_parse_bench_stats_cabac_and_tiles_backwards_compatible(self):
+        legacy = (
+            "BenchStats: CTUs=10 TU_calls=100 TU_calls/CTU=10.00 max_TU_calls/CTU=20 "
+            "RDOQ_calls=50 RDOQ_calls/CTU=5.00 CABAC_est_calls=0 CABAC_est_calls/CTU=0.00 "
+            "CABAC_estBit_calls=0 CABAC_estBit_calls/CTU=0.00 RMD_calls=100 RMD_calls/CTU=10.00 "
+            "max_RMD_calls/CTU=341 SATD_samples=160000 SATD_samples/CTU=16000.00 "
+            "max_SATD_samples/CTU=245760 TU_samples=6400 TU_samples/CTU=640.00 "
+            "max_TU_samples/CTU=1024 TU_4x4=40 TU_8x8=30 TU_16x16=20 TU_32x32=10 "
+            "max_TU_4x4/CTU=8 max_TU_8x8/CTU=6 max_TU_16x16/CTU=4 max_TU_32x32/CTU=2\n"
+        )
+        r_old = bm.parse_bench_stats(legacy)
+        self.assertIsNotNone(r_old)
+        self.assertNotIn("cabac_bins_per_ctu", r_old)
+        self.assertNotIn("tiles", r_old)
+
+        extended = (
+            legacy.strip()
+            + " CABAC_ctx_bins/CTU=500.50 max_CABAC_ctx_bins/CTU=900"
+            + " CABAC_ep_bins/CTU=200.25 max_CABAC_ep_bins/CTU=400"
+            + " CABAC_trm_bins/CTU=1.00 CABAC_bins/CTU=701.75 max_CABAC_bins/CTU=1200"
+            + " CABAC_bytes/CTU=64.50 max_CABAC_bytes/CTU=128"
+            + " Tiles=2 Tile_TU_imbalance=1.345 Tile_SATD_imbalance=1.050 Tile_bins_imbalance=1.420\n"
+        )
+        r_new = bm.parse_bench_stats(extended)
+        self.assertAlmostEqual(r_new["cabac_ctx_bins_per_ctu"], 500.50)
+        self.assertEqual(r_new["max_cabac_ctx_bins_per_ctu"], 900)
+        self.assertAlmostEqual(r_new["cabac_ep_bins_per_ctu"], 200.25)
+        self.assertEqual(r_new["max_cabac_ep_bins_per_ctu"], 400)
+        self.assertAlmostEqual(r_new["cabac_trm_bins_per_ctu"], 1.00)
+        self.assertAlmostEqual(r_new["cabac_bins_per_ctu"], 701.75)
+        self.assertEqual(r_new["max_cabac_bins_per_ctu"], 1200)
+        self.assertAlmostEqual(r_new["cabac_bytes_per_ctu"], 64.50)
+        self.assertEqual(r_new["max_cabac_bytes_per_ctu"], 128)
+        self.assertEqual(r_new["tiles"], 2)
+        self.assertAlmostEqual(r_new["tile_tu_imbalance"], 1.345)
+        self.assertAlmostEqual(r_new["tile_satd_imbalance"], 1.050)
+        self.assertAlmostEqual(r_new["tile_bins_imbalance"], 1.420)
+
+    def test_compute_ssim_and_bdrate_ssim(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            w, h = 64, 64
+            frame_bytes = w * h * 3 // 2
+            orig = p / "orig.yuv"
+            rec = p / "rec.yuv"
+            data_orig = bytes((i * 13 + 7) % 256 for i in range(frame_bytes))
+            data_rec = bytes((b + 1) if (i % 17 == 0 and b < 255) else b for i, b in enumerate(data_orig))
+            orig.write_bytes(data_orig)
+            rec.write_bytes(data_rec)
+            ssim_same = bm.compute_ssim(orig, orig, w, h)
+            ssim_diff = bm.compute_ssim(orig, rec, w, h)
+            self.assertIsNotNone(ssim_same)
+            self.assertAlmostEqual(ssim_same, 1.0, places=5)
+            self.assertIsNotNone(ssim_diff)
+            self.assertTrue(0.0 < ssim_diff < 1.0)
+
+        # Without ssim field, bd_rate_ssim_pct is cleanly omitted (including through round_bdrate_map).
+        no_ssim = {
+            "a": self._make_rd_runs(1.0),
+            "b": self._make_rd_runs(0.9),
+        }
+        res_no = bm.compute_bdrate_vs_anchor(no_ssim, "a")
+        self.assertNotIn("bd_rate_ssim_pct", res_no["b"])
+        raw_no = bm.compute_bdrate_vs_anchor(no_ssim, "a", round_digits=None)
+        rnd_no = bm.round_bdrate_map(raw_no)
+        self.assertNotIn("bd_rate_ssim_pct", rnd_no["b"])
+
+        # With valid ssim in (0, 1), bd_rate_ssim_pct is preserved and rounded through round_bdrate_map.
+        with_ssim_a = self._make_rd_runs(1.0)
+        with_ssim_b = self._make_rd_runs(0.9)
+        with_ssim_b_unrounded = self._make_rd_runs(0.89874)
+        for r, sv in zip(with_ssim_a, (0.99, 0.98, 0.96, 0.92)):
+            r["ssim"] = sv
+        for r, sv in zip(with_ssim_b, (0.99, 0.98, 0.96, 0.92)):
+            r["ssim"] = sv
+        for r, sv in zip(with_ssim_b_unrounded, (0.99, 0.98, 0.96, 0.92)):
+            r["ssim"] = sv
+        res_yes = bm.compute_bdrate_vs_anchor({"a": with_ssim_a, "b": with_ssim_b}, "a")
+        self.assertIn("bd_rate_ssim_pct", res_yes["b"])
+        self.assertAlmostEqual(res_yes["b"]["bd_rate_ssim_pct"], -10.0, places=2)
+
+        raw_yes = bm.compute_bdrate_vs_anchor({"a": with_ssim_a, "b": with_ssim_b_unrounded}, "a", round_digits=None)
+        rnd_yes = bm.round_bdrate_map(raw_yes)
+        self.assertIn("bd_rate_ssim_pct", rnd_yes["b"])
+        self.assertEqual(rnd_yes["b"]["bd_rate_ssim_pct"], -10.13)
+
+        # accumulate_bdrate + summarize_bdrate_accum emit avg_bd_rate_ssim_pct only when provided.
+        accum = {}
+        bm.accumulate_bdrate(accum, "with_ssim", -10.0, -10.0, -10.126)
+        bm.accumulate_bdrate(accum, "with_ssim", -8.0, -8.0, -7.874)
+        bm.accumulate_bdrate(accum, "without_ssim", 1.0, 2.0, None)
+        summary = bm.summarize_bdrate_accum(accum)
+        self.assertEqual(summary["with_ssim"]["avg_bd_rate_ssim_pct"], -9.0)
+        self.assertEqual(summary["with_ssim"]["valid_clips_ssim"], 2)
+        self.assertNotIn("avg_bd_rate_ssim_pct", summary["without_ssim"])
+        self.assertNotIn("valid_clips_ssim", summary["without_ssim"])
+
+    def test_cli_accepts_4k_evaluation_set(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            dummy_enc = td_path / "enc"
+            dummy_enc.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            dummy_enc.chmod(0o755)
+            dummy_cfg = td_path / "cfg.cfg"
+            dummy_cfg.write_text("QP : 32\n", encoding="utf-8")
+            dummy_manifest = td_path / "manifest.json"
+            dummy_manifest.write_text(json.dumps({"4k_evaluation": []}), encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable, str(bm.EDABK_ROOT / "test/benchmark_edabk.py"),
+                    "--manifest", str(dummy_manifest),
+                    "--set", "4k_evaluation",
+                    "--encoder", str(dummy_enc),
+                    "--cfg", str(dummy_cfg),
+                    "--no-verify-decode",
+                    "--no-x265",
+                ],
+                capture_output=True, text=True, timeout=15,
+            )
+            # Parser accepted 4k_evaluation; empty list triggers "No clips selected." (not argparse invalid choice).
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("No clips selected.", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

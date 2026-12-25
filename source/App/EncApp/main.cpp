@@ -245,12 +245,38 @@ int main(int argc, char* argv[])
               static_cast<unsigned long long>(totalBits));
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   {
-    const BenchCounters& bc   = BenchCounters::instance();
-    const double         ctus      = (bc.ctuCalls > 0u) ? static_cast<double>(bc.ctuCalls) : 1.0;
-    const double         rmds      = (bc.rmdCalls > 0u) ? static_cast<double>(bc.rmdCalls) : 1.0;
-    const double         s2Pus     = (bc.stage2RmdPus > 0u) ? static_cast<double>(bc.stage2RmdPus) : 1.0;
-    const double         mpm0Miss  = (static_cast<double>(bc.mpm0MissCount) * 100.0) / s2Pus;
-    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f max_TU_calls/CTU=%llu RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f CABAC_estBit_calls=%llu CABAC_estBit_calls/CTU=%.2f RMD_calls=%llu RMD_calls/CTU=%.2f max_RMD_calls/CTU=%llu SATD_samples=%llu SATD_samples/CTU=%.2f max_SATD_samples/CTU=%llu TU_samples=%llu TU_samples/CTU=%.2f max_TU_samples/CTU=%llu TU_4x4=%llu TU_8x8=%llu TU_16x16=%llu TU_32x32=%llu max_TU_4x4/CTU=%llu max_TU_8x8/CTU=%llu max_TU_16x16/CTU=%llu max_TU_32x32/CTU=%llu RMD_cands/PU=%.2f max_RMD_cands/PU=%llu Stage1_SATD/CTU=%.2f max_Stage1_SATD/CTU=%llu Late_SATD/CTU=%.2f max_Late_SATD/CTU=%llu Pre_PUs/CTU=%.2f Used_PUs/CTU=%.2f Wasted_SATD/CTU=%.2f MPM0_miss_pct=%.2f\n",
+    const BenchCounters& bc       = BenchCounters::instance();
+    const double         ctus     = (bc.ctuCalls > 0u) ? static_cast<double>(bc.ctuCalls) : 1.0;
+    const double         rmds     = (bc.rmdCalls > 0u) ? static_cast<double>(bc.rmdCalls) : 1.0;
+    const double         s2Pus    = (bc.stage2RmdPus > 0u) ? static_cast<double>(bc.stage2RmdPus) : 1.0;
+    const double         mpm0Miss = (static_cast<double>(bc.mpm0MissCount) * 100.0) / s2Pus;
+    const uint64_t       totalCabacBins = bc.cabacCtxBins + bc.cabacEpBins + bc.cabacTrmBins;
+    auto calcTileImbalance = [](const uint64_t* arr, uint32_t nTiles) -> double
+    {
+      if (nTiles <= 1u)
+      {
+        return 1.0;
+      }
+      uint64_t sum    = 0u;
+      uint64_t maxVal = 0u;
+      for (uint32_t t = 0u; t < nTiles; ++t)
+      {
+        sum += arr[t];
+        if (arr[t] > maxVal)
+        {
+          maxVal = arr[t];
+        }
+      }
+      if (sum == 0u)
+      {
+        return 1.0;
+      }
+      return (static_cast<double>(maxVal) * static_cast<double>(nTiles)) / static_cast<double>(sum);
+    };
+    const double tileTuImb   = calcTileImbalance(bc.tileTuCalls, bc.numTiles);
+    const double tileSatdImb = calcTileImbalance(bc.tileSatdSamples, bc.numTiles);
+    const double tileBinsImb = calcTileImbalance(bc.tileCabacBins, bc.numTiles);
+    std::printf("BenchStats: CTUs=%llu TU_calls=%llu TU_calls/CTU=%.2f max_TU_calls/CTU=%llu RDOQ_calls=%llu RDOQ_calls/CTU=%.2f CABAC_est_calls=%llu CABAC_est_calls/CTU=%.2f CABAC_estBit_calls=%llu CABAC_estBit_calls/CTU=%.2f RMD_calls=%llu RMD_calls/CTU=%.2f max_RMD_calls/CTU=%llu SATD_samples=%llu SATD_samples/CTU=%.2f max_SATD_samples/CTU=%llu TU_samples=%llu TU_samples/CTU=%.2f max_TU_samples/CTU=%llu TU_4x4=%llu TU_8x8=%llu TU_16x16=%llu TU_32x32=%llu max_TU_4x4/CTU=%llu max_TU_8x8/CTU=%llu max_TU_16x16/CTU=%llu max_TU_32x32/CTU=%llu RMD_cands/PU=%.2f max_RMD_cands/PU=%llu Stage1_SATD/CTU=%.2f max_Stage1_SATD/CTU=%llu Late_SATD/CTU=%.2f max_Late_SATD/CTU=%llu Pre_PUs/CTU=%.2f Used_PUs/CTU=%.2f Wasted_SATD/CTU=%.2f MPM0_miss_pct=%.2f CABAC_ctx_bins/CTU=%.2f max_CABAC_ctx_bins/CTU=%llu CABAC_ep_bins/CTU=%.2f max_CABAC_ep_bins/CTU=%llu CABAC_trm_bins/CTU=%.2f CABAC_bins/CTU=%.2f max_CABAC_bins/CTU=%llu CABAC_bytes/CTU=%.2f max_CABAC_bytes/CTU=%llu Tiles=%u Tile_TU_imbalance=%.3f Tile_SATD_imbalance=%.3f Tile_bins_imbalance=%.3f\n",
                 static_cast<unsigned long long>(bc.ctuCalls),
                 static_cast<unsigned long long>(bc.tuCalls),
                 static_cast<double>(bc.tuCalls) / ctus,
@@ -287,7 +313,20 @@ int main(int argc, char* argv[])
                 static_cast<double>(bc.preAnalysisPus) / ctus,
                 static_cast<double>(bc.usedPreAnalysisPus) / ctus,
                 static_cast<double>(bc.wastedSatdSamples) / ctus,
-                mpm0Miss);
+                mpm0Miss,
+                static_cast<double>(bc.cabacCtxBins) / ctus,
+                static_cast<unsigned long long>(bc.maxCabacCtxBinsPerCtu),
+                static_cast<double>(bc.cabacEpBins) / ctus,
+                static_cast<unsigned long long>(bc.maxCabacEpBinsPerCtu),
+                static_cast<double>(bc.cabacTrmBins) / ctus,
+                static_cast<double>(totalCabacBins) / ctus,
+                static_cast<unsigned long long>(bc.maxCabacBinsPerCtu),
+                static_cast<double>(bc.cabacBytes) / ctus,
+                static_cast<unsigned long long>(bc.maxCabacBytesPerCtu),
+                bc.numTiles,
+                tileTuImb,
+                tileSatdImb,
+                tileBinsImb);
   }
 #endif
   return 0;

@@ -2961,6 +2961,128 @@ void testBenchCountersExactGeometry()
   runPaddedCase(130, 98, 136, 104, 6u);
   runPaddedCase(66, 66, 72, 72, 4u);
 }
+
+void testBenchCountersCabacAndTileImbalance()
+{
+  auto makeAsymmetricBuffers = [](Int w, Int h, std::vector<Pel>& yBuf, std::vector<Pel>& uBuf, std::vector<Pel>& vBuf)
+  {
+    const UInt cw = static_cast<UInt>(w) >> 1;
+    const UInt ch = static_cast<UInt>(h) >> 1;
+    yBuf.assign(static_cast<size_t>(w) * static_cast<size_t>(h), Pel(128));
+    uBuf.assign(static_cast<size_t>(cw) * ch, Pel(128));
+    vBuf.assign(static_cast<size_t>(cw) * ch, Pel(128));
+    // Left half flat (Pel(128)), right half high-frequency checkerboard/gradient noise.
+    uint32_t rng = 0x12345678u;
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = w / 2; x < w; ++x)
+      {
+        rng = rng * 1664525u + 1013904223u;
+        yBuf[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+          static_cast<Pel>((((x + y) & 1) ? 200 : 50) + static_cast<Int>((rng >> 27) & 31u) - 16);
+      }
+    }
+  };
+
+  auto runAndCheck = [&](EncMode mode, Int w, Int h, Int qp, Int numTileColsMinus1, bool lfCrossTile, Int sliceMode, Int sliceArg, bool whiteNoise, bool asymmetric) -> BenchCounters
+  {
+    EncCfg cfg;
+    cfg.mode                    = mode;
+    cfg.sourceWidth             = w;
+    cfg.sourceHeight            = h;
+    cfg.framesToBeEncoded       = 1;
+    cfg.qp                      = qp;
+    cfg.numTileColumnsMinus1    = numTileColsMinus1;
+    cfg.tileUniformSpacing      = (numTileColsMinus1 > 0);
+    cfg.lfCrossTileBoundaryFlag = lfCrossTile;
+    cfg.sliceMode               = sliceMode;
+    cfg.sliceArgument           = sliceArg;
+    cfg.lfCrossSliceBoundaryFlag = lfCrossTile;
+    cfg.useSAO                  = false;
+
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+
+    const UInt       cw = static_cast<UInt>(w) >> 1;
+    const UInt       ch = static_cast<UInt>(h) >> 1;
+    std::vector<Pel> yBuf, uBuf, vBuf;
+    if (whiteNoise)
+    {
+      yBuf.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+      uBuf.resize(static_cast<size_t>(cw) * ch);
+      vBuf.resize(static_cast<size_t>(cw) * ch);
+      uint32_t rng = 0xDEADBEEFu;
+      auto nextPel = [&]() -> Pel { rng = rng * 1664525u + 1013904223u; return static_cast<Pel>((rng >> 24) & 0xFFu); };
+      for (Pel& p : yBuf) p = nextPel();
+      for (Pel& p : uBuf) p = nextPel();
+      for (Pel& p : vBuf) p = nextPel();
+    }
+    else if (asymmetric)
+    {
+      makeAsymmetricBuffers(w, h, yBuf, uBuf, vBuf);
+    }
+
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+
+    BenchCounters::instance().reset();
+    std::vector<NalUnitPacket> au;
+    Picture                    rec;
+    EncFrameStats              stats;
+    enc.encodePicture(0, org, au, rec, &stats);
+    const BenchCounters bc = BenchCounters::instance();
+    enc.destroy();
+
+    const uint64_t expectedTrmBins =
+      bc.ctuCalls + ((numTileColsMinus1 > 0 && sliceMode == 0) ? static_cast<uint64_t>(numTileColsMinus1) : 0ull);
+    const uint64_t totalBins = bc.cabacCtxBins + bc.cabacEpBins + bc.cabacTrmBins;
+    TEST_CHECK(bc.cabacCtxBins > 0u);
+    TEST_CHECK(bc.cabacEpBins > 0u);
+    TEST_CHECK(bc.cabacTrmBins == expectedTrmBins);
+    TEST_CHECK(bc.maxCabacBinsPerCtu >= bc.maxCabacCtxBinsPerCtu);
+    TEST_CHECK(bc.maxCabacBinsPerCtu <= totalBins);
+    TEST_CHECK(bc.cabacBytes > 0u && bc.maxCabacBytesPerCtu > 0u);
+    return bc;
+  };
+
+  // Fast 1x1, 2x1-lf0, 2x1-lf0-s3 on asymmetric 512x256 frame.
+  {
+    const BenchCounters bc1 = runAndCheck(EncMode::Fast, 512, 256, 27, 0, true, 0, 0, false, true);
+    TEST_CHECK(bc1.numTiles == 1u);
+    TEST_CHECK(bc1.tileCtuCount[0] == bc1.ctuCalls);
+    TEST_CHECK(bc1.tileTuCalls[0] == bc1.tuCalls);
+    TEST_CHECK(bc1.tileSatdSamples[0] == bc1.satdSamples);
+    TEST_CHECK(bc1.tileCabacBins[0] == bc1.cabacCtxBins + bc1.cabacEpBins + bc1.cabacTrmBins);
+  }
+  for (int sliceMode : { 0, 3 })
+  {
+    const BenchCounters bc2 = runAndCheck(EncMode::Fast, 512, 256, 27, 1, false, sliceMode, (sliceMode == 3 ? 1 : 0), false, true);
+    TEST_CHECK(bc2.numTiles == 2u);
+    TEST_CHECK(bc2.tileCtuCount[0] + bc2.tileCtuCount[1] == bc2.ctuCalls);
+    TEST_CHECK(bc2.tileTuCalls[0] + bc2.tileTuCalls[1] == bc2.tuCalls);
+    TEST_CHECK(bc2.tileSatdSamples[0] + bc2.tileSatdSamples[1] == bc2.satdSamples);
+    TEST_CHECK(bc2.tileCabacBins[0] + bc2.tileCabacBins[1] == bc2.cabacCtxBins + bc2.cabacEpBins + bc2.cabacTrmBins);
+    // Right tile is noisy while left tile is flat => strictly imbalanced TU & CABAC bins.
+    TEST_CHECK(bc2.tileTuCalls[1] > bc2.tileTuCalls[0]);
+    TEST_CHECK(bc2.tileCabacBins[1] > bc2.tileCabacBins[0]);
+  }
+  // Exact 1x1 must not pollute real CABAC bin counters with RDO BitEstimator calls.
+  {
+    const BenchCounters bcE = runAndCheck(EncMode::Exact, 512, 256, 27, 0, true, 0, 0, false, true);
+    TEST_CHECK(bcE.cabacEstCalls > 0u);
+    TEST_CHECK(bcE.cabacTrmBins == bcE.ctuCalls);
+    TEST_CHECK(bcE.tileCabacBins[0] == bcE.cabacCtxBins + bcE.cabacEpBins + bcE.cabacTrmBins);
+  }
+  // QP=0 white noise 64x64 worst-case byte check.
+  {
+    const BenchCounters bcW = runAndCheck(EncMode::Fast, 64, 64, 0, 0, true, 0, 0, true, false);
+    TEST_CHECK(bcW.maxCabacBytesPerCtu <= CtuStreamPipeline::kMaxCabacBytesPerCtu8Bit);
+  }
+}
 #endif
 
 void testFastRmdGradientEdgeCases()
@@ -3553,6 +3675,7 @@ int main()
   testIssue31PreAnalysisDecoupling();
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   testBenchCountersExactGeometry();
+  testBenchCountersCabacAndTileImbalance();
 #endif
   std::cout << "ModelTests: ALL PASSED" << std::endl;
   return 0;

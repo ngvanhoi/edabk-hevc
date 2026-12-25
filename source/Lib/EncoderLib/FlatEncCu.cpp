@@ -274,7 +274,7 @@ void FlatEncCu::compressCtuStreaming(Picture&                                   
 
 void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice)
 {
-  EDABK_BENCH_INC_CTU();
+  EDABK_BENCH_BEGIN_CTU_TILE(pic.tileIdxMap[ctuRsAddr]);
   const Position ctuOrig   = pic.pcs.ctuOrigin(ctuRsAddr);
   const uint32_t picWidth  = static_cast<uint32_t>(pic.picWidth);
   const uint32_t picHeight = static_cast<uint32_t>(pic.picHeight);

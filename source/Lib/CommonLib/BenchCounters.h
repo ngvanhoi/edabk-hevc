@@ -7,11 +7,14 @@
 #ifndef EDABK_HEVC_COMMONLIB_BENCHCOUNTERS_H
 #define EDABK_HEVC_COMMONLIB_BENCHCOUNTERS_H
 
+#include <algorithm>
 #include <cstdint>
 
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
 struct BenchCounters
 {
+  static constexpr uint32_t kMaxTrackedTiles = 64u;
+
   uint64_t ctuCalls             = 0;
   uint64_t tuCalls              = 0;
   uint64_t curCtuTuCalls        = 0;
@@ -44,6 +47,26 @@ struct BenchCounters
   uint64_t tuCountBySize[4]{};
   uint64_t curCtuTuCountBySize[4]{};
   uint64_t maxTuCountBySizePerCtu[4]{};
+  uint64_t cabacCtxBins           = 0;
+  uint64_t curCtuCabacCtxBins     = 0;
+  uint64_t maxCabacCtxBinsPerCtu  = 0;
+  uint64_t cabacEpBins            = 0;
+  uint64_t curCtuCabacEpBins      = 0;
+  uint64_t maxCabacEpBinsPerCtu   = 0;
+  uint64_t cabacTrmBins           = 0;
+  uint64_t curCtuCabacTrmBins     = 0;
+  uint64_t maxCabacTrmBinsPerCtu  = 0;
+  uint64_t maxCabacBinsPerCtu     = 0;
+  uint64_t cabacBytes             = 0;
+  uint64_t curCtuCabacBytes       = 0;
+  uint64_t maxCabacBytesPerCtu    = 0;
+  uint32_t numTiles               = 1u;
+  uint32_t curCtuTileIdx          = 0u;
+  uint32_t curCabacTileIdx        = 0u;
+  uint64_t tileCtuCount[kMaxTrackedTiles]{};
+  uint64_t tileTuCalls[kMaxTrackedTiles]{};
+  uint64_t tileSatdSamples[kMaxTrackedTiles]{};
+  uint64_t tileCabacBins[kMaxTrackedTiles]{};
 
   static BenchCounters& instance()
   {
@@ -88,11 +111,44 @@ struct BenchCounters
       curCtuTuCountBySize[i]    = 0;
       maxTuCountBySizePerCtu[i] = 0;
     }
+    cabacCtxBins           = 0;
+    curCtuCabacCtxBins     = 0;
+    maxCabacCtxBinsPerCtu  = 0;
+    cabacEpBins            = 0;
+    curCtuCabacEpBins      = 0;
+    maxCabacEpBinsPerCtu   = 0;
+    cabacTrmBins           = 0;
+    curCtuCabacTrmBins     = 0;
+    maxCabacTrmBinsPerCtu  = 0;
+    maxCabacBinsPerCtu     = 0;
+    cabacBytes             = 0;
+    curCtuCabacBytes       = 0;
+    maxCabacBytesPerCtu    = 0;
+    numTiles               = 1u;
+    curCtuTileIdx          = 0u;
+    curCabacTileIdx        = 0u;
+    for (uint32_t t = 0; t < kMaxTrackedTiles; ++t)
+    {
+      tileCtuCount[t]    = 0;
+      tileTuCalls[t]     = 0;
+      tileSatdSamples[t] = 0;
+      tileCabacBins[t]   = 0;
+    }
   }
 
-  void beginCtu()
+  void beginFrame(uint32_t tileCount)
+  {
+    numTiles = std::max<uint32_t>(1u, std::min<uint32_t>(tileCount, kMaxTrackedTiles));
+  }
+
+  void beginCtu(uint32_t tileIdx = 0u)
   {
     ++ctuCalls;
+    curCtuTileIdx = tileIdx;
+    if (tileIdx < kMaxTrackedTiles)
+    {
+      ++tileCtuCount[tileIdx];
+    }
     curCtuTuCalls     = 0;
     curCtuRmdCalls    = 0;
     curCtuSatdSamples       = 0;
@@ -109,6 +165,10 @@ struct BenchCounters
   {
     ++tuCalls;
     ++curCtuTuCalls;
+    if (curCtuTileIdx < kMaxTrackedTiles)
+    {
+      ++tileTuCalls[curCtuTileIdx];
+    }
     if (curCtuTuCalls > maxTuCallsPerCtu)
     {
       maxTuCallsPerCtu = curCtuTuCalls;
@@ -163,6 +223,10 @@ struct BenchCounters
     const uint64_t samples = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
     satdSamples += samples;
     curCtuSatdSamples += samples;
+    if (curCtuTileIdx < kMaxTrackedTiles)
+    {
+      tileSatdSamples[curCtuTileIdx] += samples;
+    }
     if (curCtuSatdSamples > maxSatdSamplesPerCtu)
     {
       maxSatdSamplesPerCtu = curCtuSatdSamples;
@@ -208,9 +272,85 @@ struct BenchCounters
       ++mpm0MissCount;
     }
   }
+
+  void beginCabacCtu(uint32_t tileIdx)
+  {
+    curCabacTileIdx    = tileIdx;
+    curCtuCabacCtxBins = 0;
+    curCtuCabacEpBins  = 0;
+    curCtuCabacTrmBins = 0;
+    curCtuCabacBytes   = 0;
+  }
+
+  void updateMaxCabacBins()
+  {
+    const uint64_t total = curCtuCabacCtxBins + curCtuCabacEpBins + curCtuCabacTrmBins;
+    if (total > maxCabacBinsPerCtu)
+    {
+      maxCabacBinsPerCtu = total;
+    }
+  }
+
+  void incCabacCtxBin()
+  {
+    ++cabacCtxBins;
+    ++curCtuCabacCtxBins;
+    if (curCtuCabacCtxBins > maxCabacCtxBinsPerCtu)
+    {
+      maxCabacCtxBinsPerCtu = curCtuCabacCtxBins;
+    }
+    updateMaxCabacBins();
+    if (curCabacTileIdx < kMaxTrackedTiles)
+    {
+      ++tileCabacBins[curCabacTileIdx];
+    }
+  }
+
+  void addCabacEpBins(uint32_t n)
+  {
+    const uint64_t count = static_cast<uint64_t>(n);
+    cabacEpBins += count;
+    curCtuCabacEpBins += count;
+    if (curCtuCabacEpBins > maxCabacEpBinsPerCtu)
+    {
+      maxCabacEpBinsPerCtu = curCtuCabacEpBins;
+    }
+    updateMaxCabacBins();
+    if (curCabacTileIdx < kMaxTrackedTiles)
+    {
+      tileCabacBins[curCabacTileIdx] += count;
+    }
+  }
+
+  void incCabacTrmBin()
+  {
+    ++cabacTrmBins;
+    ++curCtuCabacTrmBins;
+    if (curCtuCabacTrmBins > maxCabacTrmBinsPerCtu)
+    {
+      maxCabacTrmBinsPerCtu = curCtuCabacTrmBins;
+    }
+    updateMaxCabacBins();
+    if (curCabacTileIdx < kMaxTrackedTiles)
+    {
+      ++tileCabacBins[curCabacTileIdx];
+    }
+  }
+
+  void endCabacCtu(uint64_t ctuBytes)
+  {
+    cabacBytes += ctuBytes;
+    curCtuCabacBytes = ctuBytes;
+    if (ctuBytes > maxCabacBytesPerCtu)
+    {
+      maxCabacBytesPerCtu = ctuBytes;
+    }
+  }
 };
 
-#define EDABK_BENCH_INC_CTU()                      (BenchCounters::instance().beginCtu())
+#define EDABK_BENCH_BEGIN_FRAME(nTiles)            (BenchCounters::instance().beginFrame((nTiles)))
+#define EDABK_BENCH_BEGIN_CTU_TILE(tileIdx)        (BenchCounters::instance().beginCtu((tileIdx)))
+#define EDABK_BENCH_INC_CTU()                      (BenchCounters::instance().beginCtu(0u))
 #define EDABK_BENCH_INC_TU(w, h)                   (BenchCounters::instance().incTu((w), (h)))
 #define EDABK_BENCH_INC_RDOQ()                     (++BenchCounters::instance().rdoqCalls)
 #define EDABK_BENCH_INC_CABAC_EST()                (++BenchCounters::instance().cabacEstCalls)
@@ -222,7 +362,14 @@ struct BenchCounters
 #define EDABK_BENCH_ADD_LATE_SATD_SAMPLES(w, h)    (BenchCounters::instance().addLateSatdSamples((w), (h)))
 #define EDABK_BENCH_RECORD_PRE_USAGE(p, u, w)      (BenchCounters::instance().recordPreAnalysisUsage((p), (u), (w)))
 #define EDABK_BENCH_RECORD_STAGE2_MPM0(hit)        (BenchCounters::instance().recordStage2Mpm0((hit)))
+#define EDABK_BENCH_BEGIN_CABAC_CTU(tileIdx)       (BenchCounters::instance().beginCabacCtu((tileIdx)))
+#define EDABK_BENCH_END_CABAC_CTU(bytes)           (BenchCounters::instance().endCabacCtu((bytes)))
+#define EDABK_BENCH_INC_CABAC_CTX_BIN()            (BenchCounters::instance().incCabacCtxBin())
+#define EDABK_BENCH_ADD_CABAC_EP_BINS(n)           (BenchCounters::instance().addCabacEpBins((n)))
+#define EDABK_BENCH_INC_CABAC_TRM_BIN()            (BenchCounters::instance().incCabacTrmBin())
 #else
+#define EDABK_BENCH_BEGIN_FRAME(nTiles)            ((void)0)
+#define EDABK_BENCH_BEGIN_CTU_TILE(tileIdx)        ((void)0)
 #define EDABK_BENCH_INC_CTU()                      ((void)0)
 #define EDABK_BENCH_INC_TU(w, h)                   ((void)0)
 #define EDABK_BENCH_INC_RDOQ()                     ((void)0)
@@ -235,6 +382,11 @@ struct BenchCounters
 #define EDABK_BENCH_ADD_LATE_SATD_SAMPLES(w, h)    ((void)0)
 #define EDABK_BENCH_RECORD_PRE_USAGE(p, u, w)      ((void)0)
 #define EDABK_BENCH_RECORD_STAGE2_MPM0(hit)        ((void)0)
+#define EDABK_BENCH_BEGIN_CABAC_CTU(tileIdx)       ((void)0)
+#define EDABK_BENCH_END_CABAC_CTU(bytes)           ((void)0)
+#define EDABK_BENCH_INC_CABAC_CTX_BIN()            ((void)0)
+#define EDABK_BENCH_ADD_CABAC_EP_BINS(n)           ((void)0)
+#define EDABK_BENCH_INC_CABAC_TRM_BIN()            ((void)0)
 #endif
 
 #endif

@@ -7,6 +7,7 @@
 #include "EncLib.h"
 
 #include "BinEncoder.h"
+#include "CommonLib/BenchCounters.h"
 #include "CommonLib/BitStream.h"
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/DeblockingFilter.h"
@@ -780,6 +781,7 @@ void EncLib::encodePicture(Int                                           poc,
 
   Picture& pic = m_impl->pic;
   pic.resetForNewFrame(m_impl->sps, m_impl->pps);
+  EDABK_BENCH_BEGIN_FRAME(static_cast<uint32_t>(pic.tiles.size()));
 
   Slice templateSlice                  = pic.slice(0);
   templateSlice.poc                    = poc;
