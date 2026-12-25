@@ -465,6 +465,7 @@ void IntraRdoSearch::intraCodingTuBlock(Picture&     pic,
   const UInt        chMode     = bIsLuma ? m_trialCu.puAtLuma(tuLumaArea.pos()).lumaIntraMode
                                          : m_trialCu.resolvedChromaDir();
 
+  assert(tuSize.area() <= kMaxTuPels);
   PelBuf predBuf(m_scratch.pred.data(), tuSize.width, tuSize);
   PelBuf resiBuf(m_scratchResi.data(), tuSize.width, tuSize);
 
@@ -483,7 +484,7 @@ void IntraRdoSearch::intraCodingTuBlock(Picture&     pic,
     {
       for (UInt y = 0; y < tuSize.height; ++y)
       {
-        std::memcpy(m_sharedPredTs[compID].data() + y * tuSize.width, predBuf.row(y), tuSize.width * sizeof(Pel));
+        std::memcpy(m_sharedPredTs.data() + y * tuSize.width, predBuf.row(y), tuSize.width * sizeof(Pel));
       }
     }
   }
@@ -491,7 +492,7 @@ void IntraRdoSearch::intraCodingTuBlock(Picture&     pic,
   {
     for (UInt y = 0; y < tuSize.height; ++y)
     {
-      std::memcpy(predBuf.row(y), m_sharedPredTs[compID].data() + y * tuSize.width, tuSize.width * sizeof(Pel));
+      std::memcpy(predBuf.row(y), m_sharedPredTs.data() + y * tuSize.width, tuSize.width * sizeof(Pel));
     }
   }
 
@@ -544,7 +545,8 @@ void IntraRdoSearch::intraCodingTuBlock(Picture&     pic,
   PelBuf recPicBuf = targetRecSubBuf(pic, compID, lumaToComponent420(tuLumaArea, compID));
   reconstructTuBlock(predBuf, resiBuf, recoBlk, recPicBuf, bitDepth);
 
-  distOut += FixedPointRdCost::calcWeightedSse(bitDepth, recoBlk, origBlk, compID, m_trialCu.qp);
+  const Int qpOff = isChroma(compID) ? slice.pps.chromaQpOffset[compID] : 0;
+  distOut += FixedPointRdCost::calcWeightedSse(bitDepth, recoBlk, origBlk, compID, m_trialCu.qp, qpOff, pic.chromaFormat);
 }
 
 void IntraRdoSearch::buildDeterministicRqtDepth1(const Area& cuArea, PartSize partSize, UInt tuLog2Max)
@@ -623,7 +625,7 @@ void IntraRdoSearch::buildDeterministicRqtDepth1(const Area& cuArea, PartSize pa
 
 void IntraRdoSearch::estIntraPredLuma(Picture&     pic,
                                        const Slice& slice,
-                                       YuvBlock&    rec,
+                                       YuvView      rec,
                                        Distortion&  outDistY)
 {
   const UInt numPUs     = m_trialCu.numPUs;
@@ -845,7 +847,7 @@ void IntraRdoSearch::estIntraPredLuma(Picture&     pic,
 
 void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
                                          const Slice& slice,
-                                         YuvBlock&    rec,
+                                         YuvView      rec,
                                          Distortion&  outDistC)
 {
   const UInt   numComps     = getNumberValidComponents(pic.chromaFormat);
@@ -1060,7 +1062,7 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
 }
 
 IntraRdoSearch::Trial IntraRdoSearch::evaluate(Picture& pic, const Slice& slice, UInt ctuRsAddr, const Area& cuArea,
-                                                uint32_t depth, PartSize partSize, YuvBlock& rec)
+                                                uint32_t depth, PartSize partSize, YuvView rec)
 {
   m_trialCu.cuId                = INVALID_CU_ID;
   m_trialCu.ctuRsAddr           = ctuRsAddr;

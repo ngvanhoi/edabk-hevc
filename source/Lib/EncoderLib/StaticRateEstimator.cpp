@@ -281,9 +281,10 @@ uint32_t estimateCoeffLevelsFracBits(const StaticRateTable&            rt,
       --scanPosSig;
     }
 
+    assert((1u << sizeIdx) == codingParameters.widthInGroups);
     const Int cgBlkPos = static_cast<Int>(codingParameters.scanCG[subSet]);
-    const Int cgPosY   = cgBlkPos / static_cast<Int>(codingParameters.widthInGroups);
-    const Int cgPosX   = cgBlkPos - (cgPosY * static_cast<Int>(codingParameters.widthInGroups));
+    const Int cgPosY   = cgBlkPos >> static_cast<Int>(sizeIdx);
+    const Int cgPosX   = cgBlkPos & static_cast<Int>((1u << sizeIdx) - 1u);
 
     if (subSet == lastSet || subSet == 0)
     {

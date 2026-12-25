@@ -228,9 +228,9 @@ void IntraPreAnalysis::computeBlockEdgeMetrics(uint32_t lx,
                                                 int32_t& outSubGMaxV,
                                                 bool     computeSubStrips) const
 {
-  const uint32_t shift = 2u * log2BlockSize;
-  const uint32_t half  = blockSize >> 1;
-  const uint32_t quart = blockSize >> 2;
+  const uint32_t shift      = 2u * log2BlockSize;
+  const uint32_t half       = blockSize >> 1;
+  const uint32_t quartShift = (log2BlockSize >= 2u) ? (log2BlockSize - 2u) : 0u;
 
   int32_t sumY    = 0;
   int32_t sumF[4] = {};
@@ -274,7 +274,7 @@ void IntraPreAnalysis::computeBlockEdgeMetrics(uint32_t lx,
     const int16_t* f3Row = m_ctuLocalEdge[3].data() + ro;
 
     const int32_t  sV     = (ry < half) ? 1 : -1;
-    const uint32_t bandH  = computeSubStrips ? (ry / quart) : 0u;
+    const uint32_t bandH  = computeSubStrips ? (ry >> quartShift) : 0u;
 
     for (uint32_t rx = 0; rx < blockSize; ++rx)
     {
@@ -303,7 +303,7 @@ void IntraPreAnalysis::computeBlockEdgeMetrics(uint32_t lx,
       if (computeSubStrips)
       {
         stripH[bandH] += sH * devY;
-        stripV[rx / quart] += sV * devY;
+        stripV[rx >> quartShift] += sV * devY;
       }
 
       lAccum[0] += std::abs(int32_t(f0Row[rx]) - meanF[0]);

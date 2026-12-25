@@ -44,6 +44,23 @@ class EncSampleAdaptiveOffset : public SampleAdaptiveOffset
 public:
   using CtuSaoStats = std::array<std::array<SaoStatData, NUM_SAO_NEW_TYPES>, MAX_NUM_COMPONENT>;
 
+  // Compact 1-pass streaming SAO statistics per component (288 B/comp, 864 B/CTU; RTL 13b count + 21b diff):
+  // 4 EO types x 4 active classes (0=FULL_VALLEY, 1=HALF_VALLEY, 2=HALF_PEAK, 3=FULL_PEAK; PLAIN skipped) + 32 BO bands.
+  static constexpr UInt kNumSaoEoTypes      = 4u;
+  static constexpr UInt kNumActiveEoClasses = 4u;
+  struct StreamingCompSaoStats
+  {
+    std::array<std::array<int32_t, kNumActiveEoClasses>, kNumSaoEoTypes>  eoDiff{};
+    std::array<std::array<uint16_t, kNumActiveEoClasses>, kNumSaoEoTypes> eoCount{};
+    std::array<int32_t, NUM_SAO_BO_CLASSES>                               boDiff{};
+    std::array<uint16_t, NUM_SAO_BO_CLASSES>                              boCount{};
+
+    void reset();
+  };
+  using StreamingCtuSaoStats = std::array<StreamingCompSaoStats, MAX_NUM_COMPONENT>;
+  static_assert(sizeof(StreamingCompSaoStats) == 288u, "Expected 288 B per component");
+  static_assert(sizeof(StreamingCtuSaoStats) == 864u, "Expected 864 B per CTU");
+
   EncSampleAdaptiveOffset()           = default;
   ~EncSampleAdaptiveOffset() override = default;
 
@@ -71,20 +88,39 @@ public:
                                        const SaoBoundaryAvail&                        postDbfAvail,
                                        bool                                           deferRight,
                                        bool                                           deferBelow,
-                                       CtuSaoStats&                                   outStats);
+                                       StreamingCtuSaoStats&                          outStats);
 
-  static void decideSingleCtuFixedPoint(ChromaFormat           chromaFmt,
-                                        const BitDepths&       depths,
-                                        const Bool             sliceEnabled[MAX_NUM_COMPONENT],
-                                        const CtuSaoStats&     ctuStats,
-                                        const StaticRateTable& rateTable,
-                                        int64_t                lambdaYQ16,
-                                        int64_t                lambdaCQ16,
-                                        uint32_t               chromaWeightQ12,
-                                        const SAOBlkParam*     leftReconParam,
-                                        const SAOBlkParam*     aboveReconParam,
-                                        SAOBlkParam&           outCodedParam,
-                                        SAOBlkParam&           outReconParam);
+  static void decideSingleCtuFixedPoint(ChromaFormat                      chromaFmt,
+                                        const BitDepths&                  depths,
+                                        const Bool                        sliceEnabled[MAX_NUM_COMPONENT],
+                                        const StreamingCtuSaoStats&       ctuStats,
+                                        const StaticRateTable&            rateTable,
+                                        int64_t                           lambdaYQ16,
+                                        const std::array<int64_t, 2>&     lambdaChromaQ16,
+                                        const std::array<uint32_t, 2>&    chromaWeightQ12,
+                                        const SAOBlkParam*                leftReconParam,
+                                        const SAOBlkParam*                aboveReconParam,
+                                        SAOBlkParam&                      outCodedParam,
+                                        SAOBlkParam&                      outReconParam);
+
+  static void decideSingleCtuFixedPoint(ChromaFormat                chromaFmt,
+                                        const BitDepths&            depths,
+                                        const Bool                  sliceEnabled[MAX_NUM_COMPONENT],
+                                        const StreamingCtuSaoStats& ctuStats,
+                                        const StaticRateTable&      rateTable,
+                                        int64_t                     lambdaYQ16,
+                                        int64_t                     lambdaCQ16,
+                                        uint32_t                    chromaWeightQ12,
+                                        const SAOBlkParam*          leftReconParam,
+                                        const SAOBlkParam*          aboveReconParam,
+                                        SAOBlkParam&                outCodedParam,
+                                        SAOBlkParam&                outReconParam)
+  {
+    const std::array<int64_t, 2>  lamC = { lambdaCQ16, lambdaCQ16 };
+    const std::array<uint32_t, 2> wC   = { chromaWeightQ12, chromaWeightQ12 };
+    decideSingleCtuFixedPoint(chromaFmt, depths, sliceEnabled, ctuStats, rateTable,
+                              lambdaYQ16, lamC, wC, leftReconParam, aboveReconParam, outCodedParam, outReconParam);
+  }
 
 private:
   void getStatistics(std::vector<CtuSaoStats>& blkStats,

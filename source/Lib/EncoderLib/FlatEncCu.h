@@ -41,12 +41,27 @@ public:
   CPelBuf lastCtuPreDbfBuf(ComponentID comp, const Area& clippedLuma) const
   {
     const Area local(0, 0, clippedLuma.width, clippedLuma.height);
-    return m_bestRec[0]->subPlaneBuf(comp, local);
+    return m_bestRec[0].subPlaneBuf(comp, local);
   }
 
 private:
   using YuvBlock   = IntraRdoSearch::YuvBlock;
-  using CoeffBlock = IntraRdoSearch::CoeffBlock;
+  using YuvView    = IntraRdoSearch::YuvView;
+  using CoeffView  = IntraRdoSearch::CoeffView;
+
+  // Exact per-depth (64 >> d)^2 sample/metadata capacities across d = 0..3:
+  //   Luma pels:   4096 + 1024 + 256 + 64 = 5440 (d=0..2 split: 5376)
+  //   Chroma pels: 1024 +  256 +  64 + 16 = 1360 (d=0..2 split: 1344)
+  //   CuLeafs:       64 +   16 +   4 +  1 =   85 (d=0..2 split:   84; d=3 never splits)
+  //   RQTNodes:     341 +   85 +  21 +  5 =  452 (d=0..2 split:  447; d=3 never splits)
+  static constexpr uint32_t kPackedLumaPelsAll     = 5440u;
+  static constexpr uint32_t kPackedChromaPelsAll   = 1360u;
+  static constexpr uint32_t kPackedLumaPelsSplit   = 5376u;
+  static constexpr uint32_t kPackedChromaPelsSplit = 1344u;
+  static constexpr uint32_t kPackedBestLeaves      = 85u;
+  static constexpr uint32_t kPackedSplitLeaves     = 84u;
+  static constexpr uint32_t kPackedBestRqtNodes    = 452u;
+  static constexpr uint32_t kPackedSplitRqtNodes   = 447u;
 
   struct CuLeaf
   {
@@ -81,15 +96,19 @@ private:
     uint16_t                                      bestLeafCount  = 0;
     uint16_t                                      bestRqtCount   = 0;
 
-    uint64_t                                      splitFracBits  = 0;
-    Distortion                                    splitDist      = 0;
-    uint16_t                                      splitLeafCount = 0;
-    uint16_t                                      splitRqtCount  = 0;
+    uint64_t splitFracBits  = 0;
+    Distortion splitDist    = 0;
+    uint16_t splitLeafCount = 0;
+    uint16_t splitRqtCount  = 0;
 
-    std::array<CuLeaf, kMaxLeavesPerCtu>          bestLeaves{};
-    std::array<RQTNode, kMaxRqtNodesPerCtu>       bestRqtPool{};
-    std::array<CuLeaf, kMaxLeavesPerCtu>          splitLeaves{};
-    std::array<RQTNode, kMaxRqtNodesPerCtu>       splitRqtPool{};
+    uint16_t bestLeafCap    = 0;
+    uint16_t bestRqtCap     = 0;
+    uint16_t splitLeafCap   = 0;
+    uint16_t splitRqtCap    = 0;
+    CuLeaf*  bestLeaves     = nullptr;
+    RQTNode* bestRqtPool    = nullptr;
+    CuLeaf*  splitLeaves    = nullptr;
+    RQTNode* splitRqtPool   = nullptr;
   };
 
   void checkIntraMode(Picture&      pic,
@@ -108,6 +127,7 @@ private:
 
   void addSplitFlagFracBits(const Picture& pic,
                               const Slice&   slice,
+                              UInt           ctuRsAddr,
                               const Area&    cuArea,
                               uint32_t       depth,
                               bool           splitFlag,
@@ -122,7 +142,7 @@ private:
                             uint32_t            ctuRsAddr,
                             const Area&         ctuArea,
                             const CuStackFrame& rootFrame,
-                            const CoeffBlock&   ctuCoeffs);
+                            CoeffView           ctuCoeffs);
 
   const StaticRateTable& m_rateTable;
   bool                   m_enableAllZeroEarlyStop = true;
@@ -133,14 +153,31 @@ private:
   IntraPreAnalysis                        m_pre;
   IntraPredictionScratch                  m_scratch;
   IntraRdoSearch                          m_rdo;
-  std::array<YuvBlock, kMaxCuDepth>       m_recPoolA{};
-  std::array<YuvBlock, kMaxCuDepth>       m_recPoolB{};
-  std::array<YuvBlock*, kMaxCuDepth>      m_bestRec{};
-  std::array<YuvBlock*, kMaxCuDepth>      m_tempRec{};
-  std::array<CoeffBlock, kMaxCuDepth>     m_coeffPoolA{};
-  std::array<CoeffBlock, kMaxCuDepth>     m_coeffPoolB{};
-  std::array<CoeffBlock*, kMaxCuDepth>    m_bestCoeff{};
-  std::array<CoeffBlock*, kMaxCuDepth>    m_splitCoeff{};
+
+  struct PackedRecStorage
+  {
+    std::array<Pel, kPackedLumaPelsAll>   y{};
+    std::array<Pel, kPackedChromaPelsAll> cb{};
+    std::array<Pel, kPackedChromaPelsAll> cr{};
+  };
+  PackedRecStorage                        m_recStorageA{};
+  PackedRecStorage                        m_recStorageB{};
+  std::array<YuvView, kMaxCuDepth>        m_bestRec{};
+  std::array<YuvView, kMaxCuDepth>        m_tempRec{};
+
+  std::array<TCoeff, kPackedLumaPelsAll>     m_bestCoeffY{};
+  std::array<TCoeff, kPackedChromaPelsAll>   m_bestCoeffCb{};
+  std::array<TCoeff, kPackedChromaPelsAll>   m_bestCoeffCr{};
+  std::array<TCoeff, kPackedLumaPelsSplit>   m_splitCoeffY{};
+  std::array<TCoeff, kPackedChromaPelsSplit> m_splitCoeffCb{};
+  std::array<TCoeff, kPackedChromaPelsSplit> m_splitCoeffCr{};
+  std::array<CoeffView, kMaxCuDepth>         m_bestCoeff{};
+  std::array<CoeffView, kMaxCuDepth>         m_splitCoeff{};
+
+  std::array<CuLeaf, kPackedBestLeaves>      m_bestLeavesStorage{};
+  std::array<CuLeaf, kPackedSplitLeaves>     m_splitLeavesStorage{};
+  std::array<RQTNode, kPackedBestRqtNodes>   m_bestRqtStorage{};
+  std::array<RQTNode, kPackedSplitRqtNodes>  m_splitRqtStorage{};
 
   CodingUnit m_metaCu{};
   CodingUnit m_publishCu{};
