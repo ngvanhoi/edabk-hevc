@@ -23,21 +23,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-EDABK_ROOT = Path(__file__).resolve().parent.parent
-
-
-def find_default_hm_decoder() -> str:
-    env_val = os.environ.get("HM_DECODER", "")
-    if env_val and os.path.isfile(env_val):
-        return env_val
-    candidates = [
-        EDABK_ROOT.parent / "HM/bin/TAppDecoderStatic",
-        EDABK_ROOT.parent / "HEVC_reference_software/bin/TAppDecoderStatic",
-    ]
-    for p in candidates:
-        if p.is_file():
-            return str(p)
-    return ""
+from hm_utils import EDABK_ROOT, find_default_hm_decoder
 
 
 def sha256_bytes(data: bytes) -> str:

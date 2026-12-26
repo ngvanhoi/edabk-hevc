@@ -26,21 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import subprocess
 
-EDABK_ROOT = Path(__file__).resolve().parent.parent
-
-
-def find_default_hm_bin(name: str, env_var: str) -> str:
-    env_val = os.environ.get(env_var, "")
-    if env_val and os.path.isfile(env_val):
-        return env_val
-    candidates = [
-        EDABK_ROOT.parent / "HM/bin" / f"{name}Static",
-        EDABK_ROOT.parent / "HEVC_reference_software/bin" / f"{name}Static",
-    ]
-    for p in candidates:
-        if p.is_file():
-            return str(p)
-    return ""
+from hm_utils import EDABK_ROOT, find_default_hm_bin
 
 
 def sha256_file(path: Path) -> str:

@@ -362,6 +362,8 @@ uint32_t truncateTuCoeffsToBudget(TCoeff*                          coeffBuf,
                                   const TUEntropyCodingParameters& codingParams,
                                   bool                             tsEligible,
                                   uint32_t                         tuBudget,
+                                  TCoeff*                          workCoeff,
+                                  TCoeff*                          bestCoeff,
                                   bool&                            outNonZero)
 {
   const UInt totalCoeffs = width * height;
@@ -385,17 +387,15 @@ uint32_t truncateTuCoeffsToBudget(TCoeff*                          coeffBuf,
     return 0u;
   }
 
-  std::array<TCoeff, MAX_TU_SIZE * MAX_TU_SIZE> workCoeff{};
-  std::array<TCoeff, MAX_TU_SIZE * MAX_TU_SIZE> bestCoeff{};
-  uint32_t                                      bestBins = 0u;
-  bool                                          bestNz   = false;
+  uint32_t bestBins = 0u;
+  bool     bestNz   = false;
 
   Int lo = 1;
   Int hi = lastScanPos + 1;
   while (lo <= hi)
   {
     const Int mid = lo + ((hi - lo) >> 1);
-    std::memcpy(workCoeff.data(), coeffBuf, sizeof(TCoeff) * totalCoeffs);
+    std::memcpy(workCoeff, coeffBuf, sizeof(TCoeff) * totalCoeffs);
     for (Int pos = mid; pos <= lastScanPos; ++pos)
     {
       workCoeff[codingParams.scan[pos]] = 0;
@@ -404,7 +404,7 @@ uint32_t truncateTuCoeffsToBudget(TCoeff*                          coeffBuf,
     TCoeff absSum = 0;
     if (sdhEnabled)
     {
-      absSum = repairSdhParityMonotonic(workCoeff.data(), width, height, codingParams);
+      absSum = repairSdhParityMonotonic(workCoeff, width, height, codingParams);
     }
     else
     {
@@ -417,7 +417,7 @@ uint32_t truncateTuCoeffsToBudget(TCoeff*                          coeffBuf,
 
     const uint32_t bins = (absSum > 0)
                             ? (tsBins + StaticRateEstimator::countCoeffLevelsBins(
-                                          workCoeff.data(), width, height, comp, slice, codingParams, sdhEnabled))
+                                          workCoeff, width, height, comp, slice, codingParams, sdhEnabled))
                             : 0u;
     if (bins <= tuBudget)
     {
@@ -425,7 +425,7 @@ uint32_t truncateTuCoeffsToBudget(TCoeff*                          coeffBuf,
       bestNz   = (absSum > 0);
       if (bestNz)
       {
-        std::memcpy(bestCoeff.data(), workCoeff.data(), sizeof(TCoeff) * totalCoeffs);
+        std::memcpy(bestCoeff, workCoeff, sizeof(TCoeff) * totalCoeffs);
       }
       lo = mid + 1;
     }
@@ -437,7 +437,7 @@ uint32_t truncateTuCoeffsToBudget(TCoeff*                          coeffBuf,
 
   if (bestNz)
   {
-    std::memcpy(coeffBuf, bestCoeff.data(), sizeof(TCoeff) * totalCoeffs);
+    std::memcpy(coeffBuf, bestCoeff, sizeof(TCoeff) * totalCoeffs);
     outNonZero = true;
     return bestBins;
   }
@@ -714,7 +714,8 @@ void FlatEncCu::enforceCtuBinBudget(Picture&      pic,
                                     (slot.tbSize.width <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
             bool nonZero = false;
             curBins = truncateTuCoeffsToBudget(coeffPtr, slot.tbSize.width, slot.tbSize.height, comp, slice,
-                                               codingParams, tsEligible, tuBudget, nonZero);
+                                               codingParams, tsEligible, tuBudget,
+                                               m_tier2WorkCoeff.data(), m_tier2BestCoeff.data(), nonZero);
             if (!nonZero)
             {
               slot.cbf           = false;

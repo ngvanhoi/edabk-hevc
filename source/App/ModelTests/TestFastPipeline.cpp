@@ -1,0 +1,1756 @@
+/* The copyright in this software is being made available under the BSD
+ * License, included below. This software may be subject to other third party
+ * and contributor rights, including patent rights, and no such rights are
+ * granted under this license.
+ */
+
+#include "TestCommon.h"
+
+namespace
+{
+void testFlatEncCuDeterminismAndBitWidthInvariants()
+{
+  auto runFlatCase = [](Int w, Int h, Int confRight, Int confBottom, Int qp, UInt maxPartDepth, UInt tuLog2Max, Int frames)
+  {
+    EncCfg cfg;
+    cfg.mode                    = EncMode::Fast;
+    cfg.sourceWidth             = w + confRight;
+    cfg.sourceHeight            = h + confBottom;
+    cfg.confWinRight            = confRight;
+    cfg.confWinBottom           = confBottom;
+    cfg.framesToBeEncoded       = frames;
+    cfg.qp                      = qp;
+    cfg.maxPartitionDepth       = maxPartDepth;
+    cfg.quadtreeTULog2MaxSize   = tuLog2Max;
+    cfg.quadtreeTUMaxDepthIntra = 3;
+
+    const UInt       cw = static_cast<UInt>(w) / 2u;
+    const UInt       ch = static_cast<UInt>(h) / 2u;
+    std::vector<Pel> yBuf(static_cast<size_t>(w) * static_cast<size_t>(h));
+    std::vector<Pel> uBuf(cw * ch);
+    std::vector<Pel> vBuf(cw * ch);
+
+    auto runOnce = [&](std::vector<std::vector<uint8_t>>& outNalBytes, std::vector<Pel>& outY)
+    {
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      TEST_CHECK(enc.sps().quadtreeTUMaxDepthIntra == 1u);
+
+      for (Int poc = 0; poc < frames; ++poc)
+      {
+        for (Int y = 0; y < h; ++y)
+        {
+          for (Int x = 0; x < w; ++x)
+          {
+            const Int edge = (((x / 8) + (y / 8) + poc) & 1) ? 235 : 16;
+            const Int grad = (x * 11 + y * 5 + poc * 29) & 0xFF;
+            yBuf[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+              static_cast<Pel>((edge + (grad >> 2)) & 0xFF);
+          }
+        }
+        std::fill(uBuf.begin(), uBuf.end(), static_cast<Pel>((96 + poc * 23) & 0xFF));
+        std::fill(vBuf.begin(), vBuf.end(), static_cast<Pel>((160 - poc * 17) & 0xFF));
+
+        const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+          CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+          CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+          CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+        };
+        std::vector<NalUnitPacket> au;
+        Picture                    rec;
+        EncFrameStats              stats;
+        enc.encodePicture(poc, org, au, rec, &stats);
+        TEST_CHECK(!au.empty());
+        TEST_CHECK(stats.bits > 0u);
+        for (const auto& pkt : au)
+        {
+          outNalBytes.push_back(pkt.nalUnitData);
+        }
+        const CPelBuf recY = rec.recBuf(COMPONENT_Y);
+        for (UInt y = 0; y < recY.height; ++y)
+        {
+          const Pel* row = recY.row(y);
+          outY.insert(outY.end(), row, row + recY.width);
+        }
+      }
+      enc.destroy();
+    };
+
+    std::vector<std::vector<uint8_t>> nalsA, nalsB;
+    std::vector<Pel>                  recA, recB;
+    runOnce(nalsA, recA);
+    runOnce(nalsB, recB);
+    TEST_CHECK(nalsA == nalsB);
+    TEST_CHECK(recA == recB);
+  };
+
+  runFlatCase(64, 64, 0, 0, 0, 4, 5, 2);
+  runFlatCase(64, 64, 0, 0, 22, 4, 5, 1);
+  runFlatCase(64, 64, 0, 0, 32, 3, 5, 1);
+  runFlatCase(64, 64, 0, 0, 51, 4, 3, 1);
+  runFlatCase(66, 66, 6, 6, 27, 4, 5, 1);
+  runFlatCase(48, 48, 16, 16, 37, 2, 4, 1);
+}
+
+void testFixedPointRdCostTables()
+{
+  for (Int qp = 0; qp <= 51; ++qp)
+  {
+    const double dLambda = 0.57 * std::pow(2.0, (static_cast<double>(qp) - 12.0) / 3.0);
+    const long long refLambdaQ16 = std::llround(dLambda * 65536.0);
+    const long long refSqrtQ12   = std::llround(std::sqrt(dLambda) * 4096.0);
+    const Int       qpc          = getScaledChromaQP(qp, CHROMA_420);
+    const double    weight       = std::pow(2.0, static_cast<double>(qp - qpc) / 3.0);
+    const long long refWeightQ12 = std::llround(weight * 4096.0);
+
+    const long long gotLambda = static_cast<long long>(FixedPointRdCost::lambdaQ16(qp));
+    const long long gotSqrt   = static_cast<long long>(FixedPointRdCost::sqrtLambdaQ12(qp));
+    const long long gotWeight = static_cast<long long>(FixedPointRdCost::chromaWeightQ12(qp));
+    TEST_CHECK(std::llabs(gotLambda - refLambdaQ16) <= 1);
+    TEST_CHECK(std::llabs(gotSqrt - refSqrtQ12) <= 1);
+    TEST_CHECK(std::llabs(gotWeight - refWeightQ12) <= 1);
+  }
+
+  // Worst-case 64-bit CTU RD cost bound check
+  const uint64_t worstCost = FixedPointRdCost::calcRdCostQ16(200000u, 800000000u, 51);
+  TEST_CHECK(worstCost < FixedPointRdCost::kMaxCost);
+  TEST_CHECK(worstCost > (static_cast<uint64_t>(800000000u) << FixedPointRdCost::kLambdaShift));
+
+  // Verify weighted SSE matches RdCost::calcDistPart within +/-1 across sample QPs
+  std::array<Pel, 64> origData{};
+  std::array<Pel, 64> curData{};
+  for (size_t i = 0; i < 64; ++i)
+  {
+    origData[i] = static_cast<Pel>((i * 19u + 13u) & 0xFFu);
+    curData[i]  = static_cast<Pel>((i * 17u + 31u) & 0xFFu);
+  }
+  const CPelBuf origBuf(origData.data(), 8, 8, 8);
+  const CPelBuf curBuf(curData.data(), 8, 8, 8);
+  const BitDepths bitDepths{};
+
+  for (Int qp : { 0, 22, 29, 30, 32, 37, 45, 51 })
+  {
+    const Int    qpc    = getScaledChromaQP(qp, CHROMA_420);
+    const double weight = std::pow(2.0, static_cast<double>(qp - qpc) / 3.0);
+    RdCost       refRd;
+    refRd.setLambda(0.57 * std::pow(2.0, (static_cast<double>(qp) - 12.0) / 3.0), bitDepths);
+    refRd.setDistortionWeight(COMPONENT_Y, 1.0);
+    refRd.setDistortionWeight(COMPONENT_Cb, weight);
+    refRd.setDistortionWeight(COMPONENT_Cr, weight);
+
+    for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb, COMPONENT_Cr })
+    {
+      const Distortion refDist = refRd.calcDistPart(8, curBuf, origBuf, comp);
+      const Distortion fixDist = FixedPointRdCost::calcWeightedSse(8, curBuf, origBuf, comp, qp);
+      const long long  diff    = static_cast<long long>(fixDist) - static_cast<long long>(refDist);
+      const long long  tol     = (comp == COMPONENT_Y) ? 0 : std::max<long long>(1, static_cast<long long>(refDist) / 2048);
+      TEST_CHECK(std::llabs(diff) <= tol);
+    }
+  }
+}
+
+void testFixedPointQuantIntRdoqAndQp0Ubsan()
+{
+  // 1. Verify rem-invariant integer RDOQ & SDH constants match HM formulas for all rem in [0..5], per in [0..8]
+  for (Int rem = 0; rem < SCALING_LIST_REM_NUM; ++rem)
+  {
+    for (Int per = 0; per <= 8; ++per)
+    {
+      const Int qp = 6 * per + rem;
+      if (qp > 51)
+      {
+        continue;
+      }
+      const double dLam = 0.57 * std::pow(2.0, (static_cast<double>(qp) - 12.0) / 3.0);
+      const double qs   = static_cast<double>(g_quantScales[rem]);
+      const double iqs  = static_cast<double>(g_invQuantScales[rem]);
+      const long long refLam = std::llround((dLam * qs * qs) / std::ldexp(1.0, 12 + 2 * per));
+      const long long refSdh = static_cast<long long>(iqs * iqs * std::ldexp(1.0, 2 * per) / dLam / 16.0 + 0.5);
+      TEST_CHECK(std::llabs(static_cast<long long>(FixedPointQuantConst::kRdoqLambdaPerBit[static_cast<size_t>(rem)]) - refLam) <= 1);
+      TEST_CHECK(std::llabs(FixedPointQuantConst::kSdhRdFactor[static_cast<size_t>(rem)] - refSdh) <= 1);
+    }
+  }
+
+  // 2. Test all-zero residual early exit in quantIntRdoq
+  {
+    StaticRateTable rateTable;
+    rateTable.initForIntraQp(32);
+
+    std::array<TCoeff, 64> zeroSrc{};
+    std::array<TCoeff, 64> dst{};
+    dst.fill(99);
+    TuQuantParams params;
+    params.compID        = COMPONENT_Y;
+    params.log2TrSize    = 3;
+    params.channelBitDepth = 8;
+    params.maxLog2TrDynamicRange = 15;
+    params.signDataHiding = true;
+    getTUEntropyCodingParameters(params.codingParameters, 8, 8, COMPONENT_Y, SCAN_DIAG, false);
+    const QpParam qpParam(32, CHANNEL_TYPE_LUMA, 0, 0, CHROMA_420);
+
+    TCoeff absSum = 123;
+    quantIntRdoq(params, rateTable, CCoeffBuf(zeroSrc.data(), 8, 8, 8), CoeffBuf(dst.data(), 8, 8, 8),
+                     absSum, qpParam);
+    TEST_CHECK(absSum == 0);
+    for (TCoeff c : dst)
+    {
+      TEST_CHECK(c == 0);
+    }
+  }
+
+  // 3. Direct quantIntRdoq unit test on non-zero residuals at QP=0 and QP=51 (SDH on/off, TS on/off)
+  {
+    TrQuant trQuant;
+    trQuant.init(32, false, false, false, false);
+    BitDepths bd{};
+    const Int maxDyn[MAX_NUM_CHANNEL_TYPE] = { 15, 15 };
+    trQuant.setFlatScalingList(maxDyn, bd);
+
+    std::array<Pel, 16> resiData{};
+    for (size_t i = 0; i < 16; ++i)
+    {
+      const size_t x = i & 3u;
+      const size_t y = i >> 2u;
+      resiData[i]    = (((x + y) & 1u) != 0u) ? Pel(255) : Pel(-255);
+    }
+
+    for (Int qp : { 0, 22, 32, 51 })
+    {
+      StaticRateTable rateTable;
+      rateTable.initForIntraQp(qp);
+      const QpParam qpParam(qp, CHANNEL_TYPE_LUMA, 0, 0, CHROMA_420);
+
+      for (bool useTs : { false, true })
+      {
+        for (bool useSdh : { true, false })
+        {
+          TuQuantParams params;
+          params.compID                = COMPONENT_Y;
+          params.log2TrSize            = 2;
+          params.channelBitDepth       = 8;
+          params.maxLog2TrDynamicRange = 15;
+          params.useTransformSkip      = useTs;
+          params.useDst                = true;
+          params.rotateResidual        = useTs;
+          params.signDataHiding        = useSdh;
+          getTUEntropyCodingParameters(params.codingParameters, 4, 4, COMPONENT_Y, SCAN_DIAG, useTs);
+
+          std::array<TCoeff, 16> coeffA{};
+          std::array<TCoeff, 16> coeffB{};
+          TCoeff                 sumA = 0;
+          TCoeff                 sumB = 0;
+          trQuant.forwardBlockFixedPoint(params, rateTable, CPelBuf(resiData.data(), 4, 4, 4),
+                                    CoeffBuf(coeffA.data(), 4, 4, 4), sumA, qpParam);
+          auto original = rateTable;
+          original.blockCbpBits = original.quantCbpBits;
+          trQuant.forwardBlockFixedPoint(params, original, CPelBuf(resiData.data(), 4, 4, 4),
+                                    CoeffBuf(coeffB.data(), 4, 4, 4), sumB, qpParam);
+          TEST_CHECK(sumA == sumB);
+          TEST_CHECK(coeffA == coeffB);
+          for (TCoeff c : coeffA)
+          {
+            TEST_CHECK(c >= -32768 && c <= 32767);
+          }
+        }
+      }
+    }
+  }
+
+  // 4. End-to-end 8-bit 0/255 checkerboard at QP=0 and QP=51 through Exact(useRDOQ=false -> Quant.cpp:264) and Fast
+  for (EncMode mode : { EncMode::Exact, EncMode::Fast })
+  {
+    for (Int qp : { 0, 51 })
+    {
+      EncCfg cfg;
+      cfg.mode                    = mode;
+      cfg.sourceWidth             = 64;
+      cfg.sourceHeight            = 64;
+      cfg.framesToBeEncoded       = 1;
+      cfg.qp                      = qp;
+      cfg.useRDOQ                 = false;
+      cfg.useRDOQTS               = false;
+      cfg.useSignDataHiding       = true;
+      cfg.maxPartitionDepth       = 4;
+      cfg.quadtreeTULog2MaxSize   = 5;
+      cfg.quadtreeTUMaxDepthIntra = 1;
+
+      std::vector<Pel> yBuf(64u * 64u);
+      std::vector<Pel> uBuf(32u * 32u, 128);
+      std::vector<Pel> vBuf(32u * 32u, 128);
+      for (UInt y = 0; y < 64u; ++y)
+      {
+        for (UInt x = 0; x < 64u; ++x)
+        {
+          yBuf[y * 64u + x] = (((x / 4u) + (y / 4u)) & 1u) ? Pel(255) : Pel(0);
+        }
+      }
+
+      const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+        CPelBuf(yBuf.data(), 64, 64u, 64u),
+        CPelBuf(uBuf.data(), 32, 32u, 32u),
+        CPelBuf(vBuf.data(), 32, 32u, 32u),
+      };
+
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      std::vector<NalUnitPacket> au;
+      Picture                    rec;
+      EncFrameStats              stats;
+      enc.encodePicture(0, org, au, rec, &stats);
+      TEST_CHECK(!au.empty());
+      TEST_CHECK(stats.bits > 0u);
+      enc.destroy();
+    }
+  }
+}
+
+void testHeaderRateTable()
+{
+  // 6-anchor LUT: {12, 22, 27, 32, 37, 45}. Middle 4 match the frozen Cloud fixture exactly;
+  // outer two (QP 12, 45) are probability-extrapolated pairs clamped to p0 in [0.01, 0.99].
+  constexpr Int kAnchors[6] = { 12, 22, 27, 32, 37, 45 };
+  constexpr int32_t expected[6][24] = {
+    {  43378,  24108,  84167,   8727,  97030,   6497,  18645,  52999,  39722,  26707,  18293,  53736,
+      120285,   3866, 217706,    475,  52614,  18833, 217706,    475,  11619,  72031,   6646,  96032 },
+    {  33359,  32185,  58900,  16037,  88540,   7888,  35113,  30534,  45443,  22783,  11514,  72409,
+       67709,  12897, 112402,   4602,  31748,  33811,  56917,  16862,   9871,  78897,   4164, 116920 },
+    {  29047,  36807,  50005,  20164,  84806,   8599,  46158,  22345,  48586,  20937,   8458,  85520,
+       54030,  18155,  76410,  10468,  23986,  43562,  23469,  44356,   9021,  82745,   2970, 132305 },
+    {  19149,  51974,  43513,  24019,  80271,   9558,  55370,  17540,  51673,  19300,   6125,  99637,
+       46627,  22065,  60855,  15269,  19582,  51120,  31192,  34398,   8353,  86057,   2099, 148271 },
+    {  14874,  61908,  37827,  28199,  77477,  10207,  64400,  13985,  54876,  17764,   4826, 110270,
+       37997,  28060,  48888,  20769,  15935,  59151,  24485,  42817,   6973,  93920,   1180, 175057 },
+    {   8748,  84063,  29949,  35766,  73325,  11265,  83810,   8800,  60500,  15405,   2819, 134700,
+       26811,  39585,  34427,  31165,  10630,  75763,  15410,  60488,   4846, 110081,    475, 217706 },
+  };
+  StaticRateTable rt;
+  for (Int qp = 0; qp <= 51; ++qp)
+  {
+    rt.initForIntraQp(qp);
+    const std::array<int32_t, 2> actual[] = {
+      rt.splitFlagBits[0], rt.splitFlagBits[1], rt.splitFlagBits[2], rt.partSizeBits,
+      rt.intraLumaPredModeBits, rt.intraChromaPredModeBits, rt.blockCbpBits[0], rt.blockCbpBits[1],
+      rt.blockCbpBits[5], rt.blockCbpBits[6], rt.transformSkipBits[0], rt.transformSkipBits[1]
+    };
+    const Int q = std::clamp(qp, kAnchors[0], kAnchors[5]);
+    Int       l = 0;
+    while (l < 4 && q > kAnchors[l + 1])
+    {
+      ++l;
+    }
+    const Int span = kAnchors[l + 1] - kAnchors[l];
+    const Int w    = q - kAnchors[l];
+    const Int half = span >> 1;
+    for (Int i = 0; i < 24; ++i)
+    {
+      const Int value = ((span - w) * expected[l][i] + w * expected[l + 1][i] + half) / span;
+      TEST_CHECK(actual[i / 2][i % 2] == value);
+    }
+
+    Ctx ctx;
+    ctx.init(I_SLICE, qp);
+    for (uint16_t i = 0; i < rt.quantCbpBits.size(); ++i)
+    {
+      for (Int b : { 0, 1 })
+      {
+        TEST_CHECK(rt.quantCbpBits[i][b] == ctx[ContextSetCfg::QtCbf(i)].getEntropyBits(b));
+        if (i != 0 && i != 1 && i != 5 && i != 6)
+        {
+          TEST_CHECK(rt.blockCbpBits[i][b] == rt.quantCbpBits[i][b]);
+        }
+      }
+    }
+  }
+}
+
+void testStaticRateEstimatorAndFixedPointSao()
+{
+  // 1. Compare StaticRateEstimator against CABACWriter initialized at I_SLICE across QPs
+  for (Int qp : { 0, 22, 32, 37, 51 })
+  {
+    StaticRateTable rt;
+    rt.initForIntraQp(qp);
+
+    // Compare syntax traversal at equal prices. The fitted prices are tested separately.
+    Ctx initial;
+    initial.init(I_SLICE, qp);
+    auto costs = [&](uint16_t id)
+    {
+      return std::array<int32_t, 2>{ initial[id].getEntropyBits(0), initial[id].getEntropyBits(1) };
+    };
+    for (uint16_t i = 0; i < rt.splitFlagBits.size(); ++i)
+      rt.splitFlagBits[i] = costs(ContextSetCfg::SplitFlag(i));
+    for (uint16_t i = 0; i < rt.transformSkipBits.size(); ++i)
+      rt.transformSkipBits[i] = costs(ContextSetCfg::TransformSkip(i));
+    rt.partSizeBits            = costs(ContextSetCfg::PartSize(0));
+    rt.intraLumaPredModeBits   = costs(ContextSetCfg::IntraLumaPredMode(0));
+    rt.intraChromaPredModeBits = costs(ContextSetCfg::IntraChromaPredMode(0));
+    rt.blockCbpBits            = rt.quantCbpBits;
+
+    Slice slice;
+    slice.sliceType                        = I_SLICE;
+    slice.sliceQp                          = qp;
+    slice.encCABACTableIdx                 = I_SLICE;
+    slice.sps.extendedPrecision            = false;
+    slice.sps.cabacBypassAlignment         = false;
+    slice.sps.persistentRiceAdaptation     = false;
+    slice.sps.bitDepths.recon[0]           = 8;
+    slice.sps.bitDepths.recon[1]           = 8;
+    slice.sps.maxLog2TrDynamicRange[0]     = 15;
+    slice.sps.maxLog2TrDynamicRange[1]     = 15;
+    slice.pps.useTransformSkip             = true;
+    slice.pps.log2MaxTransformSkipBlockSize = 2;
+    slice.pps.signDataHidingEnabled        = true;
+
+    auto makeFreshEst = [&](BitEstimator& est)
+    {
+      est.init(nullptr);
+      est.getCtx().init(I_SLICE, qp);
+      est.start();
+      est.setBinCountingEnableFlag(true);
+      est.resetBits();
+    };
+
+    // Split flag: exact Q15 match
+    for (UInt ctx = 0; ctx < 3u; ++ctx)
+    {
+      for (bool split : { false, true })
+      {
+        BitEstimator est;
+        makeFreshEst(est);
+        CABACWriter(est).codeSplitFlag(split, ctx);
+        const uint64_t refFrac = est.getEstFracBits();
+        const uint32_t gotFrac = StaticRateEstimator::estimateSplitFlagFracBits(rt, split, ctx);
+        TEST_CHECK(gotFrac == refFrac);
+      }
+    }
+
+    // Luma modes 0..34: exact Q15 match
+    const Int mpm[NUM_MOST_PROBABLE_MODES] = { 0, 1, 26 };
+    for (UInt mode = 0; mode < 35u; ++mode)
+    {
+      BitEstimator est;
+      makeFreshEst(est);
+      const UInt bits = CABACWriter(est).estimateLumaModeBits(est, mode, mpm);
+      const uint32_t gotFrac = StaticRateEstimator::estimateLumaModeFracBits(rt, mode, mpm);
+      TEST_CHECK(gotFrac == est.getEstFracBits());
+      TEST_CHECK((gotFrac >> 15) == bits);
+    }
+
+    // Chroma modes + zero-CBF subtree: exact Q15 match
+    for (UInt chromaMode : { 0u, 1u, 10u, 26u, static_cast<UInt>(DM_CHROMA_IDX) })
+    {
+      BitEstimator est;
+      makeFreshEst(est);
+      CodingUnit cu;
+      cu.lumaArea             = Area(0, 0, 8, 8);
+      cu.numPUs               = 1u;
+      cu.pus[0].lumaIntraMode = 5u;
+      cu.chromaIntraMode      = static_cast<uint8_t>(chromaMode);
+      RQTNode root;
+      root.lumaArea            = cu.lumaArea;
+      root.tb[COMPONENT_Y].present = true;
+      root.tb[COMPONENT_Cb].present = true;
+      root.tb[COMPONENT_Cr].present = true;
+      cu.rqt.nodes.push_back(root);
+      IntraCoeffSource cabacCoeffs;
+      std::array<const TCoeff*, MAX_NUM_COMPONENT> compCoeffs{};
+      CABACWriter(est).estimateIntraSubtreeBits(cu, slice, false, true, true, -1, mpm, cabacCoeffs);
+      const Int      refBits = static_cast<Int>(est.getNumWrittenBits());
+      const uint32_t gotFrac =
+        StaticRateEstimator::estimateIntraSubtreeFracBits(rt, cu, slice, false, true, true, -1, mpm, compCoeffs);
+      const Int      gotBits = static_cast<Int>((gotFrac + 16384u) >> 15);
+      TEST_CHECK(std::abs(gotBits - refBits) <= 2);
+      TEST_CHECK(StaticRateEstimator::estimateChromaModeFracBits(rt, chromaMode) < gotFrac);
+    }
+
+    // Transform blocks (normal & TS)
+    {
+      CodingUnit cu;
+      cu.lumaArea             = Area(0, 0, 8, 8);
+      cu.numPUs               = 1u;
+      cu.pus[0].lumaArea      = Area(0, 0, 8, 8);
+      cu.pus[0].lumaIntraMode = 1u;
+
+      std::array<TCoeff, 16> blk = { 7, -3, 2, 0, -1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+      const CCoeffBuf        cBuf(blk.data(), 4, 4, 4);
+
+      for (bool ts : { false, true })
+      {
+        BitEstimator est;
+        makeFreshEst(est);
+        CABACWriter(est).estimateIntraChromaBlockBits(cu, COMPONENT_Y, true, ts, cBuf, slice, 0u);
+        const Int      refBits = static_cast<Int>(est.getNumWrittenBits());
+        const uint32_t gotFrac = StaticRateEstimator::estimateIntraChromaBlockFracBits(rt, cu, COMPONENT_Y, true, ts, cBuf, slice);
+        const Int      gotBits = static_cast<Int>((gotFrac + 16384u) >> 15);
+        TEST_CHECK(gotFrac > 0u);
+        TEST_CHECK(std::abs(gotBits - refBits) <= 4);
+      }
+    }
+
+    // SAO block params
+    {
+      const Bool sliceEnabled[MAX_NUM_COMPONENT] = { 1, 1, 1 };
+      SAOBlkParam blkOff;
+      blkOff.reset();
+      blkOff[COMPONENT_Y].modeIdc  = SAO_MODE_OFF;
+      blkOff[COMPONENT_Cb].modeIdc = SAO_MODE_OFF;
+      blkOff[COMPONENT_Cr].modeIdc = SAO_MODE_OFF;
+
+      SAOBlkParam blkEo = blkOff;
+      blkEo[COMPONENT_Y].modeIdc   = SAO_MODE_NEW;
+      blkEo[COMPONENT_Y].typeIdc   = SAO_TYPE_EO_0;
+      blkEo[COMPONENT_Y].offset[0] = 2;
+      blkEo[COMPONENT_Y].offset[1] = 1;
+      blkEo[COMPONENT_Y].offset[3] = -1;
+      blkEo[COMPONENT_Y].offset[4] = -2;
+
+      SAOBlkParam blkBo = blkOff;
+      blkBo[COMPONENT_Y].modeIdc     = SAO_MODE_NEW;
+      blkBo[COMPONENT_Y].typeIdc     = SAO_TYPE_BO;
+      blkBo[COMPONENT_Y].typeAuxInfo = 12;
+      blkBo[COMPONENT_Y].offset[12]  = 3;
+      blkBo[COMPONENT_Y].offset[13]  = -2;
+
+      SAOBlkParam blkMergeLeft = blkOff;
+      blkMergeLeft[COMPONENT_Y].modeIdc = SAO_MODE_MERGE;
+      blkMergeLeft[COMPONENT_Y].typeIdc = SAO_MERGE_LEFT;
+
+      SAOBlkParam blkMergeAbove = blkOff;
+      blkMergeAbove[COMPONENT_Y].modeIdc = SAO_MODE_MERGE;
+      blkMergeAbove[COMPONENT_Y].typeIdc = SAO_MERGE_ABOVE;
+
+      for (const auto& param : { blkOff, blkEo, blkBo, blkMergeLeft, blkMergeAbove })
+      {
+        for (bool onlyMerge : { true, false })
+        {
+          BitEstimator est;
+          makeFreshEst(est);
+          SAOBlkParam copyParam = param;
+          CABACWriter(est).codeSAOBlkParam(copyParam, slice.sps.bitDepths, sliceEnabled, true, true, onlyMerge);
+          const Int      refBits = static_cast<Int>(est.getNumWrittenBits());
+          const uint32_t gotFrac =
+            StaticRateEstimator::estimateSaoBlkParamFracBits(rt, param, slice.sps.bitDepths, sliceEnabled, true, true, onlyMerge);
+          const Int gotBits = static_cast<Int>((gotFrac + 16384u) >> 15);
+          if (onlyMerge)
+          {
+            if (param[COMPONENT_Y].modeIdc == SAO_MODE_MERGE && param[COMPONENT_Y].typeIdc == SAO_MERGE_LEFT)
+            {
+              TEST_CHECK(gotFrac == est.getEstFracBits());
+            }
+            else
+            {
+              TEST_CHECK(std::abs(gotBits - refBits) <= 2);
+            }
+          }
+          else
+          {
+            TEST_CHECK(gotFrac > 0u);
+            TEST_CHECK(std::abs(gotBits - refBits) <= 2);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. End-to-end Fast mode with SAO enabled (both saoLcuBoundary = true and false) at QP=0,22,32,51
+  for (bool saoBoundary : { true, false })
+  {
+    for (Int qp : { 0, 22, 32, 51 })
+    {
+      EncCfg cfg;
+      cfg.mode                    = EncMode::Fast;
+      cfg.sourceWidth             = 128;
+      cfg.sourceHeight            = 128;
+      cfg.framesToBeEncoded       = 1;
+      cfg.qp                      = qp;
+      cfg.useSAO                  = true;
+      cfg.saoLcuBoundary          = saoBoundary;
+      cfg.maxPartitionDepth       = 4;
+      cfg.quadtreeTULog2MaxSize   = 5;
+      cfg.quadtreeTUMaxDepthIntra = 1;
+
+      std::vector<Pel> yBuf(128u * 128u);
+      std::vector<Pel> uBuf(64u * 64u, 112);
+      std::vector<Pel> vBuf(64u * 64u, 144);
+      for (UInt y = 0; y < 128u; ++y)
+      {
+        for (UInt x = 0; x < 128u; ++x)
+        {
+          const Int base     = (((x / 16u) + (y / 16u)) & 1u) ? 210 : 40;
+          yBuf[y * 128u + x] = static_cast<Pel>((base + ((x * 7u + y * 13u) & 31u)) & 0xFF);
+        }
+      }
+      const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+        CPelBuf(yBuf.data(), 128, 128u, 128u),
+        CPelBuf(uBuf.data(), 64, 64u, 64u),
+        CPelBuf(vBuf.data(), 64, 64u, 64u),
+      };
+
+      auto encodeOnce = [&]()
+      {
+        EncLib      enc;
+        std::string errMsg;
+        TEST_CHECK(enc.init(cfg, &errMsg));
+        std::vector<NalUnitPacket> au;
+        Picture                    rec;
+        EncFrameStats              stats;
+        enc.encodePicture(0, org, au, rec, &stats);
+        TEST_CHECK(!au.empty());
+        TEST_CHECK(stats.bits > 0u);
+        std::vector<uint8_t> flat;
+        for (const auto& nalu : au)
+        {
+          flat.insert(flat.end(), nalu.nalUnitData.begin(), nalu.nalUnitData.end());
+        }
+        enc.destroy();
+        return flat;
+      };
+
+      const auto bsA = encodeOnce();
+      const auto bsB = encodeOnce();
+      TEST_CHECK(bsA == bsB);
+    }
+  }
+}
+
+void testTilesWppAndMultiSlice()
+{
+  // 1. Verify Picture::create uniform and non-uniform 2x2 tile TS/RS/tileIdx maps on 576x192 (9x3 CTUs)
+  {
+    SequenceParams sps;
+    sps.picWidth    = 576;
+    sps.picHeight   = 192;
+    sps.ctuWidth    = 64;
+    sps.ctuHeight   = 64;
+    sps.chromaFormat = CHROMA_420;
+
+    PictureParams pps;
+    pps.numTileColumnsMinus1 = 1;
+    pps.numTileRowsMinus1    = 1;
+    pps.tileUniformSpacing   = false;
+    pps.tileColumnWidths     = { 4u }; // col0=4 CTUs (256px), col1=5 CTUs (320px)
+    pps.tileRowHeights       = { 1u }; // row0=1 CTU, row1=2 CTUs
+
+    Picture pic;
+    pic.create(sps, pps);
+    TEST_CHECK(pic.widthInCtus == 9u && pic.heightInCtus == 3u && pic.numCtus == 27u);
+    TEST_CHECK(pic.tiles.size() == 4u);
+    TEST_CHECK(pic.tiles[0].firstCtuRsAddr == 0u && pic.tiles[0].widthInCtus == 4u && pic.tiles[0].heightInCtus == 1u);
+    TEST_CHECK(pic.tiles[1].firstCtuRsAddr == 4u && pic.tiles[1].widthInCtus == 5u && pic.tiles[1].heightInCtus == 1u);
+    TEST_CHECK(pic.tiles[2].firstCtuRsAddr == 9u && pic.tiles[2].widthInCtus == 4u && pic.tiles[2].heightInCtus == 2u);
+    TEST_CHECK(pic.tiles[3].firstCtuRsAddr == 13u && pic.tiles[3].widthInCtus == 5u && pic.tiles[3].heightInCtus == 2u);
+    // TS 0..3 -> Tile 0, TS 4..8 -> Tile 1
+    TEST_CHECK(pic.ctuTsToRsAddrMap[3] == 3u && pic.ctuTsToRsAddrMap[4] == 4u);
+    TEST_CHECK(pic.tileIdxMap[4] == 1u && pic.tileIdxMap[9] == 2u && pic.tileIdxMap[13] == 3u);
+    TEST_CHECK(pic.ctuRsToTsAddrMap[10] == 10u);
+    TEST_CHECK(pic.ctuTsToRsAddrMap[9] == 9u && pic.ctuTsToRsAddrMap[13] == 18u);
+    pic.destroy();
+  }
+
+  // 2. End-to-end determinism & boundary safety for Exact and Fast across Tiles, WPP, and Multi-Slice
+  auto runEncCase = [](EncMode mode, Int w, Int h, Int qp,
+                       bool uniformTiles, Int tileColsM1, Int tileRowsM1, bool lfCrossTile,
+                       bool wpp, Int sliceMode, Int sliceArg, bool lfCrossSlice)
+  {
+    EncCfg cfg;
+    cfg.mode                    = mode;
+    cfg.sourceWidth             = w;
+    cfg.sourceHeight            = h;
+    cfg.framesToBeEncoded       = 1;
+    cfg.qp                      = qp;
+    cfg.useSAO                  = true;
+    cfg.tileUniformSpacing      = uniformTiles;
+    cfg.numTileColumnsMinus1    = tileColsM1;
+    cfg.numTileRowsMinus1       = tileRowsM1;
+    cfg.lfCrossTileBoundaryFlag = lfCrossTile;
+    cfg.waveFrontSynchro        = wpp;
+    cfg.sliceMode               = sliceMode;
+    cfg.sliceArgument           = sliceArg;
+    cfg.lfCrossSliceBoundaryFlag = lfCrossSlice;
+    cfg.quadtreeTUMaxDepthIntra = (mode == EncMode::Fast) ? 1u : 3u;
+
+    const UInt       cw = static_cast<UInt>(w) / 2u;
+    const UInt       ch = static_cast<UInt>(h) / 2u;
+    std::vector<Pel> yBuf(static_cast<size_t>(w) * static_cast<size_t>(h));
+    std::vector<Pel> uBuf(cw * ch);
+    std::vector<Pel> vBuf(cw * ch);
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = 0; x < w; ++x)
+      {
+        const Int blk = (((x / 16) + (y / 16)) & 1) ? 224 : 28;
+        yBuf[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+          static_cast<Pel>((blk + ((x * 5 + y * 9) & 31)) & 0xFF);
+      }
+    }
+    for (UInt i = 0; i < cw * ch; ++i)
+    {
+      uBuf[i] = static_cast<Pel>((96 + (i % 64)) & 0xFF);
+      vBuf[i] = static_cast<Pel>((160 - (i % 64)) & 0xFF);
+    }
+
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+
+    auto runOnce = [&]() -> std::vector<uint8_t>
+    {
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      std::vector<NalUnitPacket> au;
+      Picture                    rec;
+      EncFrameStats              stats;
+      enc.encodePicture(0, org, au, rec, &stats);
+      TEST_CHECK(!au.empty());
+      TEST_CHECK(stats.bits > 0u);
+      TEST_CHECK(!rec.ctuTsToRsAddrMap.empty());
+      TEST_CHECK(!rec.tileIdxMap.empty());
+      TEST_CHECK(rec.ctuSliceIdx.size() == rec.numCtus);
+      for (const Slice& s : rec.slices)
+      {
+        for (UInt ts = s.sliceCurStartCtuTsAddr; ts < s.sliceCurEndCtuTsAddr; ++ts)
+        {
+          const UInt rs = rec.ctuTsToRsAddrMap[ts];
+          TEST_CHECK(rec.sliceForCtu(rs).sliceIdx == s.sliceIdx);
+          const UInt sub = rec.substreamForCtuAddr(ts, false, rec.sliceForCtu(rs));
+          if (wpp)
+          {
+            TEST_CHECK(sub == ts / rec.widthInCtus);
+          }
+          else if (tileColsM1 > 0 || tileRowsM1 > 0)
+          {
+            TEST_CHECK(sub == rec.tileIdxMap[rs]);
+          }
+          else
+          {
+            TEST_CHECK(sub == 0u);
+          }
+        }
+      }
+      std::vector<uint8_t> flat;
+      for (const auto& pkt : au)
+      {
+        flat.insert(flat.end(), pkt.nalUnitData.begin(), pkt.nalUnitData.end());
+      }
+      enc.destroy();
+      return flat;
+    };
+
+    const auto bsA = runOnce();
+    const auto bsB = runOnce();
+    TEST_CHECK(bsA == bsB);
+  };
+
+  for (EncMode m : { EncMode::Exact, EncMode::Fast })
+  {
+    runEncCase(m, 512, 256, 32, true, 1, 1, false, false, 0, 0, true);
+    runEncCase(m, 512, 256, 0,  true, 1, 1, true,  false, 3, 1, false);
+    runEncCase(m, 512, 256, 32, true, 1, 1, true,  false, 3, std::numeric_limits<Int>::max(), true);
+    runEncCase(m, 256, 256, 32, false, 0, 0, true, true,  0, 0, true);
+    runEncCase(m, 256, 256, 51, false, 0, 0, true, false, 1, 5, false);
+  }
+
+  // 3. Reject boundary overflow & out-of-range Tile/Slice configs
+  {
+    auto expectInitReject = [](const EncCfg& badCfg)
+    {
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(!enc.init(badCfg, &errMsg));
+      TEST_CHECK(!errMsg.empty());
+    };
+
+    EncCfg wrapCols;
+    wrapCols.sourceWidth           = 512;
+    wrapCols.sourceHeight          = 256;
+    wrapCols.framesToBeEncoded     = 1;
+    wrapCols.tileUniformSpacing    = false;
+    wrapCols.numTileColumnsMinus1  = 3;
+    wrapCols.tileColumnWidthArray  = { 2147483647u, 2147483647u, 4u };
+    expectInitReject(wrapCols);
+
+    EncCfg wrapRows;
+    wrapRows.sourceWidth          = 512;
+    wrapRows.sourceHeight         = 256;
+    wrapRows.framesToBeEncoded    = 1;
+    wrapRows.tileUniformSpacing   = false;
+    wrapRows.numTileRowsMinus1    = 3;
+    wrapRows.tileRowHeightArray   = { 2147483647u, 2147483647u, 4u };
+    expectInitReject(wrapRows);
+
+    for (bool uniform : { true, false })
+    {
+      EncCfg maxCols;
+      maxCols.sourceWidth          = 512;
+      maxCols.sourceHeight         = 256;
+      maxCols.framesToBeEncoded    = 1;
+      maxCols.tileUniformSpacing   = uniform;
+      maxCols.numTileColumnsMinus1 = std::numeric_limits<Int>::max();
+      expectInitReject(maxCols);
+
+      EncCfg maxRows;
+      maxRows.sourceWidth        = 512;
+      maxRows.sourceHeight       = 256;
+      maxRows.framesToBeEncoded  = 1;
+      maxRows.tileUniformSpacing = uniform;
+      maxRows.numTileRowsMinus1  = std::numeric_limits<Int>::max();
+      expectInitReject(maxRows);
+    }
+  }
+
+  // 4. Reusing the same output Picture across different Tile layouts (same tiles.size())
+  {
+    auto checkReusedPicLayout = [](EncMode mode)
+    {
+      auto runLayout = [](EncMode m, Int w, Int h, bool uniform, Int colsM1, Int rowsM1,
+                          const std::vector<UInt>& colWidths, Picture& sharedRec)
+      {
+        EncCfg cfg;
+        cfg.mode                    = m;
+        cfg.sourceWidth             = w;
+        cfg.sourceHeight            = h;
+        cfg.framesToBeEncoded       = 1;
+        cfg.qp                      = 32;
+        cfg.tileUniformSpacing      = uniform;
+        cfg.numTileColumnsMinus1    = colsM1;
+        cfg.numTileRowsMinus1       = rowsM1;
+        cfg.tileColumnWidthArray    = colWidths;
+        cfg.quadtreeTUMaxDepthIntra = (m == EncMode::Fast) ? 1u : 3u;
+
+        const UInt       cw = static_cast<UInt>(w) / 2u;
+        const UInt       ch = static_cast<UInt>(h) / 2u;
+        std::vector<Pel> yBuf(static_cast<size_t>(w) * static_cast<size_t>(h), Pel(120));
+        std::vector<Pel> uBuf(cw * ch, Pel(128));
+        std::vector<Pel> vBuf(cw * ch, Pel(128));
+        const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+          CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+          CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+          CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+        };
+
+        EncLib      enc;
+        std::string errMsg;
+        TEST_CHECK(enc.init(cfg, &errMsg));
+        std::vector<NalUnitPacket> au;
+        EncFrameStats              stats;
+        enc.encodePicture(0, org, au, sharedRec, &stats);
+        TEST_CHECK(!au.empty());
+        TEST_CHECK(stats.bits > 0u);
+        for (UInt ts = 0u; ts < sharedRec.numCtus; ++ts)
+        {
+          const UInt rs = sharedRec.ctuTsToRsAddrMap[ts];
+          TEST_CHECK(sharedRec.substreamForCtuAddr(ts, false, sharedRec.sliceForCtu(rs)) == sharedRec.tileIdxMap[rs]);
+        }
+        enc.destroy();
+      };
+
+      // Case A: 2x1 -> 1x2 uniform tiles (both have tiles.size() == 2)
+      Picture recUniform;
+      runLayout(mode, 512, 256, true, 1, 0, {}, recUniform);
+      TEST_CHECK(recUniform.tiles.size() == 2u);
+      TEST_CHECK(recUniform.tiles[0].widthInCtus == 4u && recUniform.tiles[0].heightInCtus == 4u);
+      runLayout(mode, 512, 256, true, 0, 1, {}, recUniform);
+      TEST_CHECK(recUniform.tiles.size() == 2u);
+      TEST_CHECK(recUniform.tiles[0].widthInCtus == 8u && recUniform.tiles[0].heightInCtus == 2u);
+      TEST_CHECK(recUniform.tiles[1].firstCtuRsAddr == 16u);
+      TEST_CHECK(recUniform.tileIdxMap[8] == 0u && recUniform.tileIdxMap[16] == 1u);
+
+      // Case B: non-uniform 2x1 {4,5} -> {5,4} tiles on 576x192 (both 2x1, different widths)
+      Picture recNonUniform;
+      runLayout(mode, 576, 192, false, 1, 0, { 4u }, recNonUniform);
+      TEST_CHECK(recNonUniform.tiles.size() == 2u && recNonUniform.tiles[0].widthInCtus == 4u);
+      runLayout(mode, 576, 192, false, 1, 0, { 5u }, recNonUniform);
+      TEST_CHECK(recNonUniform.tiles.size() == 2u);
+      TEST_CHECK(recNonUniform.tiles[0].widthInCtus == 5u && recNonUniform.tiles[1].widthInCtus == 4u);
+      TEST_CHECK(recNonUniform.tiles[1].firstCtuRsAddr == 5u);
+      TEST_CHECK(recNonUniform.tileIdxMap[4] == 0u && recNonUniform.tileIdxMap[5] == 1u);
+    };
+
+    checkReusedPicLayout(EncMode::Exact);
+    checkReusedPicLayout(EncMode::Fast);
+  }
+}
+
+void testFastModeNxNRqtFrameReuseAndEmptyInput()
+{
+  const Int    w  = 64;
+  const Int    h  = 64;
+  const UInt   cw = 32u;
+  const UInt   ch = 32u;
+
+  auto makeFrame = [&](Int seed)
+  {
+    std::array<std::vector<Pel>, MAX_NUM_COMPONENT> planes;
+    planes[COMPONENT_Y].resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    planes[COMPONENT_Cb].resize(cw * ch);
+    planes[COMPONENT_Cr].resize(cw * ch);
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = 0; x < w; ++x)
+      {
+        const Int chk = (((x / 8) ^ (y / 8)) & 1) ? 240 : 16;
+        planes[COMPONENT_Y][static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+          static_cast<Pel>((chk + ((x * 7 + y * 11 + seed * 29) & 15)) & 0xFF);
+      }
+    }
+    for (UInt i = 0; i < cw * ch; ++i)
+    {
+      planes[COMPONENT_Cb][i] = static_cast<Pel>((64 + ((i + static_cast<UInt>(seed) * 19u) & 127u)) & 0xFF);
+      planes[COMPONENT_Cr][i] = static_cast<Pel>((192 - ((i + static_cast<UInt>(seed) * 23u) & 127u)) & 0xFF);
+    }
+    return planes;
+  };
+
+  auto viewsOf = [&](const std::array<std::vector<Pel>, MAX_NUM_COMPONENT>& planes)
+  {
+    return std::array<CPelBuf, MAX_NUM_COMPONENT>{
+      CPelBuf(planes[COMPONENT_Y].data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(planes[COMPONENT_Cb].data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(planes[COMPONENT_Cr].data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+  };
+
+  // 1. Sweep MaxPartitionDepth (1..4) x QuadtreeTULog2MaxSize (2..5) on Fast mode (covers all 6 multi-level SIZE_NxN configs)
+  const auto chkPlanes = makeFrame(0);
+  const auto chkOrg    = viewsOf(chkPlanes);
+  for (UInt depth = 1u; depth <= 4u; ++depth)
+  {
+    for (UInt tuMax = 2u; tuMax <= 5u; ++tuMax)
+    {
+      EncCfg cfg;
+      cfg.mode                    = EncMode::Fast;
+      cfg.sourceWidth             = w;
+      cfg.sourceHeight            = h;
+      cfg.framesToBeEncoded       = 1;
+      cfg.qp                      = 22;
+      cfg.useSAO                  = true;
+      cfg.maxPartitionDepth       = depth;
+      cfg.quadtreeTULog2MinSize   = 2u;
+      cfg.quadtreeTULog2MaxSize   = tuMax;
+      cfg.quadtreeTUMaxDepthIntra = 3u;
+
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      std::vector<NalUnitPacket> au;
+      Picture                    rec;
+      EncFrameStats              stats;
+      enc.encodePicture(0, chkOrg, au, rec, &stats);
+      TEST_CHECK(!au.empty());
+      TEST_CHECK(stats.bits > 0u);
+      TEST_CHECK(rec.picWidth == w && rec.picHeight == h);
+      enc.destroy();
+    }
+  }
+
+  // 2. Multi-frame resetForNewFrame(): 3 frames encoded sequentially must match encoding each frame independently
+  const std::array<std::array<std::vector<Pel>, MAX_NUM_COMPONENT>, 3> seqFrames = {
+    makeFrame(1), makeFrame(2), makeFrame(3)
+  };
+  for (EncMode m : { EncMode::Exact, EncMode::Fast })
+  {
+    EncCfg cfg;
+    cfg.mode                    = m;
+    cfg.sourceWidth             = w;
+    cfg.sourceHeight            = h;
+    cfg.framesToBeEncoded       = 3;
+    cfg.qp                      = 27;
+    cfg.useSAO                  = true;
+    cfg.quadtreeTUMaxDepthIntra = (m == EncMode::Fast) ? 1u : 3u;
+
+    EncLib      seqEnc;
+    std::string errMsg;
+    TEST_CHECK(seqEnc.init(cfg, &errMsg));
+    Picture seqRec;
+    for (Int poc = 0; poc < 3; ++poc)
+    {
+      std::vector<NalUnitPacket> seqAu;
+      EncFrameStats              seqStats;
+      seqEnc.encodePicture(poc, viewsOf(seqFrames[static_cast<size_t>(poc)]), seqAu, seqRec, &seqStats);
+
+      EncCfg soloCfg              = cfg;
+      soloCfg.framesToBeEncoded   = 1;
+      EncLib soloEnc;
+      TEST_CHECK(soloEnc.init(soloCfg, &errMsg));
+      std::vector<NalUnitPacket> soloAu;
+      Picture                    soloRec;
+      EncFrameStats              soloStats;
+      soloEnc.encodePicture(poc, viewsOf(seqFrames[static_cast<size_t>(poc)]), soloAu, soloRec, &soloStats);
+      TEST_CHECK(seqAu.size() == soloAu.size());
+      for (size_t i = 0; i < seqAu.size(); ++i)
+      {
+        TEST_CHECK(seqAu[i].nalUnitData == soloAu[i].nalUnitData);
+      }
+      TEST_CHECK(seqStats.bits == soloStats.bits);
+      for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb, COMPONENT_Cr })
+      {
+        const CPelBuf a = seqRec.recBuf(comp);
+        const CPelBuf b = soloRec.recBuf(comp);
+        TEST_CHECK(a.width == b.width && a.height == b.height);
+        for (UInt y = 0; y < a.height; ++y)
+        {
+          TEST_CHECK(std::memcmp(a.row(y), b.row(y), static_cast<size_t>(a.width) * sizeof(Pel)) == 0);
+        }
+      }
+      soloEnc.destroy();
+    }
+    seqEnc.destroy();
+  }
+
+  // 3. Empty CPelBuf input must be handled without out-of-bounds access
+  {
+    EncCfg cfg;
+    cfg.mode              = EncMode::Fast;
+    cfg.sourceWidth       = 64;
+    cfg.sourceHeight      = 64;
+    cfg.framesToBeEncoded = 1;
+    cfg.qp                = 32;
+
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> emptyOrg{};
+    std::vector<NalUnitPacket>                   au;
+    Picture                                      rec;
+    EncFrameStats                                stats;
+    enc.encodePicture(0, emptyOrg, au, rec, &stats);
+    TEST_CHECK(!au.empty());
+    TEST_CHECK(stats.bits > 0u);
+    enc.destroy();
+  }
+}
+
+void testSaoOffsetSubBlockEquivalence()
+{
+  constexpr UInt ctuW = 16u;
+  constexpr UInt ctuH = 16u;
+  constexpr UInt pad  = 1u;
+  constexpr UInt winW = ctuW + 2u * pad;
+  constexpr UInt winH = ctuH + 2u * pad;
+
+  std::vector<Pel> srcBuf(winW * winH);
+  for (UInt y = 0; y < winH; ++y)
+  {
+    for (UInt x = 0; x < winW; ++x)
+    {
+      srcBuf[y * winW + x] = static_cast<Pel>((x * 19u + y * 29u + ((x ^ y) * 7u)) & 0xFFu);
+    }
+  }
+
+  CPelBuf srcWin(srcBuf.data(), static_cast<ptrdiff_t>(winW), winW, winH);
+  CPelBuf srcCtu(srcBuf.data() + pad * winW + pad, static_cast<ptrdiff_t>(winW), ctuW, ctuH);
+
+  SampleAdaptiveOffset sao;
+  sao.create(static_cast<Int>(ctuW), static_cast<Int>(ctuH), CHROMA_420, ctuW, ctuH, 0u, 0u);
+
+  const std::array<Int, 32> offsets = {
+    -3, -1, 0, 2, 4,  -2, 1, -4, 3, 0, -1, 2, -3, 1, 4, -2,
+    2,  -1, 3, 0, -4, 1,  2, -3, 0, 4, -2, 1, -1, 3, 0, -2
+  };
+  const std::array<Int, 5> saoTypes = {
+    SAO_TYPE_EO_0, SAO_TYPE_EO_90, SAO_TYPE_EO_135, SAO_TYPE_EO_45, SAO_TYPE_BO
+  };
+
+  std::vector<Pel> refBuf(ctuW * ctuH, Pel(0));
+  std::vector<Pel> fullSubBuf(ctuW * ctuH, Pel(0));
+  std::vector<Pel> splitSubBuf(ctuW * ctuH, Pel(0));
+  PelBuf           refPel(refBuf.data(), static_cast<ptrdiff_t>(ctuW), ctuW, ctuH);
+  PelBuf           fullSubPel(fullSubBuf.data(), static_cast<ptrdiff_t>(ctuW), ctuW, ctuH);
+  PelBuf           splitSubPel(splitSubBuf.data(), static_cast<ptrdiff_t>(ctuW), ctuW, ctuH);
+
+  const Area ctuArea(0, 0, ctuW, ctuH);
+  const Position winOrig(-static_cast<Int>(pad), -static_cast<Int>(pad));
+
+  for (UInt mask = 0u; mask < 256u; ++mask)
+  {
+    SaoBoundaryAvail avail;
+    avail.left       = (mask & 0x01u) != 0u;
+    avail.right      = (mask & 0x02u) != 0u;
+    avail.above      = (mask & 0x04u) != 0u;
+    avail.below      = (mask & 0x08u) != 0u;
+    avail.aboveLeft  = (mask & 0x10u) != 0u;
+    avail.aboveRight = (mask & 0x20u) != 0u;
+    avail.belowLeft  = (mask & 0x40u) != 0u;
+    avail.belowRight = (mask & 0x80u) != 0u;
+
+    for (Int typeIdx : saoTypes)
+    {
+      for (UInt y = 0; y < ctuH; ++y)
+      {
+        std::memcpy(refBuf.data() + static_cast<size_t>(y) * ctuW, srcCtu.row(y), ctuW * sizeof(Pel));
+      }
+      std::fill(fullSubBuf.begin(), fullSubBuf.end(), Pel(0));
+      std::fill(splitSubBuf.begin(), splitSubBuf.end(), Pel(0));
+
+      sao.offsetBlock(8, typeIdx, offsets.data(), srcCtu, refPel, avail);
+      SampleAdaptiveOffset::offsetSubBlock(8, typeIdx, offsets.data(), srcWin, winOrig, fullSubPel, ctuArea, ctuArea, avail);
+      TEST_CHECK(refBuf == fullSubBuf);
+
+      const Area q0(0, 0, 11, 11);
+      const Area q1(11, 0, 5, 11);
+      const Area q2(0, 11, 11, 5);
+      const Area q3(11, 11, 5, 5);
+      SampleAdaptiveOffset::offsetSubBlock(8, typeIdx, offsets.data(), srcWin, winOrig, splitSubPel, ctuArea, q0, avail);
+      SampleAdaptiveOffset::offsetSubBlock(8, typeIdx, offsets.data(), srcWin, winOrig, splitSubPel, ctuArea, q1, avail);
+      SampleAdaptiveOffset::offsetSubBlock(8, typeIdx, offsets.data(), srcWin, winOrig, splitSubPel, ctuArea, q2, avail);
+      SampleAdaptiveOffset::offsetSubBlock(8, typeIdx, offsets.data(), srcWin, winOrig, splitSubPel, ctuArea, q3, avail);
+      TEST_CHECK(refBuf == splitSubBuf);
+    }
+  }
+  sao.destroy();
+}
+
+void testCtuStreamingAllConfigs()
+{
+  struct StreamCase
+  {
+    Int  w;
+    Int  h;
+    Int  frames;
+    Int  qp;
+    bool useSao;
+    bool saoLcuBoundary;
+    bool loopFilterDisable;
+    bool uniformTiles;
+    Int  tileColsM1;
+    Int  tileRowsM1;
+    bool lfCrossTile;
+    bool wpp;
+    Int  sliceMode;
+    Int  sliceArg;
+    bool lfCrossSlice;
+    bool confWin;
+    Int  tuDepth;
+    Int  tuLog2Max;
+  };
+
+  const std::vector<StreamCase> cases = {
+    { 128, 128, 1, 32, false, false, false, true, 0, 0, true, false, 0, 0, true, false, 1, 5 },
+    { 128, 128, 1, 27, true, true, false, true, 0, 0, true, false, 0, 0, true, false, 1, 5 },
+    { 128, 128, 1, 32, false, false, true, true, 0, 0, true, false, 0, 0, true, false, 1, 5 },
+    { 64, 64, 1, 0, true, false, false, true, 0, 0, true, false, 0, 0, true, false, 1, 5 },
+    { 64, 64, 1, 51, true, false, false, true, 0, 0, true, false, 0, 0, true, false, 1, 5 },
+    { 66, 66, 1, 32, true, true, false, true, 0, 0, true, false, 0, 0, true, true, 1, 5 },
+    { 8, 8, 1, 32, true, false, false, true, 0, 0, true, false, 0, 0, true, true, 1, 3 },
+    { 512, 256, 1, 32, true, false, false, true, 1, 0, false, false, 0, 0, true, false, 1, 5 },
+    { 512, 256, 1, 32, true, true, false, true, 1, 1, true, false, 0, 0, true, false, 1, 5 },
+    { 512, 256, 1, 32, true, false, false, true, 1, 1, false, false, 0, 0, true, false, 1, 5 },
+    { 576, 192, 1, 32, true, false, false, false, 1, 1, true, false, 0, 0, true, false, 1, 5 },
+    { 256, 256, 1, 32, true, false, false, true, 0, 0, true, true, 0, 0, true, false, 1, 5 },
+    { 256, 256, 1, 32, true, true, false, true, 0, 0, true, false, 1, 5, false, false, 1, 5 },
+    { 256, 256, 1, 32, true, false, false, true, 0, 0, true, false, 1, 3, true, false, 1, 5 },
+    { 512, 256, 1, 32, true, false, false, true, 1, 1, true, false, 3, 1, false, false, 1, 5 },
+    { 128, 128, 3, 32, true, true, false, true, 0, 0, true, false, 0, 0, true, false, 1, 5 },
+  };
+
+  for (const StreamCase& tc : cases)
+  {
+    EncCfg cfg;
+    cfg.mode                      = EncMode::Fast;
+    const Int minCu               = static_cast<Int>(cfg.maxCUWidth >> (cfg.maxPartitionDepth - 1u));
+    const Int encW                = tc.confWin ? (((tc.w + minCu - 1) / minCu) * minCu) : tc.w;
+    const Int encH                = tc.confWin ? (((tc.h + minCu - 1) / minCu) * minCu) : tc.h;
+    cfg.sourceWidth               = encW;
+    cfg.sourceHeight              = encH;
+    cfg.confWinRight              = encW - tc.w;
+    cfg.confWinBottom             = encH - tc.h;
+    cfg.framesToBeEncoded         = tc.frames;
+    cfg.qp                        = tc.qp;
+    cfg.useSAO                    = tc.useSao;
+    cfg.saoLcuBoundary            = tc.saoLcuBoundary;
+    cfg.loopFilterDisable         = tc.loopFilterDisable;
+    cfg.tileUniformSpacing        = tc.uniformTiles;
+    cfg.numTileColumnsMinus1      = tc.tileColsM1;
+    cfg.numTileRowsMinus1         = tc.tileRowsM1;
+    if (!tc.uniformTiles)
+    {
+      cfg.tileColumnWidthArray = { 4 };
+      cfg.tileRowHeightArray   = { 1 };
+    }
+    cfg.lfCrossTileBoundaryFlag   = tc.lfCrossTile;
+    cfg.waveFrontSynchro          = tc.wpp;
+    cfg.sliceMode                 = tc.sliceMode;
+    cfg.sliceArgument             = tc.sliceArg;
+    cfg.lfCrossSliceBoundaryFlag  = tc.lfCrossSlice;
+    cfg.quadtreeTUMaxDepthIntra   = static_cast<UInt>(tc.tuDepth);
+    cfg.quadtreeTULog2MaxSize     = static_cast<UInt>(tc.tuLog2Max);
+
+    const UInt       cw = static_cast<UInt>(tc.w) / 2u;
+    const UInt       ch = static_cast<UInt>(tc.h) / 2u;
+    std::vector<Pel> yBuf(static_cast<size_t>(tc.w) * static_cast<size_t>(tc.h));
+    std::vector<Pel> uBuf(cw * ch);
+    std::vector<Pel> vBuf(cw * ch);
+
+    auto runOnce = [&]()
+    {
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      std::vector<uint8_t> flatBs;
+      Picture              rec;
+      for (Int poc = 0; poc < tc.frames; ++poc)
+      {
+        for (Int y = 0; y < tc.h; ++y)
+        {
+          for (Int x = 0; x < tc.w; ++x)
+          {
+            const Int base = (((x / 8) ^ (y / 8)) & 1) ? 216 : 36;
+            yBuf[static_cast<size_t>(y) * static_cast<size_t>(tc.w) + static_cast<size_t>(x)] =
+              static_cast<Pel>((base + poc * 17 + ((x * 5 + y * 3) & 31)) & 0xFF);
+          }
+        }
+        for (UInt y = 0; y < ch; ++y)
+        {
+          for (UInt x = 0; x < cw; ++x)
+          {
+            uBuf[y * cw + x] = static_cast<Pel>((96 + poc * 13 + x * 3 + y * 2) & 0xFF);
+            vBuf[y * cw + x] = static_cast<Pel>((160 - poc * 11 + x * 2 + y * 5) & 0xFF);
+          }
+        }
+        const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+          CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(tc.w), static_cast<UInt>(tc.w), static_cast<UInt>(tc.h)),
+          CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+          CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+        };
+        std::vector<NalUnitPacket> au;
+        EncFrameStats              stats;
+        enc.encodePicture(poc, org, au, rec, &stats);
+        TEST_CHECK(!au.empty());
+        TEST_CHECK(stats.bits > 0u);
+        TEST_CHECK(rec.orgPlanes[COMPONENT_Y].data.empty());
+        TEST_CHECK(rec.recBuf(COMPONENT_Y).width == static_cast<UInt>(rec.picWidth));
+        TEST_CHECK(rec.recBuf(COMPONENT_Y).height == static_cast<UInt>(rec.picHeight));
+        TEST_CHECK(!rec.ctuTsToRsAddrMap.empty());
+        TEST_CHECK(!rec.tileIdxMap.empty());
+        TEST_CHECK(rec.ctuSliceIdx.size() == rec.numCtus);
+        for (const Slice& s : rec.slices)
+        {
+          for (UInt ts = s.sliceCurStartCtuTsAddr; ts < s.sliceCurEndCtuTsAddr; ++ts)
+          {
+            const UInt rs = rec.ctuTsToRsAddrMap[ts];
+            TEST_CHECK(rec.sliceForCtu(rs).sliceIdx == s.sliceIdx);
+            const UInt sub = rec.substreamForCtuAddr(ts, false, rec.sliceForCtu(rs));
+            if (tc.wpp)
+            {
+              TEST_CHECK(sub == ts / rec.widthInCtus);
+            }
+            else if (tc.tileColsM1 > 0 || tc.tileRowsM1 > 0)
+            {
+              TEST_CHECK(sub == rec.tileIdxMap[rs]);
+            }
+            else
+            {
+              TEST_CHECK(sub == 0u);
+            }
+          }
+        }
+        if (tc.sliceMode == 0)
+        {
+          if (tc.wpp)
+          {
+            const UInt hCtus = static_cast<UInt>((tc.h + 63) / 64);
+            TEST_CHECK(rec.slice(0).substreamSizes.size() == (hCtus - 1u));
+          }
+          else if (tc.tileColsM1 > 0 || tc.tileRowsM1 > 0)
+          {
+            const UInt nTiles = static_cast<UInt>(tc.tileColsM1 + 1) * static_cast<UInt>(tc.tileRowsM1 + 1);
+            TEST_CHECK(rec.slice(0).substreamSizes.size() == (nTiles - 1u));
+          }
+        }
+        for (const auto& pkt : au)
+        {
+          flatBs.insert(flatBs.end(), pkt.nalUnitData.begin(), pkt.nalUnitData.end());
+        }
+      }
+      enc.destroy();
+      return flatBs;
+    };
+
+    TEST_CHECK(runOnce() == runOnce());
+  }
+
+  // Multi-CTU SAOLcuBoundary=1 + padded stride orgFrame vs tight stride orgFrame
+  {
+    constexpr Int  w       = 128;
+    constexpr Int  h       = 128;
+    constexpr UInt cw      = 64u;
+    constexpr UInt ch      = 64u;
+    constexpr UInt strideY = static_cast<UInt>(w) + 32u;
+    constexpr UInt strideC = cw + 16u;
+
+    EncCfg cfg;
+    cfg.mode                    = EncMode::Fast;
+    cfg.sourceWidth             = w;
+    cfg.sourceHeight            = h;
+    cfg.framesToBeEncoded       = 1;
+    cfg.qp                      = 27;
+    cfg.useSAO                  = true;
+    cfg.saoLcuBoundary          = true;
+    cfg.quadtreeTUMaxDepthIntra = 1;
+
+    std::vector<Pel> tightY(static_cast<size_t>(w) * static_cast<size_t>(h));
+    std::vector<Pel> tightU(cw * ch);
+    std::vector<Pel> tightV(cw * ch);
+    std::vector<Pel> padY(strideY * static_cast<size_t>(h), Pel(0xA5));
+    std::vector<Pel> padU(strideC * ch, Pel(0xA5));
+    std::vector<Pel> padV(strideC * ch, Pel(0xA5));
+
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = 0; x < w; ++x)
+      {
+        const Pel v = static_cast<Pel>(((((x / 8) ^ (y / 8)) & 1) ? 210 : 40) + ((x * 7 + y * 11) & 31));
+        tightY[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = v;
+        padY[static_cast<size_t>(y) * strideY + static_cast<size_t>(x)]                   = v;
+      }
+    }
+    for (UInt y = 0; y < ch; ++y)
+    {
+      for (UInt x = 0; x < cw; ++x)
+      {
+        const Pel u = static_cast<Pel>((92 + x * 3 + y * 5) & 0xFF);
+        const Pel v = static_cast<Pel>((164 - x * 2 + y * 3) & 0xFF);
+        tightU[y * cw + x]      = u;
+        tightV[y * cw + x]      = v;
+        padU[y * strideC + x]   = u;
+        padV[y * strideC + x]   = v;
+      }
+    }
+
+    auto runWithOrg = [&](const std::array<CPelBuf, MAX_NUM_COMPONENT>& org, Picture& outRec)
+    {
+      EncLib      enc;
+      std::string errMsg;
+      TEST_CHECK(enc.init(cfg, &errMsg));
+      std::vector<NalUnitPacket> au;
+      EncFrameStats              stats;
+      enc.encodePicture(0, org, au, outRec, &stats);
+      TEST_CHECK(!au.empty());
+      TEST_CHECK(stats.bits > 0u);
+      std::vector<uint8_t> flat;
+      for (const auto& pkt : au)
+      {
+        flat.insert(flat.end(), pkt.nalUnitData.begin(), pkt.nalUnitData.end());
+      }
+      enc.destroy();
+      return flat;
+    };
+
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> tightOrg = {
+      CPelBuf(tightY.data(), w, w, h),
+      CPelBuf(tightU.data(), cw, cw, ch),
+      CPelBuf(tightV.data(), cw, cw, ch),
+    };
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> padOrg = {
+      CPelBuf(padY.data(), static_cast<ptrdiff_t>(strideY), w, h),
+      CPelBuf(padU.data(), static_cast<ptrdiff_t>(strideC), cw, ch),
+      CPelBuf(padV.data(), static_cast<ptrdiff_t>(strideC), cw, ch),
+    };
+
+    Picture    recTight;
+    Picture    recPad;
+    const auto bsTight = runWithOrg(tightOrg, recTight);
+    const auto bsPad   = runWithOrg(padOrg, recPad);
+    TEST_CHECK(bsTight == bsPad);
+    for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb, COMPONENT_Cr })
+    {
+      const CPelBuf a = recTight.recBuf(comp);
+      const CPelBuf b = recPad.recBuf(comp);
+      TEST_CHECK(a.width == b.width && a.height == b.height);
+      for (UInt y = 0; y < a.height; ++y)
+      {
+        TEST_CHECK(std::memcmp(a.row(y), b.row(y), static_cast<size_t>(a.width) * sizeof(Pel)) == 0);
+      }
+    }
+  }
+
+  // TestSAODisableAtPictureLevel=1 + SAO=1 must fail fast on --mode=fast and keep 2-pass behavior on --mode=exact
+  {
+    std::string errMsg;
+    EncCfg      fastBad;
+    fastBad.mode                        = EncMode::Fast;
+    fastBad.sourceWidth                 = 128;
+    fastBad.sourceHeight                = 128;
+    fastBad.useSAO                      = true;
+    fastBad.testSAODisableAtPictureLevel = true;
+    TEST_CHECK(!validateEncCfg(fastBad, errMsg));
+    TEST_CHECK(!errMsg.empty());
+
+    EncLib badEnc;
+    errMsg.clear();
+    TEST_CHECK(!badEnc.init(fastBad, &errMsg));
+    TEST_CHECK(!errMsg.empty());
+
+    EncCfg fastSaoOff = fastBad;
+    fastSaoOff.useSAO = false;
+    TEST_CHECK(validateEncCfg(fastSaoOff, errMsg));
+
+    EncCfg exactCfg;
+    exactCfg.mode                        = EncMode::Exact;
+    exactCfg.sourceWidth                 = 64;
+    exactCfg.sourceHeight                = 64;
+    exactCfg.framesToBeEncoded           = 1;
+    exactCfg.qp                          = 32;
+    exactCfg.useSAO                      = true;
+    exactCfg.testSAODisableAtPictureLevel = true;
+
+    EncLib exactEnc;
+    TEST_CHECK(exactEnc.init(exactCfg, &errMsg));
+    std::vector<Pel>                             flatY(64u * 64u, Pel(128));
+    std::vector<Pel>                             flatC(32u * 32u, Pel(128));
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> flatOrg = {
+      CPelBuf(flatY.data(), 64, 64u, 64u),
+      CPelBuf(flatC.data(), 32, 32u, 32u),
+      CPelBuf(flatC.data(), 32, 32u, 32u),
+    };
+    std::vector<NalUnitPacket> au;
+    Picture                    exactRec;
+    EncFrameStats              stats;
+    exactEnc.encodePicture(0, flatOrg, au, exactRec, &stats);
+    TEST_CHECK(!exactRec.slice(0).getSaoEnabledFlag(CHANNEL_TYPE_LUMA));
+    TEST_CHECK(!exactRec.slice(0).getSaoEnabledFlag(CHANNEL_TYPE_CHROMA));
+    exactEnc.destroy();
+  }
+}
+
+void testFastModeZeroPerCtuHeapAlloc()
+{
+  // Part 1: Direct per-CTU FlatEncCu + PCS publish/traverse + CABACWriter::codeIntraCtu must do 0 heap allocs.
+  auto runDirectCtuCase = [](UInt log2DiffMaxMinCu, UInt tuLog2Max, Int qp)
+  {
+    SequenceParams sps;
+    sps.picWidth                      = 64;
+    sps.picHeight                     = 64;
+    sps.ctuWidth                      = 64u;
+    sps.ctuHeight                     = 64u;
+    sps.bitDepths.recon[CHANNEL_TYPE_LUMA]   = 8;
+    sps.bitDepths.recon[CHANNEL_TYPE_CHROMA] = 8;
+    sps.log2DiffMaxMinCodingBlockSize = log2DiffMaxMinCu;
+    sps.maxTotalCUDepth               = 4u;
+    sps.quadtreeTULog2MinSize         = 2u;
+    sps.quadtreeTULog2MaxSize         = tuLog2Max;
+    sps.quadtreeTUMaxDepthIntra       = 1u;
+    sps.useSAO                        = false;
+    sps.useStrongIntraSmoothing       = true;
+
+    PictureParams pps;
+    pps.signDataHidingEnabled         = true;
+    pps.useTransformSkip              = true;
+    pps.log2MaxTransformSkipBlockSize = 2u;
+
+    Slice slice;
+    slice.sps                          = sps;
+    slice.pps                          = pps;
+    slice.sliceType                    = I_SLICE;
+    slice.sliceQp                      = qp;
+    slice.sliceSegmentCurEndCtuTsAddr  = 1u;
+
+    Picture pic;
+    pic.createStreaming(sps, pps);
+    pic.slices.assign(1u, slice);
+    pic.ctuSliceIdx.assign(pic.numCtus, 0u);
+
+    TrQuant trQuant;
+    trQuant.init(1u << tuLog2Max, false, false, false, true);
+    trQuant.setUseScalingList(false);
+    trQuant.setFlatScalingList(sps.maxLog2TrDynamicRange, sps.bitDepths);
+
+    StaticRateTable rateTable;
+    rateTable.initForIntraQp(qp);
+
+    FlatEncCu       flatEncCu(trQuant, rateTable, false);
+    BinEncoder      binEncoder;
+    OutputBitstream bs;
+    bs.getFIFO().reserve(65536u);
+    CABACWriter writer(binEncoder);
+
+    std::vector<Pel> orgY(64u * 64u);
+    std::vector<Pel> orgU(32u * 32u, Pel(120));
+    std::vector<Pel> orgV(32u * 32u, Pel(140));
+    for (UInt y = 0; y < 64u; ++y)
+    {
+      for (UInt x = 0; x < 64u; ++x)
+      {
+        orgY[y * 64u + x] = static_cast<Pel>(((((x >> 2) + (y >> 2)) & 1u) != 0u) ? (220 - (x & 3u) * 7u) : (24 + (y & 3u) * 5u));
+      }
+    }
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> orgFrame = {
+      CPelBuf(orgY.data(), 64, 64u, 64u),
+      CPelBuf(orgU.data(), 32, 32u, 32u),
+      CPelBuf(orgV.data(), 32, 32u, 32u),
+    };
+
+    // Warmup BinEncoder/CABACWriter once before measuring.
+    writer.initBitstream(&bs);
+    writer.initCtxModels(slice);
+    writer.start();
+
+    uint64_t allocCount = 0;
+#ifndef EDABK_HAS_ASAN
+    g_testAllocCount  = 0;
+    g_testTrackAllocs = true;
+#endif
+    flatEncCu.compressCtuStreaming(pic, 0u, slice, orgFrame, IntraStreamRefs{});
+    uint32_t leafCount = 0u;
+    pic.pcs.traverseCtuLeaves(0u, [&](const CodingUnit& cu, bool) {
+      TEST_CHECK(cu.ctuRsAddr == 0u);
+      ++leafCount;
+    });
+    writer.codeIntraCtu(pic, 0u, slice);
+    writer.codeTerminatingBit(1u);
+    writer.codeSliceFinish();
+    bs.writeByteAlignment();
+#ifndef EDABK_HAS_ASAN
+    g_testTrackAllocs = false;
+    allocCount        = g_testAllocCount;
+#endif
+    TEST_CHECK(leafCount > 0u);
+    TEST_CHECK(allocCount == 0u);
+    TEST_CHECK(bs.getNumberOfWrittenBits() > 0u);
+  };
+
+  runDirectCtuCase(3u, 5u, 32);
+  runDirectCtuCase(0u, 2u, 0); // MaxPartitionDepth=1 + tuLog2Max=2 forces all 341 RQT nodes at QP=0
+
+  // Part 2: End-to-end EncLib::encodePicture scaling invariance and worst-case QP=0 stress
+  // (both poc=0 and poc=1 must not trigger content-dependent CABAC reallocations).
+  auto fillPatternYuv = [](Int               w,
+                           Int               h,
+                           bool              randomNoise,
+                           uint32_t          seed,
+                           std::vector<Pel>& yBuf,
+                           std::vector<Pel>& uBuf,
+                           std::vector<Pel>& vBuf)
+  {
+    const UInt cw = static_cast<UInt>(w) >> 1;
+    const UInt ch = static_cast<UInt>(h) >> 1;
+    yBuf.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    uBuf.resize(static_cast<size_t>(cw) * ch);
+    vBuf.resize(static_cast<size_t>(cw) * ch);
+
+    if (randomNoise)
+    {
+      uint32_t state = seed != 0u ? seed : 1u;
+      auto     nextByte = [&state]() -> Pel
+      {
+        return nextXorShiftByte(state);
+      };
+      for (Pel& p : yBuf)
+      {
+        p = nextByte();
+      }
+      for (Pel& p : uBuf)
+      {
+        p = nextByte();
+      }
+      for (Pel& p : vBuf)
+      {
+        p = nextByte();
+      }
+      return;
+    }
+
+    for (Int y = 0; y < h; ++y)
+    {
+      for (Int x = 0; x < w; ++x)
+      {
+        yBuf[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+          static_cast<Pel>(((((x >> 3) ^ (y >> 3)) & 1) ? 210 : 30) + ((x * 3 + y * 5) & 15));
+      }
+    }
+    std::fill(uBuf.begin(), uBuf.end(), Pel(112));
+    std::fill(vBuf.begin(), vBuf.end(), Pel(148));
+  };
+
+  struct FrameAllocPair
+  {
+    uint64_t poc0   = 0;
+    uint64_t poc1   = 0;
+    size_t   au0    = 0;
+    size_t   au1    = 0;
+    size_t   slices0 = 0;
+    size_t   slices1 = 0;
+  };
+
+  auto measureFramesAllocs = [&](const EncCfg& baseCfg, bool randomNoise) -> FrameAllocPair
+  {
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(baseCfg, &errMsg));
+
+    const Int        w  = baseCfg.sourceWidth;
+    const Int        h  = baseCfg.sourceHeight;
+    const UInt       cw = static_cast<UInt>(w) >> 1;
+    const UInt       ch = static_cast<UInt>(h) >> 1;
+    std::vector<Pel> yBuf;
+    std::vector<Pel> uBuf;
+    std::vector<Pel> vBuf;
+
+    std::vector<NalUnitPacket> au;
+    au.reserve(64u);
+    Picture        rec;
+    EncFrameStats  stats;
+    FrameAllocPair out;
+
+    fillPatternYuv(w, h, randomNoise, 42u, yBuf, uBuf, vBuf);
+    std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+#ifndef EDABK_HAS_ASAN
+    g_testAllocCount  = 0;
+    g_testTrackAllocs = true;
+#endif
+    enc.encodePicture(0, org, au, rec, &stats);
+#ifndef EDABK_HAS_ASAN
+    g_testTrackAllocs = false;
+    out.poc0          = g_testAllocCount;
+#endif
+    TEST_CHECK(!au.empty() && stats.bits > 0u);
+    out.au0     = au.size();
+    out.slices0 = rec.slices.size();
+
+    au.clear();
+    fillPatternYuv(w, h, randomNoise, 43u, yBuf, uBuf, vBuf);
+    org = {
+      CPelBuf(yBuf.data(), static_cast<ptrdiff_t>(w), static_cast<UInt>(w), static_cast<UInt>(h)),
+      CPelBuf(uBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+      CPelBuf(vBuf.data(), static_cast<ptrdiff_t>(cw), cw, ch),
+    };
+#ifndef EDABK_HAS_ASAN
+    g_testAllocCount  = 0;
+    g_testTrackAllocs = true;
+#endif
+    enc.encodePicture(1, org, au, rec, &stats);
+#ifndef EDABK_HAS_ASAN
+    g_testTrackAllocs = false;
+    out.poc1          = g_testAllocCount;
+#endif
+    TEST_CHECK(!au.empty() && stats.bits > 0u);
+    out.au1     = au.size();
+    out.slices1 = rec.slices.size();
+
+    enc.destroy();
+    return out;
+  };
+
+  auto makeFastCfg = [](Int w, Int h, Int qp) -> EncCfg
+  {
+    EncCfg cfg;
+    cfg.mode                 = EncMode::Fast;
+    cfg.sourceWidth          = w;
+    cfg.sourceHeight         = h;
+    cfg.framesToBeEncoded    = 2;
+    cfg.qp                   = qp;
+    cfg.useSAO               = true;
+    cfg.saoLcuBoundary       = true;
+    cfg.reWriteParamSetsFlag = false;
+    return cfg;
+  };
+
+  // Scaling invariance (checkerboard QP=22) at poc=1
+  const FrameAllocPair a1Ctu   = measureFramesAllocs(makeFastCfg(64, 64, 22), false);
+  const FrameAllocPair a16Ctus = measureFramesAllocs(makeFastCfg(256, 256, 22), false);
+  TEST_CHECK(a16Ctus.poc1 == a1Ctu.poc1);
+
+  EncCfg tile2x2Small                      = makeFastCfg(512, 256, 22);
+  tile2x2Small.tileUniformSpacing         = true;
+  tile2x2Small.numTileColumnsMinus1       = 1;
+  tile2x2Small.numTileRowsMinus1          = 1;
+  tile2x2Small.lfCrossTileBoundaryFlag    = true;
+  EncCfg tile2x2Large                     = tile2x2Small;
+  tile2x2Large.sourceHeight               = 512;
+  const FrameAllocPair a32CtusTile        = measureFramesAllocs(tile2x2Small, false);
+  const FrameAllocPair a64CtusTile        = measureFramesAllocs(tile2x2Large, false);
+  TEST_CHECK(a64CtusTile.poc1 == a32CtusTile.poc1);
+
+  // V05 / F12 stress 1: Random noise QP=0 on 1024x256 uniform 2x1 (8+8) vs uneven 2x1 (12+4) vs extreme (15+1).
+  EncCfg tile2x1Even                   = makeFastCfg(1024, 256, 0);
+  tile2x1Even.tileUniformSpacing       = false;
+  tile2x1Even.numTileColumnsMinus1     = 1;
+  tile2x1Even.numTileRowsMinus1        = 0;
+  tile2x1Even.tileColumnWidthArray     = { 8 };
+  tile2x1Even.lfCrossTileBoundaryFlag  = false;
+  const FrameAllocPair evenFlat        = measureFramesAllocs(tile2x1Even, false);
+  const FrameAllocPair evenNoise       = measureFramesAllocs(tile2x1Even, true);
+  TEST_CHECK(evenNoise.poc0 == evenFlat.poc0);
+  TEST_CHECK(evenNoise.poc1 == evenFlat.poc1);
+
+  EncCfg tile2x1Uneven                 = tile2x1Even;
+  tile2x1Uneven.tileColumnWidthArray   = { 12 };
+  const FrameAllocPair unevenFlat      = measureFramesAllocs(tile2x1Uneven, false);
+  const FrameAllocPair unevenNoise     = measureFramesAllocs(tile2x1Uneven, true);
+  TEST_CHECK(unevenNoise.poc0 == unevenFlat.poc0);
+  TEST_CHECK(unevenNoise.poc1 == unevenFlat.poc1);
+
+  // HEVC-valid extreme tile asymmetry (minTileW=4 CTUs, minTileH=1 CTU):
+  // 1024x512 (16x8 CTUs) split into (12,4) x (7,1) -> 84 CTUs (largest) vs 4 CTUs (smallest).
+  EncCfg tile2x2Extreme                = makeFastCfg(1024, 512, 0);
+  tile2x2Extreme.tileUniformSpacing    = false;
+  tile2x2Extreme.numTileColumnsMinus1  = 1;
+  tile2x2Extreme.numTileRowsMinus1     = 1;
+  tile2x2Extreme.tileColumnWidthArray  = { 12 };
+  tile2x2Extreme.tileRowHeightArray    = { 7 };
+  tile2x2Extreme.lfCrossTileBoundaryFlag = false;
+  const FrameAllocPair extremeFlat     = measureFramesAllocs(tile2x2Extreme, false);
+  const FrameAllocPair extremeNoise    = measureFramesAllocs(tile2x2Extreme, true);
+  TEST_CHECK(extremeNoise.poc0 == extremeFlat.poc0);
+  TEST_CHECK(extremeNoise.poc1 == extremeFlat.poc1);
+
+  // V05 stress 2: WPP multi-row at QP=0 (random noise vs flat, and scaling invariance across width).
+  EncCfg wpp256             = makeFastCfg(256, 256, 0);
+  wpp256.waveFrontSynchro   = 1;
+  EncCfg wpp512             = makeFastCfg(512, 256, 0);
+  wpp512.waveFrontSynchro   = 1;
+  const FrameAllocPair wpp256Flat  = measureFramesAllocs(wpp256, false);
+  const FrameAllocPair wpp256Noise = measureFramesAllocs(wpp256, true);
+  const FrameAllocPair wpp512Flat  = measureFramesAllocs(wpp512, false);
+  const FrameAllocPair wpp512Noise = measureFramesAllocs(wpp512, true);
+  TEST_CHECK(wpp256Noise.poc0 == wpp256Flat.poc0);
+  TEST_CHECK(wpp256Noise.poc1 == wpp256Flat.poc1);
+  TEST_CHECK(wpp512Noise.poc0 == wpp512Flat.poc0);
+  TEST_CHECK(wpp512Noise.poc1 == wpp512Flat.poc1);
+  TEST_CHECK(wpp512Noise.poc1 == wpp256Noise.poc1);
+
+  // V05 stress 3: Multi-Slice at QP=0 (SliceMode=1 fixed CTU count, SliceMode=3 tile-aligned slices).
+  EncCfg msCtuCfg         = makeFastCfg(256, 256, 0);
+  msCtuCfg.sliceMode      = 1;
+  msCtuCfg.sliceArgument  = 4;
+  const FrameAllocPair msCtuFlat  = measureFramesAllocs(msCtuCfg, false);
+  const FrameAllocPair msCtuNoise = measureFramesAllocs(msCtuCfg, true);
+  TEST_CHECK(msCtuNoise.slices0 == 4u && msCtuNoise.slices1 == 4u);
+  TEST_CHECK(msCtuNoise.poc0 == msCtuFlat.poc0);
+  TEST_CHECK(msCtuNoise.poc1 == msCtuFlat.poc1);
+
+  EncCfg msTileCfg                   = tile2x2Extreme;
+  msTileCfg.sliceMode                = 3;
+  msTileCfg.sliceArgument            = 1;
+  const FrameAllocPair msTileFlat    = measureFramesAllocs(msTileCfg, false);
+  const FrameAllocPair msTileNoise   = measureFramesAllocs(msTileCfg, true);
+  TEST_CHECK(msTileNoise.slices0 == 4u && msTileNoise.slices1 == 4u);
+  TEST_CHECK(msTileNoise.poc0 == msTileFlat.poc0);
+  TEST_CHECK(msTileNoise.poc1 == msTileFlat.poc1);
+}
+
+} // namespace
+
+void runFastPipelineTests()
+{
+  testFlatEncCuDeterminismAndBitWidthInvariants();
+  testFixedPointRdCostTables();
+  testFixedPointQuantIntRdoqAndQp0Ubsan();
+  testHeaderRateTable();
+  testStaticRateEstimatorAndFixedPointSao();
+  testTilesWppAndMultiSlice();
+  testFastModeNxNRqtFrameReuseAndEmptyInput();
+  testSaoOffsetSubBlockEquivalence();
+  testCtuStreamingAllConfigs();
+  testFastModeZeroPerCtuHeapAlloc();
+}

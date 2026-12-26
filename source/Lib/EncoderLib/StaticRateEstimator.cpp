@@ -191,6 +191,44 @@ uint32_t estimateChromaModeFracBits(const StaticRateTable& rt, UInt chromaIntraM
   return bits;
 }
 
+bool findLastSigCoeffAndMarkGroups(const TCoeff*                    coeff,
+                                   UInt                             totalCoeffs,
+                                   UInt                             log2BlockWidth,
+                                   const TUEntropyCodingParameters& codingParameters,
+                                   Int&                             outScanPosLast,
+                                   Int&                             outPosLast,
+                                   UInt                             outSigCoeffGroupFlag[MLS_GRP_NUM])
+{
+  UInt numSig = 0u;
+  for (UInt i = 0u; i < totalCoeffs; ++i)
+  {
+    numSig += (coeff[i] != 0) ? 1u : 0u;
+  }
+  if (numSig == 0u)
+  {
+    return false;
+  }
+
+  Int scanPosLast = -1;
+  Int posLast     = 0;
+  do
+  {
+    posLast = static_cast<Int>(codingParameters.scan[++scanPosLast]);
+    if (coeff[posLast] != 0)
+    {
+      const UInt posY   = static_cast<UInt>(posLast) >> log2BlockWidth;
+      const UInt posX   = static_cast<UInt>(posLast) - (posY << log2BlockWidth);
+      const UInt blkIdx = codingParameters.widthInGroups * (posY >> MLS_CG_LOG2_HEIGHT) + (posX >> MLS_CG_LOG2_WIDTH);
+      outSigCoeffGroupFlag[blkIdx] = 1u;
+      --numSig;
+    }
+  } while (numSig > 0u);
+
+  outScanPosLast = scanPosLast;
+  outPosLast     = posLast;
+  return true;
+}
+
 uint32_t estimateCoeffLevelsFracBits(const StaticRateTable&            rt,
                                      const TCoeff*                    coeff,
                                      UInt                             width,
@@ -200,41 +238,23 @@ uint32_t estimateCoeffLevelsFracBits(const StaticRateTable&            rt,
                                      const TUEntropyCodingParameters& codingParameters,
                                      bool                             beValid)
 {
-  const UInt totalCoeffs = width * height;
-  UInt       numSig      = 0u;
-  for (UInt i = 0; i < totalCoeffs; ++i)
-  {
-    numSig += (coeff[i] != 0) ? 1u : 0u;
-  }
-  if (numSig == 0u)
+  const UInt totalCoeffs    = width * height;
+  const UInt log2BlockWidth = static_cast<UInt>(g_aucConvertToBit[width]) + 2u;
+  Int        scanPosLast    = -1;
+  Int        posLast        = 0;
+  UInt       sigCoeffGroupFlag[MLS_GRP_NUM]{};
+  if (!findLastSigCoeffAndMarkGroups(coeff, totalCoeffs, log2BlockWidth, codingParameters,
+                                     scanPosLast, posLast, sigCoeffGroupFlag))
   {
     return 0u;
   }
 
   const ChannelType chType            = toChannelType(compID);
-  const UInt        log2BlockWidth    = static_cast<UInt>(g_aucConvertToBit[width]) + 2u;
   const UInt        log2BlockHeight   = static_cast<UInt>(g_aucConvertToBit[height]) + 2u;
   const UInt        sizeIdx           = log2BlockWidth - 2u;
   const bool        extendedPrecision = slice.sps.extendedPrecision;
   const Int         maxLog2TrDynRange = slice.sps.maxLog2TrDynamicRange[chType];
   assert(width == height && sizeIdx < StaticRateTable::kNumTuSizeLevels);
-
-  Int  scanPosLast = -1;
-  Int  posLast     = 0;
-  UInt sigCoeffGroupFlag[MLS_GRP_NUM]{};
-
-  do
-  {
-    posLast = static_cast<Int>(codingParameters.scan[++scanPosLast]);
-    if (coeff[posLast] != 0)
-    {
-      const UInt posY   = static_cast<UInt>(posLast) >> log2BlockWidth;
-      const UInt posX   = static_cast<UInt>(posLast) - (posY << log2BlockWidth);
-      const UInt blkIdx = codingParameters.widthInGroups * (posY >> MLS_CG_LOG2_HEIGHT) + (posX >> MLS_CG_LOG2_WIDTH);
-      sigCoeffGroupFlag[blkIdx] = 1u;
-      --numSig;
-    }
-  } while (numSig > 0u);
 
   UInt posLastY = static_cast<UInt>(posLast) >> log2BlockWidth;
   UInt posLastX = static_cast<UInt>(posLast) - (posLastY << log2BlockWidth);
@@ -680,39 +700,21 @@ uint32_t countCoeffLevelsBins(const TCoeff*                    coeff,
                               const TUEntropyCodingParameters& codingParameters,
                               bool                             beValid)
 {
-  const UInt totalCoeffs = width * height;
-  UInt       numSig      = 0u;
-  for (UInt i = 0u; i < totalCoeffs; ++i)
-  {
-    numSig += (coeff[i] != 0) ? 1u : 0u;
-  }
-  if (numSig == 0u)
+  const UInt totalCoeffs    = width * height;
+  const UInt log2BlockWidth = static_cast<UInt>(g_aucConvertToBit[width]) + 2u;
+  Int        scanPosLast    = -1;
+  Int        posLast        = 0;
+  UInt       sigCoeffGroupFlag[MLS_GRP_NUM]{};
+  if (!findLastSigCoeffAndMarkGroups(coeff, totalCoeffs, log2BlockWidth, codingParameters,
+                                     scanPosLast, posLast, sigCoeffGroupFlag))
   {
     return 0u;
   }
 
   const ChannelType chType            = toChannelType(compID);
-  const UInt        log2BlockWidth    = static_cast<UInt>(g_aucConvertToBit[width]) + 2u;
   const bool        extendedPrecision = slice.sps.extendedPrecision;
   const bool        alignCabacBypass  = slice.sps.cabacBypassAlignment;
   const Int         maxLog2TrDynRange = slice.sps.maxLog2TrDynamicRange[chType];
-
-  Int  scanPosLast = -1;
-  Int  posLast     = 0;
-  UInt sigCoeffGroupFlag[MLS_GRP_NUM]{};
-
-  do
-  {
-    posLast = static_cast<Int>(codingParameters.scan[++scanPosLast]);
-    if (coeff[posLast] != 0)
-    {
-      const UInt posY   = static_cast<UInt>(posLast) >> log2BlockWidth;
-      const UInt posX   = static_cast<UInt>(posLast) - (posY << log2BlockWidth);
-      const UInt blkIdx = codingParameters.widthInGroups * (posY >> MLS_CG_LOG2_HEIGHT) + (posX >> MLS_CG_LOG2_WIDTH);
-      sigCoeffGroupFlag[blkIdx] = 1u;
-      --numSig;
-    }
-  } while (numSig > 0u);
 
   UInt posLastY = static_cast<UInt>(posLast) >> log2BlockWidth;
   UInt posLastX = static_cast<UInt>(posLast) - (posLastY << log2BlockWidth);
