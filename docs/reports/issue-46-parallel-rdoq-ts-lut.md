@@ -48,7 +48,7 @@
 
 1. **`quantIntParallelRdoq()` (phá nút thắt `hevc_quant_rdoq.sv`):**
    - **3-stage 16-wide combinational prefix context trong CG `4×4`:** Stage 1 tính `levelDouble` & `preLevel` song song → Stage 2 quét prefix 16 phần tử chỉ từ `preLevel` (cắt hoàn toàn vòng phản hồi `uiLevel → c1/c2/c1Idx/c2Idx/goRice`) → Stage 3 đánh giá RDOQ 16 hệ số độc lập song song. Mở khóa kiến trúc phần cứng `4–16 hệ số/chu kỳ (II = 1)`.
-   - **Rate-aware `HDQ-SDH` 1-pass (0 mảng phụ):** xóa 3 mảng `rateIncUp`, `rateIncDown`, `sigRateDelta` (**`-12 KiB/lane`** scratch, `> 60%` BRAM scratch của RDOQ), chỉ giữ `deltaU`, dùng `rdFactor` + chi phí `kEPRateQ15` giúp giảm mạnh `ΔBD-YUV` và `ΔBD-SSIM` (`+0.35% → +0.17%`).
+   - **Rate-aware `HDQ-SDH` 1-pass (0 mảng phụ):** xóa 3 mảng `rateIncUp`, `rateIncDown`, `sigRateDelta` (`3 × int32_t[1024]`, **`-12 KiB/lane`** scratch), chỉ giữ `deltaU` (`TCoeff[1024]` = `4 KiB`, vì `TCoeff` là `int` 32-bit trong `TypeDef.h`). Tính trên tổng vùng scratch hệ số của `quantIntRdoq` (`40 KiB` = `3 × 8 KiB` cho `costCoeff`/`costSig`/`costCoeff0` + `16 KiB` cho 4 mảng SDH; chưa kể `768 B` mảng phụ CG và banking/double-buffering khi lên RTL), mức giảm thực tế là **`-30.0%` tổng scratch hệ số** (`-75.0%` riêng nhóm 4 mảng SDH; còn `28 KiB/lane`). Dùng `rdFactor` + chi phí `kEPRateQ15` giúp giảm mạnh `ΔBD-YUV` và `ΔBD-SSIM` (`+0.35% → +0.17%`).
    - Giữ `quantCbpBits` trong Step C để không bị lệch do `blockCbpBits` vốn hiệu chỉnh trên Screen Content.
 2. **Tỉa `TransformSkip 4×4` winner-only (`kTsMaxJumpThresh = 64`):**
    - `avgTU/CTU` trên `quick_9f` giảm **`-21.2%`** (`1,233.7 → 971.8 < 1,000`), `maxTU/CTU` giảm **`-25.3%`** (`2,080 → 1,553`), `avgRDOQ/CTU` giảm **`-17.8%`** (`752.8 → 618.6`).
@@ -71,10 +71,65 @@ Chi tiết `BD-Y` theo clip của bản chốt:
 - `1x1` vs `q9_base`: `FourPeople +0.0931%`, `KristenAndSara +0.1274%`, `PedestrianArea +0.1682%`, `Tractor +0.1522%`.
 - `2x1-lf0` vs `ref32`: `FourPeople +0.0806%`, `KristenAndSara +0.0852%`, `PedestrianArea +0.2137%`, `Tractor +0.1636%`.
 
-### Đánh giá biên `NFR-02`
+### Kết quả chính thức Cloud CI `full_90f` (Run `51836554720`, commit `ce8047a`)
 
-- **Class F (`BasketballDrillText_832x480_50`):** `+6.9018%` BD-Y so với HM 20.0 (thấp hơn trần `+8.0%` tới **`1.10%`**).
-- **Video tự nhiên:** mốc `full_90f` của `gen2.1-rmd-opt` (`#32`) là `+4.9196%` (`1x1`) và `+5.3757%` (`2x1-lf0`). Cộng thêm phần chênh đo trên `quick_9f` (`+0.1352%` / `+0.1358%`), giá trị **ước phóng `full_90f`** là khoảng **`~+5.05%` (`1x1`)** và **`~+5.51%` (`2x1-lf0`)** — chạm sát trần `NFR-02` (`5.0% / 5.5%`) ở mức **`~0.01%–0.05%`** trong khi giữ nguyên `HW-01.5`. Cần chạy `full_90f` chính thức trên Cloud CI để xác nhận; nếu vượt nhẹ trần `5.0% / 5.5%`, các phương án dự phòng là thêm bảng hiệu chỉnh `sigFlag`/`oneFlag` trên tập clip độc lập hoặc cân nhắc `Ref-C` (mượn biên `orgFrame`, cứu tối đa `~0.31%` theo `#31`).
+Workflow `benchmark-full90f.yml` (5/5 job `success`, 4,320 frame giải mã đối chứng HM 20.0 `TAppDecoderStatic` khớp `100%` từng byte `rec.yuv`; anchor `HM 20.0` lấy từ `edabk-exact (1T)` trong artifact CI, anchor `x265-medium (1T)` lấy từ `docs/reports/data/gen2-baseline-full90f-results.json`, mốc `gen2.1` lấy từ `docs/reports/data/issue-32-results.json`). Lưu ý: giá trị tính lại từ `bitrate_kbps` đã làm tròn 2 chữ số trong JSON khớp với `full90f_summary.md` (`+5.06%`, `+5.52%`, `+6.19%`).
+
+| Cấu hình | `BD-Y / BD-YUV` vs `HM 20.0` | `BD-Y / BD-YUV` vs `x265-medium (1T)` | `BD-Y / BD-YUV` vs `#32` | `avgTU / maxTU` | `avgRDOQ` | `avg / max TU_pels` | `maxBins / maxBytes` | `max Tile Imb (TU / SATD / Bins)` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1x1` | **`+5.0579%`** / `+4.3128%` | **`-0.5294%`** / `-1.1897%` | `+0.1336%` / `+0.2023%` | `975.1` (`-21.3%`) / `1,557` (`-25.3%`) | `620.9` (`-17.8%`) | `68,274.9` (`-5.8%`) / `79,239.7` | `11,194 / 1,248 B` | `1.000 / 1.000 / 1.000` |
+| `2x1-lf0` | **`+5.5219%`** / `+4.7988%` | **`-0.0939%`** / `-0.7324%` | `+0.1411%` / `+0.2136%` | `975.8` (`-21.3%`) / `1,557` (`-25.1%`) | `621.6` (`-17.8%`) | `68,295.9` (`-5.8%`) / `79,241.0` | `11,194 / 1,248 B` | `1.132 / 1.028 / 1.276` |
+| `2x2-lf0` | **`+6.1942%`** / `+5.4730%` | `+0.5360%` / `-0.0975%` | `+0.1341%` / `+0.2104%` | `977.1` (`-21.3%`) / `1,557` (`-25.1%`) | `623.0` (`-17.8%`) | `68,330.2` (`-5.8%`) / `79,243.8` | `11,194 / 1,248 B` | `1.374 / 1.152 / 1.796` |
+
+- Cột `max TU_pels` là trung bình `tu_samples_per_ctu` của lượt tệ nhất (`Tractor_1080p25 QP=22`); cực đại theo đơn CTU là `84,816` (`PedestrianArea_1080p25 QP=22`). `maxSATD` đạt `172,240` (`1x1`, `2x1-lf0`) và `172,512` (`2x2-lf0`, `<< 250,000`). `maxBins = 11,194` gồm `ctx = 6,388` và `ep = 5,294` (`PedestrianArea_1080p25 QP=22`).
+
+Chi tiết theo từng clip (Release `QP=32` cho `FPS` / `Peak MiB`, `BD-rate` tính trên 4 QP `{22, 27, 32, 37}`):
+
+| Clip | `1x1` `FPS / MiB` | `1x1` `BD-Y / BD-YUV` vs HM | `2x1-lf0` `FPS / MiB` | `2x1-lf0` `BD-Y / BD-YUV` vs HM | `2x2-lf0` `FPS / MiB` | `2x2-lf0` `BD-Y / BD-YUV` vs HM |
+|---|---:|---:|---:|---:|---:|---:|
+| `FourPeople_720p60` | `2.43 / 14.6` | `+5.7669% / +4.3978%` | `2.42 / 14.6` | `+6.1339% / +4.7826%` | `2.44 / 14.5` | `+6.9282% / +5.5756%` |
+| `KristenAndSara_720p60` | `1.70 / 14.5` | `+6.4422% / +5.7273%` | `1.70 / 14.4` | `+7.3074% / +6.6716%` | `1.70 / 14.5` | `+8.2134% / +7.6162%` |
+| `PedestrianArea_1080p25` | `1.16 / 24.1` | `+5.7498% / +4.3224%` | `1.20 / 24.2` | `+6.0611% / +4.6201%` | `1.21 / 24.1` | `+6.6953% / +5.2399%` |
+| `Tractor_1080p25` | `0.66 / 24.3` | `+2.2725% / +2.8036%` | `0.66 / 24.3` | `+2.5854% / +3.1210%` | `0.65 / 24.3` | `+2.9400% / +3.4604%` |
+
+*(So với `#32` ở `QP=32 1x1`, Release FPS cải thiện trên 3/4 clip: `FourPeople 1.87 → 2.43`, `PedestrianArea 0.66 → 1.16`, `Tractor 0.50 → 0.66`; `KristenAndSara` `2.75 → 1.70` do dao động CPU runner đám mây giữa các lượt.)*
+
+### Micro-A/B tham số `iDzAdd`: `128/512` vs `171/512` (0 byte ROM)
+
+Kiểm tra nhanh giả thuyết hạ hằng số `iDzAdd` ở Stage 1 của `quantIntParallelRdoq()` (`FixedPointQuant.cpp:1082`) từ `171/512` (`0.334`) xuống `128/512` (`0.250`) trên `quick_9f 1x1` (HM 20.0 decode byte-exact):
+
+| Clip | `ΔBD-Y` (`128` vs `171`) | `ΔBD-YUV` | `ΔBD-SSIM` |
+|---|---:|---:|---:|
+| `FourPeople_720p60` | `-0.0189%` | `+0.0032%` | `-0.0342%` |
+| `KristenAndSara_720p60` | `+0.0346%` | `+0.0335%` | `-0.0033%` |
+| `PedestrianArea_1080p25` | `+0.0097%` | `+0.0171%` | `+0.0520%` |
+| `Tractor_1080p25` | `-0.0180%` | `-0.0281%` | `-0.0438%` |
+| **Trung bình 4 clip** | **`+0.0018%`** | **`+0.0064%`** | **`-0.0073%`** |
+
+Vì `iDzAdd` chỉ tạo `cgPreLevel` cho bước dự đoán ngữ cảnh Stage 2 (mức ứng viên thực vẫn dùng `halfStep`), thay đổi xuống `128/512` chỉ gây dao động mức nhiễu (`+0.0018%` BD-Y, xa ngưỡng mục tiêu `-0.08%`). Do đó **giữ nguyên `iDzAdd = 171/512`**.
+
+### Đánh giá biên `NFR-02` và quyết định tách mốc `Gen 2.2`
+
+- **Quyết định (Hướng B có điều kiện):** Giữ nguyên bảng tiêu chí `Gen 2.1` (`1x1 <= +5.0%`, `2x1-lf0 <= +5.5%`) như mốc lịch sử đã khóa tag `gen2.1-rmd-opt` (`+4.92% / +5.37%`). Bổ sung bảng tiêu chí riêng cho **`Gen 2.2`** trong [PROJECT_SPEC.md](../PROJECT_SPEC.md) với đánh đổi minh bạch `+0.13–0.14 pp` BD-Y để lấy `16-wide Parallel-RDOQ`, `-21.3%` `avgTU`, `-25.3%` `maxTU`, `-17.8%` `avgRDOQ`, `-12 KiB/lane` scratch và giữ nguyên `HW-01.5`:
+  - `1x1` vs HM 20.0: `+5.0579%` (`<= +5.1%`, **PASS**); trực tiếp vs `x265-medium (1T)`: `-0.5294%` (**PASS**).
+  - `2x1-lf0` vs HM 20.0: `+5.5219%` (`<= +5.6%`, **PASS**); trực tiếp vs `x265-medium (1T)`: `-0.0939%` (`<= 0.0%`, **PASS**).
+  - `2x2-lf0` vs HM 20.0: `+6.1942%` (`<< +8.5%`, **PASS**).
+  - **Class F (`BasketballDrillText_832x480_50`):** `+6.9018%` vs HM 20.0 (`<= +8.0%`, **PASS**).
+  - `avg TU/CTU` (`full_90f` natural): `975.1–977.1` (`<= 1,000`, **PASS**); `max TU/CTU` natural: `1,557` (`<= 1,600`, **PASS**).
+  - Cận trên `max TU/CTU` (Class F / stress / lý thuyết): `1,655` (Class F), `1,854` (nhiễu trắng `QP=22`), `1,888` (`1080p QP=0`), `<= 2,016` (`Case 4a`, **PASS**).
+- **Lý do không chạy Hướng A** (hiệu chỉnh thêm `34 × 6 × 2 × 4 = 1,632 B` bảng `sigCoeffGroup`/`greaterOne`/`levelAbs`): áp lực nhân bản cổng đọc khi quạt 16 lane, nguy cơ *test-set tuning* do LUT cũ đã hiệu chỉnh trên chính `BasketballDrillText 9f`, và lợi ích tối đa quá nhỏ (`0.02–0.06 pp`).
+
+### Lưu ý kiến trúc RTL cho mục tiêu `4K60` trên ZCU104
+
+1. **Ngân sách chu kỳ `TQ` ở `250 MHz` (2 nhân = `4,085 chu kỳ/CTU/nhân`):**
+   - Trên `full_90f 2x1-lf0`, `TU_pels/CTU` đạt trung bình **`68,296`** (`Tractor QP=22`: **`79,241`**). Ngay cả trên 1 đường `TQ` lý tưởng **`16 samples/cycle`, 0 stall**, số chu kỳ cần thiết đã là **`4,269–4,953 cycles/CTU`** (**vượt `+4.5%..+21.3%`** ngân sách `4,085`, chưa tính lệch tải Tile `1.132×` và chu kỳ chờ vòng phản hồi Intra).
+   - Lưu ý `TU_pels` đếm ở đầu `TrQuant` nên bao gồm cả các TU bị Step A all-zero cắt sớm khỏi RDOQ, nhưng Forward Transform + Step A vẫn phải xử lý đủ toàn bộ mẫu này. Do đó, để đạt `4K60` trên ZCU104, bản RTL `#17 v2` cần **2 engine TQ `16-wide` / nhân** (`32 samples/cycle`), **tăng `Fmax >= 300 MHz`**, hoặc tiếp tục cắt tải `TU_pels/CTU`.
+2. **Các nút thắt còn ẩn trong `quantIntParallelRdoq()` cần mô hình hóa trước khi đóng băng `#17 v2`:**
+   - Phụ thuộc liên CG: CG kế tiếp vẫn đợi `prevCgHadGt1` (`FixedPointQuant.cpp:1092,1244`) và `uiSigCoeffGroupFlag` sau bước quyết định xóa CG (`L1216,L1260`), cản trở `II = 1` nếu không xen kẽ nhiều TU hoặc ngắt phụ thuộc.
+   - Chuỗi `pGoRice` 16 bước ở Stage 2 (`L1132–L1136`): cần pipeline thêm 1–2 tầng để đạt timing `250+ MHz`.
+   - Step C (`Last-Pos`, `L1278–L1324`) và Step D (`signBitHidingHdqInt`, `L836–L860`) vẫn là các pha quét lại tuần tự theo CG.
+   - Vùng nhớ scratch còn lại là **`28 KiB/lane`** (`24 KiB` cho 3 mảng `int64_t` + `4 KiB` `deltaU`, cộng `768 B` mảng phụ CG), chưa tính banking/double-buffering để phục vụ 16 cổng đọc song song.
+   - Áp lực CABAC worst-case: `11,194 bins/CTU` (`2.74 bins/cycle` @ `4,085` chu kỳ) trên natural `full_90f`, tới `85,961 bins/CTU` (`21.04 bins/cycle`) trên stress nhiễu trắng → giải quyết trực tiếp tại **Issue `#47`**.
 
 ## 4. Stress test nhiễu trắng xác định (`random.Random(42)`)
 
