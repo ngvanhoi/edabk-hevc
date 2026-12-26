@@ -3089,9 +3089,10 @@ void testBenchCountersCabacAndTileImbalance()
     TEST_CHECK(bcE.cabacTrmBins == bcE.ctuCalls);
     TEST_CHECK(bcE.tileCabacBins[0] == bcE.cabacCtxBins + bcE.cabacEpBins + bcE.cabacTrmBins);
   }
-  // QP=0 white noise 64x64 worst-case byte check.
+  // QP=0 white noise 64x64 worst-case bin & byte check (Issue #47).
   {
     const BenchCounters bcW = runAndCheck(EncMode::Fast, 64, 64, 0, 0, true, 0, 0, true, false);
+    TEST_CHECK(bcW.maxCabacBinsPerCtu <= FlatEncCu::kMaxBinsPerCtu);
     TEST_CHECK(bcW.maxCabacBytesPerCtu <= CtuStreamPipeline::kMaxCabacBytesPerCtu8Bit);
   }
 }
@@ -4046,6 +4047,232 @@ void testIssue46DzqAndParallelRdoqModes()
   }
 }
 
+void testIssue47WorstCaseBinByteSafetyValve()
+{
+  // 1. Exact bin-count equivalence: StaticRateEstimator::countCoeffLevelsBins == CABACWriter::codeCoeffLevels.
+  {
+    SequenceParams sps;
+    PictureParams  pps;
+    Slice          slice;
+    slice.sps = sps;
+    slice.pps = pps;
+    slice.sliceType = I_SLICE;
+
+    OutputBitstream bs;
+    BinEncoder      binEnc;
+    CABACWriter     writer(binEnc);
+
+    for (UInt log2Size : { 2u, 3u, 4u, 5u })
+    {
+      const UInt width       = 1u << log2Size;
+      const UInt totalCoeffs = width * width;
+      std::vector<TCoeff> coeff(totalCoeffs, 0);
+      uint32_t            rng = 0x13579BDFu ^ log2Size;
+      auto nextU32 = [&rng]() -> uint32_t
+      {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return rng;
+      };
+      for (UInt i = 0u; i < totalCoeffs; ++i)
+      {
+        const uint32_t r = nextU32() & 15u;
+        if (r < 11u)
+        {
+          const Int mag = (r == 0u) ? static_cast<Int>((nextU32() % 600u) + 1u)
+                                    : static_cast<Int>((nextU32() % 12u) + 1u);
+          coeff[i] = ((nextU32() & 1u) != 0u) ? -mag : mag;
+        }
+      }
+      // Guarantee non-empty.
+      if (coeff[0] == 0)
+      {
+        coeff[0] = 5;
+      }
+
+      for (bool sdh : { false, true })
+      {
+        for (ComponentID comp : { COMPONENT_Y, COMPONENT_Cb })
+        {
+          if (comp == COMPONENT_Cb && width == 32u)
+          {
+            continue;
+          }
+          slice.pps.signDataHidingEnabled = sdh;
+          TUEntropyCodingParameters params;
+          getTUEntropyCodingParameters(params, width, width, comp, SCAN_DIAG, false);
+
+          CodingUnit cu;
+          cu.lumaArea               = Area(0, 0, width, width);
+          cu.numPUs                 = 1u;
+          cu.pus[0].lumaArea        = cu.lumaArea;
+          cu.pus[0].lumaIntraMode   = static_cast<uint8_t>(PLANAR_IDX);
+          cu.chromaIntraMode        = static_cast<uint8_t>(DM_CHROMA_IDX);
+
+          bs.clear();
+          binEnc.init(&bs);
+          writer.initCtxModels(slice);
+          writer.start();
+          binEnc.setBinCountingEnableFlag(true);
+          binEnc.setBinsCoded(0u);
+          const CCoeffBuf cBuf(coeff.data(), static_cast<ptrdiff_t>(width), width, width);
+          (void)writer.estimateIntraChromaBlockBits(cu, comp, true, false, cBuf, slice, 0u);
+          const uint32_t actualBins = binEnc.getBinsCoded();
+          binEnc.finish();
+          binEnc.uninit();
+
+          const bool     tsEligible = slice.pps.useTransformSkip &&
+                                      (width <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
+          const uint32_t estBins = (tsEligible ? 1u : 0u) +
+                                   StaticRateEstimator::countCoeffLevelsBins(
+                                     coeff.data(), width, width, comp, slice, params, sdh);
+          TEST_CHECK(estBins == actualBins);
+        }
+      }
+    }
+  }
+
+  // 2. Unit test repairSdhParityMonotonic: Case 1 (|c| >= 2) and Case 2 (all |c| == 1 in (firstNZ, lastNZ]).
+  {
+    TUEntropyCodingParameters params;
+    getTUEntropyCodingParameters(params, 4u, 4u, COMPONENT_Y, SCAN_DIAG, false);
+
+    // Case 1: firstNZ = 0 (+1, signBit=0), lastNZ = 4 (+2), absSum = 3 (odd != 0).
+    // Expected: coeff[scan[4]] decremented from +2 to +1; firstNZ & lastNZ untouched; absSum = 2 (even).
+    {
+      TCoeff blk[16]{};
+      blk[params.scan[0]] = 1;
+      blk[params.scan[4]] = 2;
+      const TCoeff sum = repairSdhParityMonotonic(blk, 4u, 4u, params);
+      TEST_CHECK(blk[params.scan[0]] == 1);
+      TEST_CHECK(blk[params.scan[4]] == 1);
+      TEST_CHECK(sum == 2);
+    }
+
+    // Case 1 negative: firstNZ = 0 (-1, signBit=1), lastNZ = 5 (-3), absSum = 4 (even != 1).
+    // Expected: coeff[scan[5]] decremented in magnitude from -3 to -2; absSum = 3 (odd).
+    {
+      TCoeff blk[16]{};
+      blk[params.scan[0]] = -1;
+      blk[params.scan[5]] = -3;
+      const TCoeff sum = repairSdhParityMonotonic(blk, 4u, 4u, params);
+      TEST_CHECK(blk[params.scan[0]] == -1);
+      TEST_CHECK(blk[params.scan[5]] == -2);
+      TEST_CHECK(sum == 3);
+    }
+
+    // Case 2: firstNZ = 0 (+1, signBit=0), pos 2 (+1), lastNZ = 4 (-1), absSum = 3 (odd != 0).
+    // All non-zero in (firstNZ, lastNZ] have |c| == 1 -> lastNZ (scan[4]) is zeroed; absSum = 2.
+    {
+      TCoeff blk[16]{};
+      blk[params.scan[0]] = 1;
+      blk[params.scan[2]] = 1;
+      blk[params.scan[4]] = -1;
+      const TCoeff sum = repairSdhParityMonotonic(blk, 4u, 4u, params);
+      TEST_CHECK(blk[params.scan[0]] == 1);
+      TEST_CHECK(blk[params.scan[2]] == 1);
+      TEST_CHECK(blk[params.scan[4]] == 0);
+      TEST_CHECK(sum == 2);
+    }
+  }
+
+  // 3. End-to-end EncMode::Fast stress tests (white noise across QP, boundary CTUs, low-latency 2x1-lf0-s3).
+  auto makeNoise = [](int w, int h, uint32_t seed,
+                      std::vector<Pel>& y, std::vector<Pel>& u, std::vector<Pel>& v)
+  {
+    y.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    u.resize(static_cast<size_t>(w / 2) * static_cast<size_t>(h / 2));
+    v.resize(static_cast<size_t>(w / 2) * static_cast<size_t>(h / 2));
+    uint32_t state = seed;
+    auto nextByte = [&state]() -> Pel
+    {
+      state ^= state << 13;
+      state ^= state >> 17;
+      state ^= state << 5;
+      return static_cast<Pel>(state & 0xFFu);
+    };
+    for (Pel& p : y) { p = nextByte(); }
+    for (Pel& p : u) { p = nextByte(); }
+    for (Pel& p : v) { p = nextByte(); }
+  };
+
+  struct StressCase
+  {
+    int  w;
+    int  h;
+    int  qp;
+    bool useSao;
+    bool twoTileS3;
+  };
+  const StressCase cases[] = {
+    { 64, 64, 0, true, false },
+    { 64, 64, 0, false, false },
+    { 64, 64, 2, true, false },
+    { 64, 64, 4, true, false },
+    { 64, 64, 8, true, false },
+    { 64, 64, 12, true, false },
+    { 64, 64, 22, true, false },
+    { 64, 64, 51, true, false },
+    { 192, 120, 0, true, false },
+    { 192, 120, 4, true, false },
+    { 512, 120, 0, true, true },
+  };
+
+  for (const StressCase& sc : cases)
+  {
+    std::vector<Pel> y, u, v;
+    makeNoise(sc.w, sc.h, 0xCAFEBABEu ^ static_cast<uint32_t>(sc.w * 31 + sc.qp), y, u, v);
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(y.data(), sc.w, static_cast<UInt>(sc.w), static_cast<UInt>(sc.h)),
+      CPelBuf(u.data(), sc.w / 2, static_cast<UInt>(sc.w / 2), static_cast<UInt>(sc.h / 2)),
+      CPelBuf(v.data(), sc.w / 2, static_cast<UInt>(sc.w / 2), static_cast<UInt>(sc.h / 2)),
+    };
+
+    EncCfg cfg;
+    cfg.mode                  = EncMode::Fast;
+    cfg.sourceWidth           = sc.w;
+    cfg.sourceHeight          = sc.h;
+    cfg.framesToBeEncoded     = 1;
+    cfg.qp                    = sc.qp;
+    cfg.maxPartitionDepth     = 4;
+    cfg.quadtreeTULog2MinSize = 2;
+    cfg.quadtreeTULog2MaxSize = 5;
+    cfg.useTransformSkip      = true;
+    cfg.useTransformSkipFast  = true;
+    cfg.useSignDataHiding     = true;
+    cfg.useSAO                = sc.useSao;
+    if (sc.twoTileS3)
+    {
+      cfg.tileUniformSpacing      = true;
+      cfg.numTileColumnsMinus1    = 1;
+      cfg.lfCrossTileBoundaryFlag = false;
+      cfg.sliceMode               = 3;
+      cfg.sliceArgument           = 1;
+    }
+
+    EncLib      enc;
+    std::string err;
+    TEST_CHECK(enc.init(cfg, &err));
+
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+    BenchCounters::instance().reset();
+#endif
+    std::vector<NalUnitPacket> au;
+    Picture                    rec;
+    EncFrameStats              st;
+    enc.encodePicture(0, org, au, rec, &st);
+    TEST_CHECK(!au.empty() && st.bits > 0u);
+#ifdef EDABK_ENABLE_BENCH_COUNTERS
+    const BenchCounters bc = BenchCounters::instance();
+    TEST_CHECK(bc.cabacEstCalls == 0u && bc.cabacEstBitCalls == 0u);
+    TEST_CHECK(bc.maxCabacBinsPerCtu <= FlatEncCu::kMaxBinsPerCtu);
+    TEST_CHECK(bc.maxCabacBytesPerCtu <= CtuStreamPipeline::kMaxCabacBytesPerCtu8Bit);
+#endif
+    enc.destroy();
+  }
+}
+
 } // namespace
 
 int main()
@@ -4074,6 +4301,7 @@ int main()
   testIssue31PreAnalysisDecoupling();
   testIssue45SaoDivFreeRamAndDspRdCost();
   testIssue46DzqAndParallelRdoqModes();
+  testIssue47WorstCaseBinByteSafetyValve();
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   testBenchCountersExactGeometry();
   testBenchCountersCabacAndTileImbalance();

@@ -1343,3 +1343,88 @@ void quantIntParallelRdoq(const TuQuantParams&   params,
     signBitHidingHdqInt(piDstCoeff, plSrcCoeff, deltaU, codingParameters, maxLog2TrDynamicRange, rdFactor, uiAbsSum);
   }
 }
+
+TCoeff repairSdhParityMonotonic(TCoeff*                          coeff,
+                                UInt                             width,
+                                UInt                             height,
+                                const TUEntropyCodingParameters& codingParameters)
+{
+  const UInt groupSize = 1u << MLS_CG_SIZE;
+  const Int  numGroups = static_cast<Int>(width * height) >> MLS_CG_SIZE;
+
+  for (Int subSet = numGroups - 1; subSet >= 0; --subSet)
+  {
+    const Int subPos         = subSet << MLS_CG_SIZE;
+    Int       firstNZPosInCG = static_cast<Int>(groupSize);
+    Int       lastNZPosInCG  = -1;
+
+    for (Int n = static_cast<Int>(groupSize) - 1; n >= 0; --n)
+    {
+      if (coeff[codingParameters.scan[n + subPos]] != 0)
+      {
+        lastNZPosInCG = n;
+        break;
+      }
+    }
+    if (lastNZPosInCG < 0)
+    {
+      continue;
+    }
+
+    for (Int n = 0; n < static_cast<Int>(groupSize); ++n)
+    {
+      if (coeff[codingParameters.scan[n + subPos]] != 0)
+      {
+        firstNZPosInCG = n;
+        break;
+      }
+    }
+
+    if (lastNZPosInCG - firstNZPosInCG < SBH_THRESHOLD)
+    {
+      continue;
+    }
+
+    Int cgAbsSum = 0;
+    for (Int n = firstNZPosInCG; n <= lastNZPosInCG; ++n)
+    {
+      const TCoeff v = coeff[codingParameters.scan[n + subPos]];
+      cgAbsSum += (v < 0) ? -static_cast<Int>(v) : static_cast<Int>(v);
+    }
+
+    const TCoeff firstVal = coeff[codingParameters.scan[subPos + firstNZPosInCG]];
+    const UInt   signBit  = (firstVal > 0) ? 0u : 1u;
+    if (signBit == static_cast<UInt>(cgAbsSum & 1))
+    {
+      continue;
+    }
+
+    bool repaired = false;
+    for (Int n = lastNZPosInCG; n > firstNZPosInCG; --n)
+    {
+      const UInt blkPos = codingParameters.scan[n + subPos];
+      TCoeff&    c      = coeff[blkPos];
+      const Int  absC   = (c < 0) ? -static_cast<Int>(c) : static_cast<Int>(c);
+      if (absC >= 2)
+      {
+        c        = (c > 0) ? (c - 1) : (c + 1);
+        repaired = true;
+        break;
+      }
+    }
+
+    if (!repaired)
+    {
+      coeff[codingParameters.scan[subPos + lastNZPosInCG]] = 0;
+    }
+  }
+
+  TCoeff absSum = 0;
+  const UInt totalCoeffs = width * height;
+  for (UInt i = 0; i < totalCoeffs; ++i)
+  {
+    const TCoeff v = coeff[i];
+    absSum += (v < 0) ? -v : v;
+  }
+  return absSum;
+}

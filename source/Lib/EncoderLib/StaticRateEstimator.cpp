@@ -672,4 +672,304 @@ uint32_t estimateSaoBlkParamFracBits(const StaticRateTable& rt,
   return bits;
 }
 
+uint32_t countCoefRemainExGolombBins(UInt symbol,
+                                     UInt rParam,
+                                     bool useLimitedPrefixLength,
+                                     Int  maxLog2TrDynamicRange)
+{
+  return exGolombRemainEpBins(symbol, rParam, useLimitedPrefixLength, maxLog2TrDynamicRange);
+}
+
+uint32_t countCoeffLevelsBins(const TCoeff*                    coeff,
+                              UInt                             width,
+                              UInt                             height,
+                              ComponentID                      compID,
+                              const Slice&                     slice,
+                              const TUEntropyCodingParameters& codingParameters,
+                              bool                             beValid)
+{
+  const UInt totalCoeffs = width * height;
+  UInt       numSig      = 0u;
+  for (UInt i = 0u; i < totalCoeffs; ++i)
+  {
+    numSig += (coeff[i] != 0) ? 1u : 0u;
+  }
+  if (numSig == 0u)
+  {
+    return 0u;
+  }
+
+  const ChannelType chType            = toChannelType(compID);
+  const UInt        log2BlockWidth    = static_cast<UInt>(g_aucConvertToBit[width]) + 2u;
+  const bool        extendedPrecision = slice.sps.extendedPrecision;
+  const bool        alignCabacBypass  = slice.sps.cabacBypassAlignment;
+  const Int         maxLog2TrDynRange = slice.sps.maxLog2TrDynamicRange[chType];
+
+  Int  scanPosLast = -1;
+  Int  posLast     = 0;
+  UInt sigCoeffGroupFlag[MLS_GRP_NUM]{};
+
+  do
+  {
+    posLast = static_cast<Int>(codingParameters.scan[++scanPosLast]);
+    if (coeff[posLast] != 0)
+    {
+      const UInt posY   = static_cast<UInt>(posLast) >> log2BlockWidth;
+      const UInt posX   = static_cast<UInt>(posLast) - (posY << log2BlockWidth);
+      const UInt blkIdx = codingParameters.widthInGroups * (posY >> MLS_CG_LOG2_HEIGHT) + (posX >> MLS_CG_LOG2_WIDTH);
+      sigCoeffGroupFlag[blkIdx] = 1u;
+      --numSig;
+    }
+  } while (numSig > 0u);
+
+  UInt posLastY = static_cast<UInt>(posLast) >> log2BlockWidth;
+  UInt posLastX = static_cast<UInt>(posLast) - (posLastY << log2BlockWidth);
+  UInt trW      = width;
+  UInt trH      = height;
+  if (codingParameters.scanType == SCAN_VER)
+  {
+    std::swap(posLastX, posLastY);
+    std::swap(trW, trH);
+  }
+
+  const UInt groupIdxX = g_uiGroupIdx[posLastX];
+  const UInt groupIdxY = g_uiGroupIdx[posLastY];
+  uint32_t   bins      = 0u;
+
+  bins += groupIdxX + ((groupIdxX < g_uiGroupIdx[trW - 1u]) ? 1u : 0u);
+  bins += groupIdxY + ((groupIdxY < g_uiGroupIdx[trH - 1u]) ? 1u : 0u);
+  if (groupIdxX > 3u)
+  {
+    bins += (groupIdxX - 2u) >> 1;
+  }
+  if (groupIdxY > 3u)
+  {
+    bins += (groupIdxY - 2u) >> 1;
+  }
+
+  const Int lastSet    = scanPosLast >> MLS_CG_SIZE;
+  UInt      c1         = 1u;
+  Int       scanPosSig = scanPosLast;
+
+  for (Int subSet = lastSet; subSet >= 0; --subSet)
+  {
+    Int       numNonZero     = 0;
+    const Int subPos         = subSet << MLS_CG_SIZE;
+    UInt      goRiceParam    = 0u;
+    Int       absCoeff[1 << MLS_CG_SIZE]{};
+    Int       lastNZPosInCG  = -1;
+    Int       firstNZPosInCG = 1 << MLS_CG_SIZE;
+    bool      escapeInGroup  = false;
+
+    if (scanPosSig == scanPosLast)
+    {
+      const TCoeff v = coeff[posLast];
+      absCoeff[0]    = (v < 0) ? -static_cast<Int>(v) : static_cast<Int>(v);
+      numNonZero     = 1;
+      lastNZPosInCG  = scanPosSig;
+      firstNZPosInCG = scanPosSig;
+      --scanPosSig;
+    }
+
+    const Int cgBlkPos = static_cast<Int>(codingParameters.scanCG[subSet]);
+    if (subSet == lastSet || subSet == 0)
+    {
+      sigCoeffGroupFlag[cgBlkPos] = 1u;
+    }
+    else
+    {
+      ++bins;
+    }
+
+    if (sigCoeffGroupFlag[cgBlkPos] != 0u)
+    {
+      for (; scanPosSig >= subPos; --scanPosSig)
+      {
+        const UInt   blkPos = codingParameters.scan[scanPosSig];
+        const TCoeff v      = coeff[blkPos];
+        const UInt   sig    = (v != 0) ? 1u : 0u;
+        if (scanPosSig > subPos || subSet == 0 || numNonZero > 0)
+        {
+          ++bins;
+        }
+        if (sig != 0u)
+        {
+          absCoeff[numNonZero] = (v < 0) ? -static_cast<Int>(v) : static_cast<Int>(v);
+          ++numNonZero;
+          if (lastNZPosInCG == -1)
+          {
+            lastNZPosInCG = scanPosSig;
+          }
+          firstNZPosInCG = scanPosSig;
+        }
+      }
+    }
+    else
+    {
+      scanPosSig = subPos - 1;
+    }
+
+    if (numNonZero > 0)
+    {
+      const bool signHidden = (lastNZPosInCG - firstNZPosInCG >= SBH_THRESHOLD);
+      c1                    = 1u;
+
+      const Int numC1Flag  = std::min(numNonZero, C1FLAG_NUMBER);
+      Int       firstC2Idx = -1;
+
+      for (Int idx = 0; idx < numC1Flag; ++idx)
+      {
+        ++bins;
+        if (absCoeff[idx] > 1)
+        {
+          c1 = 0u;
+          if (firstC2Idx == -1)
+          {
+            firstC2Idx = idx;
+          }
+          else
+          {
+            escapeInGroup = true;
+          }
+        }
+        else if (c1 < 3u && c1 > 0u)
+        {
+          ++c1;
+        }
+      }
+
+      if (c1 == 0u && firstC2Idx != -1)
+      {
+        ++bins;
+        if (absCoeff[firstC2Idx] > 2)
+        {
+          escapeInGroup = true;
+        }
+      }
+
+      escapeInGroup = escapeInGroup || (numNonZero > C1FLAG_NUMBER);
+
+      if (escapeInGroup && alignCabacBypass)
+      {
+        ++bins;
+      }
+
+      bins += static_cast<uint32_t>((beValid && signHidden) ? (numNonZero - 1) : numNonZero);
+
+      Int firstCoeff2 = 1;
+      if (escapeInGroup)
+      {
+        for (Int idx = 0; idx < numNonZero; ++idx)
+        {
+          const UInt baseLevel = (idx < C1FLAG_NUMBER) ? static_cast<UInt>(2 + firstCoeff2) : 1u;
+          if (static_cast<UInt>(absCoeff[idx]) >= baseLevel)
+          {
+            const UInt escapeCodeValue = static_cast<UInt>(absCoeff[idx]) - baseLevel;
+            bins += exGolombRemainEpBins(escapeCodeValue, goRiceParam, extendedPrecision, maxLog2TrDynRange);
+            if (absCoeff[idx] > (3 << goRiceParam))
+            {
+              goRiceParam = std::min<UInt>(goRiceParam + 1u, 4u);
+            }
+          }
+          if (absCoeff[idx] >= 2)
+          {
+            firstCoeff2 = 0;
+          }
+        }
+      }
+    }
+  }
+
+  return bins;
+}
+
+uint32_t countTransformTreeHeaderBins(const RQTNode* nodes, uint16_t numNodes)
+{
+  if (nodes == nullptr || numNodes == 0u)
+  {
+    return 0u;
+  }
+  assert(numNodes <= kMaxRqtNodes);
+
+  std::array<bool, kMaxRqtNodes> cbCbf{};
+  std::array<bool, kMaxRqtNodes> crCbf{};
+  for (uint32_t i = numNodes; i > 0u; --i)
+  {
+    const uint32_t idx  = i - 1u;
+    const RQTNode& node = nodes[idx];
+    if (node.tb[COMPONENT_Cb].present)
+    {
+      cbCbf[idx] = node.tb[COMPONENT_Cb].cbf;
+    }
+    else if (node.isSplit)
+    {
+      bool any = false;
+      for (int16_t c : node.childIdx)
+      {
+        if (c >= 0 && static_cast<uint32_t>(c) < numNodes)
+        {
+          any = any || cbCbf[static_cast<size_t>(c)];
+        }
+      }
+      cbCbf[idx] = any;
+    }
+    if (node.tb[COMPONENT_Cr].present)
+    {
+      crCbf[idx] = node.tb[COMPONENT_Cr].cbf;
+    }
+    else if (node.isSplit)
+    {
+      bool any = false;
+      for (int16_t c : node.childIdx)
+      {
+        if (c >= 0 && static_cast<uint32_t>(c) < numNodes)
+        {
+          any = any || crCbf[static_cast<size_t>(c)];
+        }
+      }
+      crCbf[idx] = any;
+    }
+  }
+
+  uint32_t            bins = 0u;
+  std::array<int, 32> stack{};
+  size_t              sp = 0u;
+  stack[sp++]            = 0;
+
+  while (sp > 0u)
+  {
+    const int      nodeIdx = stack[--sp];
+    const RQTNode& node    = nodes[static_cast<size_t>(nodeIdx)];
+    if (node.splitSignaled)
+    {
+      ++bins;
+    }
+    if (node.lumaArea.width >= 8u)
+    {
+      if (node.parentIdx < 0 || cbCbf[static_cast<size_t>(node.parentIdx)])
+      {
+        ++bins;
+      }
+      if (node.parentIdx < 0 || crCbf[static_cast<size_t>(node.parentIdx)])
+      {
+        ++bins;
+      }
+    }
+    if (node.isSplit)
+    {
+      assert(sp + 4u <= stack.size());
+      for (int c = 3; c >= 0; --c)
+      {
+        stack[sp++] = node.childIdx[static_cast<size_t>(c)];
+      }
+    }
+    else
+    {
+      ++bins; // luma cbf
+    }
+  }
+
+  return bins;
+}
+
 } // namespace StaticRateEstimator

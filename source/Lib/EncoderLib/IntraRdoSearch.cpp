@@ -1157,3 +1157,162 @@ IntraRdoSearch::Trial IntraRdoSearch::evaluate(Picture& pic, const Slice& slice,
   const uint32_t totalFracBits = StaticRateEstimator::estimateIntraCuFracBits(m_rateTable, m_trialCu, slice, lumaPreds, compCoeffs);
   return { m_trialCu, m_trialCoeffs, totalDist, totalFracBits };
 }
+
+uint16_t IntraRdoSearch::buildMinimalZeroRqt(const Area& cuArea,
+                                             UInt        tuLog2Max,
+                                             RQTNode*    outNodes,
+                                             uint16_t    maxNodes)
+{
+  assert(outNodes != nullptr && maxNodes >= 1u);
+  uint16_t count = 0u;
+  RQTNode  root;
+  root.lumaArea  = cuArea;
+  root.parentIdx = -1;
+  root.trDepth   = 0u;
+  outNodes[count++] = root;
+
+  for (uint16_t idx = 0u; idx < count; ++idx)
+  {
+    const Area    nodeArea    = outNodes[idx].lumaArea;
+    const uint8_t trDepth     = outNodes[idx].trDepth;
+    const UInt    log2TrSize  = static_cast<UInt>(g_aucConvertToBit[nodeArea.width]) + 2u;
+    const bool    forcedSplit = (log2TrSize > tuLog2Max);
+
+    outNodes[idx].isSplit       = forcedSplit;
+    outNodes[idx].splitSignaled = false;
+
+    if (forcedSplit)
+    {
+      const uint32_t hw = nodeArea.width >> 1;
+      const uint32_t hh = nodeArea.height >> 1;
+      for (uint32_t q = 0u; q < 4u; ++q)
+      {
+        assert(count < maxNodes);
+        const int16_t childIdx = static_cast<int16_t>(count);
+        outNodes[idx].childIdx[q] = childIdx;
+
+        RQTNode child;
+        child.lumaArea  = Area(nodeArea.x + static_cast<Int>((q & 1u) * hw),
+                               nodeArea.y + static_cast<Int>((q >> 1u) * hh),
+                               hw,
+                               hh);
+        child.parentIdx = static_cast<int16_t>(idx);
+        child.trDepth   = static_cast<uint8_t>(trDepth + 1u);
+        outNodes[count++] = child;
+      }
+    }
+    else
+    {
+      const uint32_t      relX = static_cast<uint32_t>(nodeArea.x - cuArea.x);
+      const uint32_t      relY = static_cast<uint32_t>(nodeArea.y - cuArea.y);
+      TransformBlockSlot& slot = outNodes[idx].tb[COMPONENT_Y];
+      slot.present             = true;
+      slot.cbf                 = false;
+      slot.transformSkip       = false;
+      slot.tbSize              = nodeArea.size();
+      slot.coeffOffset         = zOrderInCtu4x4(relX, relY) * 16u;
+    }
+  }
+
+  for (uint16_t idx = 0u; idx < count; ++idx)
+  {
+    RQTNode& node = outNodes[idx];
+    if ((!node.isSplit && node.lumaArea.width >= 8u) || (node.isSplit && node.lumaArea.width == 8u))
+    {
+      const uint32_t relX    = static_cast<uint32_t>(node.lumaArea.x - cuArea.x);
+      const uint32_t relY    = static_cast<uint32_t>(node.lumaArea.y - cuArea.y);
+      const uint32_t offsetC = zOrderInCtu4x4(relX, relY) * 4u;
+      const Size     tbSize  = lumaToChroma420(node.lumaArea.size());
+      for (ComponentID comp : { COMPONENT_Cb, COMPONENT_Cr })
+      {
+        TransformBlockSlot& slot = node.tb[comp];
+        slot.present             = true;
+        slot.cbf                 = false;
+        slot.transformSkip       = false;
+        slot.tbSize              = tbSize;
+        slot.coeffOffset         = offsetC;
+      }
+    }
+  }
+  (void)maxNodes;
+  return count;
+}
+
+void IntraRdoSearch::reconstructTuFromCoeffs(Picture&                  pic,
+                                             const Slice&              slice,
+                                             const CodingUnit&         leafCu,
+                                             const Area&               tuLumaArea,
+                                             ComponentID               compID,
+                                             const TransformBlockSlot& slot,
+                                             const TCoeff*             coeffBuf,
+                                             YuvView                   ctuRecView,
+                                             const Position&           ctuOrig)
+{
+  const Bool        bIsLuma    = isLuma(compID);
+  const ChannelType chType     = toChannelType(compID);
+  const Int         bitDepth   = slice.sps.bitDepths.recon[chType];
+  const Size        tuSize     = slot.tbSize;
+  const UInt        log2TrSize = static_cast<UInt>(g_aucConvertToBit[tuSize.width]) + 2u;
+  const UInt        chMode     = bIsLuma ? leafCu.puAtLuma(tuLumaArea.pos()).lumaIntraMode
+                                         : leafCu.resolvedChromaDir();
+
+  assert(tuSize.area() <= kMaxTuPels);
+  PelBuf predBuf(m_scratch.pred.data(), tuSize.width, tuSize);
+  PelBuf resiBuf(m_scratchResi.data(), tuSize.width, tuSize);
+
+  const Bool bUseFiltered = shouldFilterIntraReferences(
+    compID, chMode, tuSize.width, tuSize.height, pic.chromaFormat, slice.sps.intraSmoothingDisabled);
+  initIntraPattern(pic, slice, compID, tuLumaArea, leafCu.ctuRsAddr, bUseFiltered, leafCu);
+
+  const UInt    roiWidth  = (tuSize.width << 1) + 1;
+  const UInt    roiHeight = (tuSize.height << 1) + 1;
+  const CPelBuf refBuf((bUseFiltered ? m_scratch.filteredRef : m_scratch.unfilteredRef).data(),
+                       roiWidth, roiWidth, roiHeight);
+  predictIntra(refBuf, predBuf, chMode, chType, bitDepth, true);
+
+  if (slot.cbf)
+  {
+    const QpParam cQP(leafCu.qp,
+                      chType,
+                      slice.sps.qpBDOffset[chType],
+                      isChroma(compID) ? slice.pps.chromaQpOffset[compID] : 0,
+                      pic.chromaFormat);
+
+    TuQuantParams quantParams;
+    quantParams.compID                   = compID;
+    quantParams.log2TrSize               = log2TrSize;
+    quantParams.scalingListType          = getScalingListType(MODE_INTRA, compID);
+    quantParams.channelBitDepth          = bitDepth;
+    quantParams.maxLog2TrDynamicRange    = slice.sps.maxLog2TrDynamicRange[chType];
+    quantParams.isIntraSlice             = slice.isIntra();
+    quantParams.isIntraCu                = true;
+    quantParams.useTransformSkip         = slot.transformSkip;
+    quantParams.useDst                   = bIsLuma;
+    quantParams.isTransquantBypass       = false;
+    quantParams.rotateResidual           = slice.sps.transformSkipRotation && (tuSize.width == 4 && tuSize.height == 4);
+    quantParams.extendedPrecision        = slice.sps.extendedPrecision;
+    quantParams.signDataHiding           = slice.pps.signDataHidingEnabled;
+    quantParams.persistentRiceAdaptation = slice.sps.persistentRiceAdaptation;
+    quantParams.golombRiceStatsIdx       = (isChroma(compID) ? 2u : 0u) + (slot.transformSkip ? 1u : 0u);
+    quantParams.useRootCbfCtx            = false;
+    quantParams.qtCbfCtx                 = 0u;
+    getTUEntropyCodingParameters(quantParams.codingParameters, tuSize.width, tuSize.height, compID,
+                                 deriveIntraScanType(tuSize.width, compID, Int(chMode)),
+                                 slice.sps.transformSkipContext && slot.transformSkip);
+
+    const CCoeffBuf cCoeff(coeffBuf, static_cast<ptrdiff_t>(tuSize.width), tuSize);
+    m_trQuant.inverseBlock(quantParams, resiBuf, cCoeff, cQP);
+  }
+  else
+  {
+    for (UInt y = 0u; y < resiBuf.height; ++y)
+    {
+      std::memset(resiBuf.row(y), 0, sizeof(Pel) * resiBuf.width);
+    }
+  }
+
+  const Area relCtuArea(tuLumaArea.x - ctuOrig.x, tuLumaArea.y - ctuOrig.y, tuLumaArea.width, tuLumaArea.height);
+  PelBuf     ctuRecBuf = ctuRecView.subPlaneBuf(compID, relCtuArea);
+  PelBuf     canvasBuf = targetRecSubBuf(pic, compID, lumaToComponent420(tuLumaArea, compID));
+  reconstructTuBlock(predBuf, resiBuf, ctuRecBuf, canvasBuf, bitDepth);
+}

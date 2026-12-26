@@ -161,6 +161,24 @@ public:
   Trial evaluate(Picture& pic, const Slice& slice, UInt ctuRsAddr, const Area& cuArea,
                  uint32_t depth, PartSize partSize, YuvView rec);
 
+  /// Reconstructs a single TB causally from finalized quantized coefficients (no forward transform / RDOQ).
+  /// Writes identical reconstructed samples into both ctuRecView (Stage 2 DBF) and m_ctuRecCanvas (next TU/leaf Intra ref).
+  void reconstructTuFromCoeffs(Picture&                  pic,
+                               const Slice&              slice,
+                               const CodingUnit&         leafCu,
+                               const Area&               tuLumaArea,
+                               ComponentID               compID,
+                               const TransformBlockSlot& slot,
+                               const TCoeff*             coeffBuf,
+                               YuvView                   ctuRecView,
+                               const Position&           ctuOrig);
+
+  /// Builds a deterministic zero-CBF minimal RQT for SIZE_2Nx2N into caller-provided static storage (no heap alloc).
+  static uint16_t buildMinimalZeroRqt(const Area& cuArea,
+                                      UInt        tuLog2Max,
+                                      RQTNode*    outNodes,
+                                      uint16_t    maxNodes);
+
   /// Builds the Gradient10 RMD candidate list with strict MPM-independent angular quota:
   /// Planar(0), DC(1), fixed kMaxGradientAngularCandidates angular modes, then unique valid
   /// mpm[0..2] slots without backfilling overlaps into angular (7 <= count <= 10).
