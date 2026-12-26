@@ -1,5 +1,7 @@
 # Đánh giá kiến trúc HEVC All-Intra trên ZCU104
 
+> Đây là mốc trước tối ưu. Xem [kết quả mới của #18](issue-18-fast.md) để so sánh RDOQ, Gradient10 và SATD.
+
 Ngày 26/12/2026 · Nhánh phần cứng nguyen-ba-duc tại c69be26 cùng mã HLS cục bộ · Vivado và Vitis 2024.2 · xczu7ev-ffvc1156-2-e.
 
 **Giữ RTL hiện có và chốt [Gen 2.2 tại 7400f1b](https://github.com/ngvanhoi/edabk-hevc/tree/7400f1b9630764537bb9052fdecd59f617ce21b7) cho tích hợp.** Gen 2.2 giảm số lần thử TU và tăng tốc model CPU. Ở phiên bản FPGA hiện tại, đường TU mới tốn gấp 3,36 lần số chu kỳ trên cùng bộ 28 đầu vào. Ưu tiên tối ưu một nhân và xác minh thông lượng trước khi nhân đôi. Chưa có bitstream FPGA cho encoder hoàn chỉnh.

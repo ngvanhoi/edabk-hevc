@@ -111,6 +111,9 @@ The bitrate in benchmark.py uses the complete Annex B file size.
 
 ## Cycle comparison with commit 368274c
 
+See [the updated issue #18 measurements](../../docs/reports/issue-18-fast.md)
+for the cycle counts, workloads and resource tradeoffs.
+
 Clear HEVC_RACE for the deterministic synthetic workload. Rebuild the
 changed HLS projects (parallel_quant, gradient, score and preanalysis)
 after running stage.py. The full verify.py --hls --rtl command also

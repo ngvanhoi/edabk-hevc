@@ -1,0 +1,4 @@
+intra_tq,lut,ff,bram36,dsp,uram,period_ns,wns_ns,whs_ns,internal_setup_ns,internal_hold_ns,estimated_setup_only_mhz
+368274c,18461,10825,38.5,77,0,4.0,0.501,-0.080,0.501,0.019,285.8
+early-exit experiment,15992,9522,12.5,73,0,4.0,-0.207,-0.080,-0.207,0.019,237.7
+81e5e45,15920,9582,12.5,73,0,4.0,0.425,-0.080,0.425,0.019,279.72
