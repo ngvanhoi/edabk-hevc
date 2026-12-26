@@ -1,0 +1,48 @@
+# Giao diện PS, PL và DDR của bộ mã hóa All-Intra
+
+Đề xuất v1 cho [#15](https://github.com/ngvanhoi/edabk-hevc/issues/15), chờ duyệt chung. Đã có IP chuyển hình chữ nhật, hàm điều khiển MMIO và mã C kiểm tra descriptor, quản lý phiên và ghép dữ liệu. Chưa có bộ đọc descriptor trên PL. ARM giữ bảng này và lập trình từng lượt chuyển. Mỗi cổng có một chủ sở hữu.
+
+## Thanh ghi AXI4-Lite của transfer
+
+Địa chỉ byte tương đối từ base của từng IP, đọc/ghi 32 bit little-endian. Địa chỉ vật lý khi tích hợp do Address Editor cấp. Dùng polling, tắt ngắt và auto-restart.
+
+| Offset | Quyền | Nội dung |
+|---|---|---|
+| 0x00 | RW | bit 0 start, 1 done và 3 ready xóa khi đọc, 2 idle, 7 auto-restart, 9 interrupt |
+| 0x04 / 0x08 / 0x0C | RW | GIE, IER, ISR theo Vitis HLS. Ghi 1 để đảo bit tương ứng trong ISR |
+| 0x10 | R | bit 0 bằng 1 nếu IP chấp nhận vùng nhớ |
+| 0x18 / 0x1C | RW | địa chỉ byte DDR 64 bit, phần thấp trước |
+| 0x24 / 0x2C | RW | capacity từ byte đầu của hình chữ nhật, stride theo byte |
+| 0x34 / 0x3C | RW | chiều rộng và cao của lượt chuyển, 1–64 |
+| 0x44 | RW | 0 đọc từ DDR, 1 ghi ra DDR |
+
+Kiểm tra idle trước khi ghi. Khi đọc thấy done, đọc kết quả 0x10. Xem [transfer_driver.h](transfer_driver.h) và [dma_tb.sv](dma_tb.sv). Địa chỉ lệnh chuyển là base + y × stride + x, trừ cùng offset khỏi capacity sau khi kiểm tra phạm vi. Vùng cục bộ stride 64 byte. Mapping bao trọn các từ bus 32 bit chạm tới, kể cả từ cuối chưa dùng hết. Clean nguồn và clean/invalidate đích trước DMA. Dùng hàng rào bộ nhớ rồi invalidate đích sau DMA trên cổng không coherent.
+
+## Bảng mô tả frame trên ARM
+
+[frame_driver.h](frame_driver.h) dùng C11, cấu trúc 160 byte, unsigned little-endian. Offset 0, 4, 8, 12, 16 lần lượt là frame_id, width, height, QP và số cột tile. Byte 20–31 bằng 0. Tại 32, 48, 64 là Y, Cb, Cr. Tại 80, 96, 112, 128 là bốn buffer tile theo thứ tự raster. Tại 144 là AU cuối. Mỗi mục gồm địa chỉ DMA u64, capacity u32 và stride u32. Các vùng hoạt động tách biệt, base căn 64 byte, không tràn địa chỉ. Phần đệm cấp phát cho bus và cache phải thuộc cùng chủ sở hữu.
+
+Main 8 bit 4:2:0, QP 0–51, kích thước chẵn đến 3840×2160. Làm tròn chiều dài mỗi chiều lên bội số 8 bằng lặp biên, rồi chia hai cho chroma. Đặt conformance window để cắt về ảnh hiển thị. Stride byte ≥ chiều rộng sau padding, capacity ≥ (h−1) × stride + w. Stride của Pel trong model đếm theo phần tử. Với 66×66, luma sau padding là 72×72 và bốn CTU nhận 64×64, 8×64, 64×8, 8×8. Đầu ra byte có stride 0. Từ hai cột trở lên, mỗi cột có ít nhất bốn CTU theo cấu hình model đang dùng.
+
+Chế độ đo độ trễ có 1 slice/tile, SliceMode 3, SliceArgument 1, lọc qua biên tile tắt. PS cần tạo VPS/SPS/PPS, header slice và escape RBSP đúng một lần. Hàm edabk_append nhận các đoạn Annex B đã đóng gói theo thứ tự, tính cả header vào dung lượng. Hàm không tạo NAL. Chế độ một slice nhiều tile cần lưu kích thước từng substream để ghi entry-point và xử lý escape qua biên, hiện thuộc model. Giới hạn model 24.576 bin/CTU và mức dự phòng 16.384 byte/CTU không thay thế kiểm tra dung lượng thực tế.
+
+Khởi tạo session bằng 0. IDLE hoặc DONE → RUNNING qua edabk_begin. Mỗi lần thử tăng attempt để loại phản hồi cũ. Đủ đoạn cuối của mọi tile mới chuyển DONE và phát hành AU. Tràn tile, tràn AU, lỗi AXI hoặc timeout đưa về DRAIN, hủy kích thước công bố, giữ mapping. Chỉ gọi edabk_quiesced khi phần cứng đã hết giao dịch, sau đó RETRY với cùng frame_id, buffer đủ lớn và khởi tạo lại context. Khi phát sớm cần đánh dấu hủy frame ở bên nhận nếu phát sinh lỗi. Kiểm thử CPU ở [test_frame.c](test_frame.c). Chưa xác minh cache, reset hay ngắt trên ZCU104.
+
+## Vector EV01
+
+[golden.py](golden.py) dùng bản sao C++ có điểm ghi dữ liệu. Mỗi ca so sánh bitstream và reconstruction với bản gốc, chạy lại hai lần và so SHA-256 của từng file. manifest.json ghi tag, commit, kích thước, QP, số tile, hash và số bản ghi. Gen 2.1 lấy từ 8ccc66e, Gen 2.2 lấy từ 7400f1b. Không dùng lẫn vector giữa hai bản.
+
+Mỗi file .ev bắt đầu bằng ASCII EV01 + 40 byte ASCII SHA commit. Sau đó lặp type u32, số word u32, payload với đúng số word, tất cả little-endian. Trường có dấu dùng bù hai, giá trị 64 bit ghi word thấp trước. Đọc từng byte với $fgetc rồi ghép little-endian trong SystemVerilog. Xem thêm [replay_vectors.py](replay_vectors.py).
+
+| File, type | Payload theo thứ tự |
+|---|---|
+| pre, 10 | địa chỉ CTU raster, w, h, QP, stride Pel gốc, w×h luma liên tục, 341 hàng [valid, 5 hướng, 7 SATD], 85 cờ skip, riêng 2.2 thêm 256 cờ TS. Bỏ consumed, zero các ô invalid |
+| rdo, 20 / 21 | G7 / late SATD riêng. x, y, cạnh PU, slot, 3 MPM, mode, SATD, bits Q15, cost Q12 u64 |
+| rdo, 22 / 23 | thử luma gồm x, y, cạnh, mode, QP, ba u64 cho fracBits, distortion, cost Q16 rồi cờ cải thiện. Bản ghi thắng gồm x, y, cạnh, mode, cost u64 |
+| tq, 30 | cạnh, component, QP, QP hiệu dụng, mode, TS, CBF context, absSum, sau đó mỗi mẫu raster là residual vào, level, residual nghịch |
+| cu, 40 | CTU, x, y, cạnh, QP, có thử split, ba u64 cho rate/dist/cost lá, hai u64 cho rate/dist split, cờ thắng split, ba u64 kết quả. Ghi trước bước giới hạn bin |
+| filter, 50 | x, y, hướng, component, strength, len, QP p/q, offset chroma, beta, tc, sau đó cửa sổ trước và sau DBF. Mỗi dòng 8 mẫu Y hoặc 4 mẫu chroma |
+| filter, 51 | loại SAO, mask L/R/T/B/TL/TR/BL/BR từ bit thấp, CTU và subblock mỗi vùng x/y/w/h, 32 offset, nguồn CTU có viền 1, output subblock. Chỉ ghi khi model gọi bộ lọc |
+| cabac, 60 / 61 | lệnh bin u64 theo sim/golden/cabac_trace.h, sau đó byte kỳ vọng u32 với bit 8 báo cuối packet |
+
+Kiểm chứng theo tầng gồm kiểm tra hash và cấu trúc, chạy XSim cho pre và CABAC, so từng TU trong replay riêng, kiểm tra host và giải mã HM. Vector ghi MPM và rate từ model, chưa tách mọi trạng thái láng giềng và bộ nhớ của Full RDO thành đầu vào của một DUT độc lập. Cần bổ sung testbench tiêu thụ trực tiếp đủ sáu nhóm khi ghép nhân tile.

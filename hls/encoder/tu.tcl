@@ -1,0 +1,29 @@
+# Run rtl.py in direct mode before this script. Simulation stages HLS ROMs and tq_parallel.
+set root [file dirname [file normalize [info script]]]
+cd $root/build
+read_verilog [glob ../../intra/work/solution/syn/verilog/hevc_intra*.v]
+read_verilog [glob ../hls_parallel_quant/solution/syn/verilog/*.v]
+set_property include_dirs [list [file normalize ../../../rtl/common] [file normalize ../../../rtl/cabac]] [current_fileset]
+read_verilog -sv [list ../../../rtl/transform/hevc_transform.sv ../../../rtl/transform/hevc_dequant.sv ../parallel_axis.sv tq_parallel.sv]
+read_verilog -sv ../intra_tq.sv
+set f [open tu.xdc w]
+puts $f {create_clock -period 4.000 [get_ports clk]}
+puts $f {set_input_delay 0 -clock clk [get_ports -filter {DIRECTION == IN && NAME != clk} *]}
+puts $f {set_output_delay 0 -clock clk [all_outputs]}
+close $f
+read_xdc tu.xdc
+synth_design -verilog_define DIRECT_PARALLEL -top intra_tq -part xczu7ev-ffvc1156-2-e -mode out_of_context
+report_utilization -file tu_utilization.rpt
+report_timing_summary -file tu_synth_timing.rpt
+if {[lsearch -exact $argv route] >= 0} {
+    opt_design
+    place_design
+    phys_opt_design
+    route_design
+    report_timing_summary -file tu_route_timing.rpt
+    report_utilization -file tu_route_util.rpt
+    report_route_status -file tu_route.rpt
+    report_timing -from [all_registers] -to [all_registers] -delay_type max -file tu_internal_max.rpt
+    report_timing -from [all_registers] -to [all_registers] -delay_type min -file tu_internal_min.rpt
+}
+exit

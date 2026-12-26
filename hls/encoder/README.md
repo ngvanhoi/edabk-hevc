@@ -1,0 +1,110 @@
+# HEVC Main 8-bit integration
+
+The hardware work lives on nguyen-ba-duc. Its reference is the detached
+model-gen2.2 worktree of ngvanhoi/edabk-hevc at 7400f1b9630764537bb9052fdecd59f617ce21b7.
+See [PLAN.md](PLAN.md), [interfaces](INTERFACE.md) and [measurements](../../docs/reports/gen22-fpga.md).
+
+## Build and repeat
+
+Use Windows PowerShell with MinGW g++ 13, Ninja, CMake, Python 3.10,
+Vivado 2024.2 and Vitis 2024.2 on PATH. Run from this directory.
+The local decoder dependency is only needed for byte comparisons.
+
+    python -m pip install --target build/decoder imageio-ffmpeg==0.8.2
+    python verify.py
+    python verify.py --hls --rtl --synth
+
+The second verification command repeats the CPU checks, rebuilds Intra
+and all HLS tops, runs RTL simulation, then synthesizes the DirectParallel
+TU path. Project reset replaces generated project files. Use a separate
+working copy for manual HLS edits. Build products live in build/, hls_*/
+and ../intra/work/. Keep the model-gen2.2 worktree clean. stage.py generates
+C++14-compatible files locally for Vitis, preserving the upstream source.
+It expands constexpr ROMs and makes access to separate memories explicit.
+Only initialized regions of scratch RAM are used. host.py builds adapters
+against the two reference libraries in build/ref22. No model file is edited.
+
+To rebuild one IP after staging, set HEVC_TOP in the Vitis command prompt.
+
+    set HEVC_TOP=preanalysis
+    vitis-run --mode hls --tcl run.tcl
+
+## Interface and ownership
+
+* preanalysis takes a 64-byte stride luma CTU, valid width/height and QP.
+  The 4774-word table contains 341 rows of 13 words (valid, five angular
+  modes, seven SATDs in Planar, DC, angular order), 85 CU split vetoes and
+  256 transform-skip flags. Slots follow CtuPreAnalysisTable::puSlotIndex.
+  gradient and score expose lower-level tests and late scoring.
+* shortlist derives three MPMs from the two neighbor modes, deduplicates
+  candidates and selects three for 8x8 or two otherwise. Supply missing
+  neighbors as -1 and mask the upper CTU edge. The rate pair is
+  intraLumaPredModeBits in Q15. decide ranks up to five completed trials.
+  The software still supplies fractional bit estimates and candidate order.
+* partition reduces 85 spatial slots from 8x8 up to 64x64, with separate
+  split-flag costs. Provide padded dimensions divisible by eight. TU words
+  are x, y, side, CU slot from low byte to high. The host checks the
+  reduced tree against FlatEncCu before its emergency bin budget. Host
+  traversal and rollback remain active.
+* references uses a 65x65 pre-filter window with top-left at index zero.
+  The caller derives neighbor availability. reconstruct writes clipped
+  samples into a 64-stride component canvas only when commit is true.
+* intra_tq.sv combines the prior Intra predictor, RTL forward transform,
+  quantization, dequantization, inverse transform and clipping. Hold the
+  configuration until done. Sample memories are synchronous, one cycle.
+  The two outputs have independent backpressure. With DIRECT_PARALLEL
+  enabled, rtl.py builds tq_parallel.sv from the existing TQ wrapper, and
+  parallel_axis.sv buffers one TU for the parallel_quant HLS core.
+  Load prices from packRates and both scan ROMs from getTUEntropyCodingParameters.
+  Hold the memory output when its read enable is low. Use the effective
+  component QP for scaling and the luma slice QP for pricing.
+* deblock uses four rows of p3..p0,q0..q3 and intra strength 2. Transpose
+  horizontal edges on input and output. sao uses a 66-stride immutable
+  source with one halo pixel, 64-stride destination and 32 resolved offsets.
+  Mask bits 0..7 are left, right, top, bottom, TL, TR, BL, BR. Software
+  schedules the delayed edges, calculates SAO statistics and picks parameters.
+* transfer is a 32-bit AXI master for byte samples with an AXI-Lite control port. DDR
+  points to the top-left byte of one component rectangle. capacity counts
+  bytes from there. stride is in bytes. The tile memory uses stride 64.
+  This is a standalone mover. It needs a PS memory port, address mapping,
+  and cache management for board use. transfer_driver.h supplies a polling
+  API for ordered PS MMIO. The application must reserve DMA-accessible,
+  word-padded memory, including any bus-aligned reads outside the logical
+  rectangle. Preserve buffer ownership after timeouts until the IP is idle.
+
+## Simulation boundaries
+
+The host tests call C++ implementations. XSim executes generated Verilog
+and existing SystemVerilog. cabac.py injects a syntax trace into a generated
+host build, executes cabac_tile_top and substitutes its RBSP before NAL
+packing. With --joint, the direct rtl.py snapshot must already exist.
+The host then consumes recorded RTL levels and reconstructed pixels for
+the trials. This file replay is a verification path. It has no live
+backpressure between the encoder host and the CABAC command source.
+
+## Frozen model checks
+
+Place the model clone next to rtl-fpga under the name model. The scripts
+create detached sibling worktrees and require both tagged commits locally.
+Use the following after verify.py --rtl. The full exports include the
+1080p trace and require several GB of free disk space.
+
+    python golden.py --version 21 --full
+    python golden.py --version 22 --full
+    python replay_vectors.py
+    vivado -mode batch -nolog -nojournal -source tu.tcl -tclargs route
+
+Set HEVC_HM to an absolute native path or a WSL path to TAppDecoderStatic.
+Set HEVC_RACE to the Windows path of RaceHorses_416x240_30.yuv only for
+the final two commands. Both CABAC tests and replay_vectors.py reuse
+simulator files. Run the commands sequentially.
+
+    python tiles.py
+    python cabac.py --joint
+    python benchmark.py
+    python cabac.py
+
+The paired CPU benchmark uses eight frames, one warmup and five runs for
+each QP and build. It measures wall time including startup and file I/O.
+The CABAC test uses the first frame, including two resized copies.
+The bitrate in benchmark.py uses the complete Annex B file size.

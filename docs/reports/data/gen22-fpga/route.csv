@@ -1,0 +1,5 @@
+top,lut,ff,bram36,dsp,uram,period_ns,wns_ns,whs_ns,internal_setup_ns,internal_hold_ns,estimated_setup_only_mhz
+cabac_tile_top,2743,1068,2,0,0,4.0,0.256,-0.080,0.256,0.033,267.09
+cabac_timing_probe,2690,1133,2,0,0,4.0,0.251,-0.080,0.251,0.017,266.74
+hevc_tq_top,14397,4549,13.5,48,0,4.0,0.059,-0.080,0.059,0.018,253.74
+intra_tq,18461,10825,38.5,77,0,4.0,0.501,-0.080,0.501,0.019,285.8

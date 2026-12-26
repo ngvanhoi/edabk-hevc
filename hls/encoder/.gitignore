@@ -1,0 +1,6 @@
+build/
+logs/
+*.log
+.Xil/
+hls_*/
+__pycache__/
