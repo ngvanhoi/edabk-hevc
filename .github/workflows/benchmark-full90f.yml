@@ -9,7 +9,7 @@ on:
         default: 'fast'
         type: string
       configs:
-        description: Comma-separated tile profiles (e.g. 1x1,2x1-lf0,2x2-lf0,2x2-lf1)
+        description: Comma-separated tile profiles (e.g. 1x1,2x1-lf0,2x1-lf0-s3,2x2-lf0,2x2-lf1)
         required: true
         default: '1x1,2x1-lf0,2x2-lf0'
         type: string
@@ -210,6 +210,10 @@ jobs:
               "2x1-lf0": (
                   "--NumTileColumnsMinus1=1 --NumTileRowsMinus1=0 --TileUniformSpacing=1 --LFCrossTileBoundaryFlag=0",
                   "-t2x1-lf0",
+              ),
+              "2x1-lf0-s3": (
+                  "--NumTileColumnsMinus1=1 --NumTileRowsMinus1=0 --TileUniformSpacing=1 --LFCrossTileBoundaryFlag=0 --SliceMode=3 --SliceArgument=1",
+                  "-t2x1-lf0-s3",
               ),
               "2x2-lf0": (
                   "--NumTileColumnsMinus1=1 --NumTileRowsMinus1=1 --TileUniformSpacing=1 --LFCrossTileBoundaryFlag=0",

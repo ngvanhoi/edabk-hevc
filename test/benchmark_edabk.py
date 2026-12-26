@@ -158,35 +158,61 @@ def ssim_to_db(ssim_val) -> float | None:
     return -10.0 * math.log10(1.0 - ssim_val)
 
 
-def polyfit_cubic(x, y):
-    n = 4
-    A = [[x[i] ** (3 - j) for j in range(n)] for i in range(n)]
-    b = list(y)
-    for col in range(n):
-        piv = max(range(col, n), key=lambda r: abs(A[r][col]))
-        A[col], A[piv] = A[piv], A[col]
-        b[col], b[piv] = b[piv], b[col]
-        if abs(A[col][col]) <= 1e-15:
-            return None
-        for r in range(col + 1, n):
-            factor = A[r][col] / A[col][col]
-            for k in range(col, n):
-                A[r][k] -= factor * A[col][k]
-            b[r] -= factor * b[col]
-    coeffs = [0.0] * n
-    for r in range(n - 1, -1, -1):
-        if abs(A[r][r]) <= 1e-15:
-            return None
-        s = b[r] - sum(A[r][k] * coeffs[k] for k in range(r + 1, n))
-        coeffs[r] = s / A[r][r]
-    return coeffs
+def _pchip_slopes(x: list[float], y: list[float]) -> list[float]:
+    """Compute shape-preserving Fritsch-Carlson / Moler PCHIP derivatives."""
+    n = len(x)
+    h = [x[i + 1] - x[i] for i in range(n - 1)]
+    delta = [(y[i + 1] - y[i]) / h[i] for i in range(n - 1)]
+    d = [0.0] * n
+
+    for k in range(1, n - 1):
+        if delta[k - 1] == 0.0 or delta[k] == 0.0 or (delta[k - 1] > 0.0) != (delta[k] > 0.0):
+            d[k] = 0.0
+        else:
+            w1 = 2.0 * h[k] + h[k - 1]
+            w2 = h[k] + 2.0 * h[k - 1]
+            d[k] = (w1 + w2) / (w1 / delta[k - 1] + w2 / delta[k])
+
+    d0 = ((2.0 * h[0] + h[1]) * delta[0] - h[0] * delta[1]) / (h[0] + h[1])
+    if d0 * delta[0] <= 0.0:
+        d0 = 0.0
+    elif (delta[0] > 0.0) != (delta[1] > 0.0) and abs(d0) > abs(3.0 * delta[0]):
+        d0 = 3.0 * delta[0]
+    d[0] = d0
+
+    dn = ((2.0 * h[-1] + h[-2]) * delta[-1] - h[-1] * delta[-2]) / (h[-1] + h[-2])
+    if dn * delta[-1] <= 0.0:
+        dn = 0.0
+    elif (delta[-1] > 0.0) != (delta[-2] > 0.0) and abs(dn) > abs(3.0 * delta[-1]):
+        dn = 3.0 * delta[-1]
+    d[-1] = dn
+    return d
 
 
-def poly_int(coeffs, x):
-    return coeffs[0] * (x ** 4) / 4.0 + coeffs[1] * (x ** 3) / 3.0 + coeffs[2] * (x ** 2) / 2.0 + coeffs[3] * x
+def _pchip_integrate(x: list[float], y: list[float], d: list[float], lo: float, hi: float) -> float:
+    """Integrate a cubic Hermite PCHIP spline exactly over [lo, hi]."""
+    total = 0.0
+    for k in range(len(x) - 1):
+        seg_a = max(lo, x[k])
+        seg_b = min(hi, x[k + 1])
+        if seg_b <= seg_a:
+            continue
+        hk = x[k + 1] - x[k]
+        delta_k = (y[k + 1] - y[k]) / hk
+        c = (3.0 * delta_k - 2.0 * d[k] - d[k + 1]) / hk
+        q = (d[k] + d[k + 1] - 2.0 * delta_k) / (hk * hk)
+        sa = seg_a - x[k]
+        sb = seg_b - x[k]
+        fa = y[k] * sa + 0.5 * d[k] * sa * sa + (c / 3.0) * sa * sa * sa + 0.25 * q * sa * sa * sa * sa
+        fb = y[k] * sb + 0.5 * d[k] * sb * sb + (c / 3.0) * sb * sb * sb + 0.25 * q * sb * sb * sb * sb
+        total += fb - fa
+    return total
 
 
 def bjontegaard_bdrate(r1, psnr1, r2, psnr2):
+    """Compute Bjøntegaard BD-rate (%) using monotonicity-preserving PCHIP (JCT-VC/JVET standard)."""
+    if len(r1) != len(psnr1) or len(r2) != len(psnr2):
+        return None
     if len(r1) < 4 or len(r2) < 4:
         return None
     if not all(isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(r) and r > 0.0 for r in list(r1) + list(r2)):
@@ -197,17 +223,15 @@ def bjontegaard_bdrate(r1, psnr1, r2, psnr2):
     p2 = sorted(zip(psnr2, [math.log10(r) for r in r2]))
     x1, y1 = [t[0] for t in p1], [t[1] for t in p1]
     x2, y2 = [t[0] for t in p2], [t[1] for t in p2]
-    if len(set(x1)) < 4 or len(set(x2)) < 4:
+    if len(set(x1)) != len(x1) or len(set(x2)) != len(x2):
         return None
-    c1 = polyfit_cubic(x1, y1)
-    c2 = polyfit_cubic(x2, y2)
-    if c1 is None or c2 is None:
-        return None
-    lo = max(min(x1), min(x2))
-    hi = min(max(x1), max(x2))
+    lo = max(x1[0], x2[0])
+    hi = min(x1[-1], x2[-1])
     if hi <= lo:
         return None
-    avg_diff = ((poly_int(c2, hi) - poly_int(c2, lo)) - (poly_int(c1, hi) - poly_int(c1, lo))) / (hi - lo)
+    d1 = _pchip_slopes(x1, y1)
+    d2 = _pchip_slopes(x2, y2)
+    avg_diff = (_pchip_integrate(x2, y2, d2, lo, hi) - _pchip_integrate(x1, y1, d1, lo, hi)) / (hi - lo)
     return (10.0 ** avg_diff - 1.0) * 100.0
 
 

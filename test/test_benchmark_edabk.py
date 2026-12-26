@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -1414,6 +1415,65 @@ class BenchmarkUtilsTest(unittest.TestCase):
                 c_idx = cmd.index("-c")
                 self.assertEqual(cmd[c_idx + 2], "-fs")
                 self.assertEqual(cmd[c_idx + 3], "0")
+
+    def test_bjontegaard_bdrate_pchip_exact_shift_and_five_points(self):
+        psnrs4 = [34.0, 36.2, 38.5, 41.0]
+        rates4 = [1000.0, 2200.0, 5100.0, 12500.0]
+        self.assertAlmostEqual(bm.bjontegaard_bdrate(rates4, psnrs4, rates4, psnrs4), 0.0, places=9)
+        self.assertAlmostEqual(
+            bm.bjontegaard_bdrate(rates4, psnrs4, [r * 0.90 for r in rates4], psnrs4),
+            -10.0,
+            places=9,
+        )
+        self.assertAlmostEqual(
+            bm.bjontegaard_bdrate(rates4, psnrs4, [r * 1.05 for r in rates4], psnrs4),
+            5.0,
+            places=9,
+        )
+
+        # Five-point curves are supported natively with PCHIP.
+        psnrs5 = [32.0, 34.0, 36.2, 38.5, 41.0]
+        rates5 = [500.0, 1000.0, 2200.0, 5100.0, 12500.0]
+        self.assertAlmostEqual(
+            bm.bjontegaard_bdrate(rates5, psnrs5, [r * 0.92 for r in rates5], psnrs5),
+            -8.0,
+            places=9,
+        )
+
+    def test_bjontegaard_bdrate_pchip_sharp_knee_monotonic_and_edges(self):
+        # Sharp-knee, non-uniform PSNR spacing (similar to UVG Beauty) where global cubic overshoots.
+        psnr_a = [32.2, 33.1, 33.4, 38.8]
+        rate_a = [3000.0, 8000.0, 12000.0, 25000.0]
+        rate_b = [r * 1.04 for r in rate_a]
+        bd = bm.bjontegaard_bdrate(rate_a, psnr_a, rate_b, psnr_a)
+        self.assertIsNotNone(bd)
+        self.assertAlmostEqual(bd, 4.0, places=6)
+
+        # Verify interpolated log-rate stays monotonic across every interior sub-interval.
+        y_a = [math.log10(r) for r in rate_a]
+        slopes = bm._pchip_slopes(psnr_a, y_a)
+        for k in range(len(psnr_a) - 1):
+            hk = psnr_a[k + 1] - psnr_a[k]
+            delta = (y_a[k + 1] - y_a[k]) / hk
+            c = (3.0 * delta - 2.0 * slopes[k] - slopes[k + 1]) / hk
+            q = (slopes[k] + slopes[k + 1] - 2.0 * delta) / (hk * hk)
+            for j in range(1, 20):
+                s = hk * (j / 20.0)
+                deriv = slopes[k] + 2.0 * c * s + 3.0 * q * s * s
+                self.assertGreaterEqual(deriv, -1e-12)
+
+        # Invalid/edge inputs.
+        self.assertIsNone(bm.bjontegaard_bdrate(rate_a[:3], psnr_a, rate_b, psnr_a))
+        self.assertIsNone(bm.bjontegaard_bdrate(rate_a, psnr_a, rate_b[:3], psnr_a[:3]))
+        self.assertIsNone(bm.bjontegaard_bdrate(rate_a, [30.0, 31.0, 32.0, 33.0], rate_b, [34.0, 35.0, 36.0, 37.0]))
+        self.assertIsNone(bm.bjontegaard_bdrate(rate_a + [30000.0], [32.2, 33.1, 33.4, 38.8, 38.8], rate_b, psnr_a))
+
+    def test_benchmark_full90f_workflow_includes_s3_profile(self):
+        wf_path = bm.EDABK_ROOT / ".github/workflows/benchmark-full90f.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+        self.assertIn('"2x1-lf0-s3":', wf_text)
+        self.assertIn("--SliceMode=3 --SliceArgument=1", wf_text)
+        self.assertIn('"-t2x1-lf0-s3"', wf_text)
 
 
 if __name__ == "__main__":
