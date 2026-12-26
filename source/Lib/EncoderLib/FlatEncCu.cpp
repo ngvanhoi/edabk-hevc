@@ -23,11 +23,12 @@
 FlatEncCu::FlatEncCu(TrQuant&               trQuant,
                      const StaticRateTable& rateTable,
                      bool                   enableAllZeroEarlyStop,
-                     FastRmdMode            fastRmdMode)
+                     FastRmdMode            fastRmdMode,
+                     FastQuantMode          fastQuantMode)
   : m_rateTable(rateTable)
   , m_enableAllZeroEarlyStop(enableAllZeroEarlyStop)
   , m_fastRmdMode(fastRmdMode)
-  , m_rdo(trQuant, rateTable, fastRmdMode, m_ctuOrig, m_pre, m_scratch)
+  , m_rdo(trQuant, rateTable, fastRmdMode, m_ctuOrig, m_pre, m_scratch, fastQuantMode)
 {
   m_ctuOrig.lumaWidth = MAX_CU_SIZE;
   static constexpr std::array<uint16_t, kMaxCuDepth> kDepthMaxLeaves   = { 64u, 16u, 4u, 1u };

@@ -140,7 +140,8 @@ public:
   };
 
   IntraRdoSearch(TrQuant& trQuant, const StaticRateTable& rateTable, FastRmdMode fastRmdMode,
-                 const YuvBlock& ctuOrig, IntraPreAnalysis& pre, IntraPredictionScratch& scratch);
+                 const YuvBlock& ctuOrig, IntraPreAnalysis& pre, IntraPredictionScratch& scratch,
+                 FastQuantMode fastQuantMode = FastQuantMode::DirectParallelRdoq);
 
   void loadStreamCanvasRefs(const Picture&         pic,
                             const Position&        ctuOrig,
@@ -190,8 +191,9 @@ private:
                           PelBuf       recoBlk,
                           TCoeff*      coeffOut,
                           bool&        cbfOut,
-                          Distortion&  distOut,
-                          Int          default0Save1Load2);
+                          Distortion&       distOut,
+                          Int               default0Save1Load2,
+                          FixedPointQuantOp quantOp);
 
   void initIntraPattern(const Picture&    pic,
                         const Slice&      slice,
@@ -215,6 +217,7 @@ private:
   TrQuant&               m_trQuant;
   const StaticRateTable& m_rateTable;
   FastRmdMode            m_fastRmdMode;
+  FixedPointQuantOp      m_searchQuantOp;
   const YuvBlock&        m_ctuOrig;
   IntraPreAnalysis&      m_pre;
   IntraPredictionScratch& m_scratch;

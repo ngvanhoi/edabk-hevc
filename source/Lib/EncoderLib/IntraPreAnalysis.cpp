@@ -191,6 +191,50 @@ void IntraPreAnalysis::prepareEdges(const Pel* origY, ptrdiff_t origStride, uint
     std::memcpy(dstRow, srcRow, static_cast<size_t>(clipW) * sizeof(Pel));
   }
   computeCtuEdgeMaps(clipW, clipH);
+  computeCtuTsFlags(clipW, clipH);
+}
+
+void IntraPreAnalysis::computeCtuTsFlags(uint32_t clipW, uint32_t clipH)
+{
+  m_preTable.allowTs4x4.fill(0u);
+  const uint32_t blocksX = (clipW + 3u) >> 2u;
+  const uint32_t blocksY = (clipH + 3u) >> 2u;
+  for (uint32_t by = 0u; by < blocksY; ++by)
+  {
+    const uint32_t y0 = by << 2u;
+    const uint32_t bh = std::min<uint32_t>(4u, clipH - y0);
+    for (uint32_t bx = 0u; bx < blocksX; ++bx)
+    {
+      const uint32_t x0      = bx << 2u;
+      const uint32_t bw      = std::min<uint32_t>(4u, clipW - x0);
+      int32_t        maxJump = 0;
+      for (uint32_t r = 0u; r < bh; ++r)
+      {
+        const Pel* row = m_ctuOrigY.data() + (y0 + r) * MAX_CU_SIZE + x0;
+        for (uint32_t c = 1u; c < bw; ++c)
+        {
+          const int32_t d = std::abs(static_cast<int32_t>(row[c]) - static_cast<int32_t>(row[c - 1u]));
+          if (d > maxJump)
+          {
+            maxJump = d;
+          }
+        }
+        if (r > 0u)
+        {
+          const Pel* prev = m_ctuOrigY.data() + (y0 + r - 1u) * MAX_CU_SIZE + x0;
+          for (uint32_t c = 0u; c < bw; ++c)
+          {
+            const int32_t d = std::abs(static_cast<int32_t>(row[c]) - static_cast<int32_t>(prev[c]));
+            if (d > maxJump)
+            {
+              maxJump = d;
+            }
+          }
+        }
+      }
+      m_preTable.allowTs4x4[(by << 4u) | bx] = (maxJump >= kTsMaxJumpThresh) ? 1u : 0u;
+    }
+  }
 }
 
 void IntraPreAnalysis::computeCtuEdgeMaps(uint32_t clipW, uint32_t clipH)

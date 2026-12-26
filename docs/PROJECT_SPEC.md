@@ -105,6 +105,22 @@ Giao thức đo cực đại (`SATD` và lượt thử `TU`): trên `quick_9f`, 
 | `BD-Y` 2 tile độc lập (`2x1-lf0`) vs HM 20.0 | `<= +5.5%` | Trung bình 4 clip trên `full_90f`. |
 | `BD-Y` trực tiếp vs `x265-medium` (`2x1-lf0`) | `<= 0.0%` | Trung bình 4 clip trên `full_90f`, anchor là `x265-medium (1T)`. |
 
+#### Tiêu chí hoàn thành Gen 2.2 (Parallel-RDOQ, TQ-opt & Worst-Case Safety Valve)
+
+Bảng `Gen 2.1` phía trên được giữ nguyên làm mốc lịch sử đã khóa tại tag `gen2.1-rmd-opt` (`+4.92% / +5.37%` so với HM 20.0). Ở `Gen 2.2`, hệ thống đánh đổi minh bạch `+0.13–0.14 pp` BD-Y để phá vòng phụ thuộc tuần tự trong CG `4×4` của RDOQ (`16-wide Parallel-RDOQ`), giảm `-21.3%` `avg TU/CTU` / `-25.3%` `max TU/CTU` / `-17.8%` `avg RDOQ/CTU`, cắt `-12 KiB/lane` scratch SDH và vẫn bảo toàn `HW-01.5` (không mượn biên `orgFrame`).
+
+| Chỉ tiêu | Điều kiện hoàn thành | Ghi chú phạm vi |
+|---|---:|---|
+| `BD-Y` 1 tile (`1x1`) vs HM 20.0 | `<= +5.1%` | Trung bình 4 clip trên `full_90f`. |
+| `BD-Y` 2 tile độc lập (`2x1-lf0`) vs HM 20.0 | `<= +5.6%` | Trung bình 4 clip trên `full_90f`. |
+| `BD-Y` trực tiếp vs `x265-medium` (`2x1-lf0`) | `<= 0.0%` | Trung bình 4 clip trên `full_90f`, anchor là `x265-medium (1T)`. |
+| `BD-Y` Screen Content Class F (`screen_content_9f`) | `<= +8.0%` | So với HM 20.0 (`BasketballDrillText_832x480_50`). |
+| `Max SATD samples/CTU` | `<= 250,000` | Kế thừa từ `Gen 2.1`. |
+| `avg TU/CTU` (video tự nhiên `full_90f`) | `<= 1,000` | Trung bình 4 clip × 4 QP `{22, 27, 32, 37}`. |
+| `max TU/CTU` (video tự nhiên `full_90f`) | `<= 1,600` | Cực đại đơn CTU trên tập tự nhiên `full_90f` (hình học mặc định + winner-only `TS 4×4`). |
+| Cận trên `max TU/CTU` (Class F / stress / lý thuyết) | `<= 2,016` | Kiểm tra bởi `Case 4a` trên hình học mặc định (`TS 4×4` winner-only), không thay đổi trần của `Gen 2.1` (`2,272`). |
+| Van an toàn CABAC worst-case (`#47`) | Đạt trước tag `gen2.2-tq-opt` | Nhiễu trắng `QP=0..51` không vượt `kMaxBinsPerCtu` và `16 KiB/CTU`; `0` drift `rec.yuv` vs HM `TAppDecoderStatic`. |
+
 Các mục tiêu nâng cao và nghiên cứu dài hạn được duy trì tại [DESIGN_TARGETS.md](DESIGN_TARGETS.md).
 
 ### `NFR-03`: Thông lượng, độ trễ, công suất và bộ nhớ

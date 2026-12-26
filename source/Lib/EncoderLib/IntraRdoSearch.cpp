@@ -170,11 +170,24 @@ void copyCuMetadataWithoutRqt(const CodingUnit& src, CodingUnit& dst)
 
 } // namespace
 
+namespace
+{
+
+FixedPointQuantOp searchQuantOpFor(FastQuantMode mode)
+{
+  return (mode == FastQuantMode::DirectParallelRdoq) ? FixedPointQuantOp::ParallelRdoq
+                                                     : FixedPointQuantOp::Rdoq;
+}
+
+} // namespace
+
 IntraRdoSearch::IntraRdoSearch(TrQuant& trQuant, const StaticRateTable& rateTable, FastRmdMode fastRmdMode,
-                               const YuvBlock& ctuOrig, IntraPreAnalysis& pre, IntraPredictionScratch& scratch)
+                               const YuvBlock& ctuOrig, IntraPreAnalysis& pre, IntraPredictionScratch& scratch,
+                               FastQuantMode fastQuantMode)
   : m_trQuant(trQuant)
   , m_rateTable(rateTable)
   , m_fastRmdMode(fastRmdMode)
+  , m_searchQuantOp(searchQuantOpFor(fastQuantMode))
   , m_ctuOrig(ctuOrig)
   , m_pre(pre)
   , m_scratch(scratch)
@@ -454,8 +467,9 @@ void IntraRdoSearch::intraCodingTuBlock(Picture&     pic,
                                          PelBuf       recoBlk,
                                          TCoeff*      coeffOut,
                                          bool&        cbfOut,
-                                         Distortion&  distOut,
-                                         Int          default0Save1Load2)
+                                         Distortion&       distOut,
+                                         Int               default0Save1Load2,
+                                         FixedPointQuantOp quantOp)
 {
   const Bool        bIsLuma    = isLuma(compID);
   const ChannelType chType     = toChannelType(compID);
@@ -529,7 +543,7 @@ void IntraRdoSearch::intraCodingTuBlock(Picture&     pic,
   TCoeff         uiAbsSum = 0;
   const CoeffBuf coefficients(coeffOut, tuSize.width, tuSize);
   assert(!m_trQuant.useRDOQ() && !m_trQuant.useRDOQTS());
-  m_trQuant.forwardBlockFixedPoint(quantParams, m_rateTable, resiBuf, coefficients, uiAbsSum, cQP);
+  m_trQuant.forwardBlockFixedPoint(quantParams, m_rateTable, resiBuf, coefficients, uiAbsSum, cQP, quantOp);
   assertQuantizedLevelRange(coeffOut, tuSize.area());
   cbfOut = (uiAbsSum > 0);
 
@@ -684,6 +698,11 @@ void IntraRdoSearch::estIntraPredLuma(Picture&     pic,
     UInt       bestPuMode  = 0;
     Distortion bestPuDistY = 0;
     uint64_t   bestPuCost  = FixedPointRdCost::kMaxCost;
+    bool       bestLeafCbf = false;
+
+    const Bool checkTsPu = slice.pps.useTransformSkip &&
+                           (puArea.width <= (1u << slice.pps.log2MaxTransformSkipBlockSize)) &&
+                           (!m_trQuant.useTransformSkipFast() || m_trialCu.partSize == SIZE_NxN);
 
     for (Int modeIdx = 0; modeIdx < numModes; ++modeIdx)
     {
@@ -693,102 +712,24 @@ void IntraRdoSearch::estIntraPredLuma(Picture&     pic,
       Distortion modeDistY = 0;
       for (uint16_t li = 0; li < numPuLeaves; ++li)
       {
-        RQTNode&     node       = m_trialCu.rqt.nodes[puLeaves[li]];
-        const Area&  nodeArea   = node.lumaArea;
-        const Size   tuSize     = nodeArea.size();
-        const Area   relTuArea(nodeArea.x - m_trialCu.lumaArea.x,
-                               nodeArea.y - m_trialCu.lumaArea.y,
-                               nodeArea.width,
-                               nodeArea.height);
+        RQTNode&      node     = m_trialCu.rqt.nodes[puLeaves[li]];
+        const Area&   nodeArea = node.lumaArea;
+        const Size    tuSize   = nodeArea.size();
         const Area    ctuOrigTuArea(nodeArea.x - m_streamCtuOrig.x,
                                     nodeArea.y - m_streamCtuOrig.y,
                                     nodeArea.width,
                                     nodeArea.height);
-        const CPelBuf origBlk   = m_ctuOrig.subPlaneBuf(COMPONENT_Y, ctuOrigTuArea);
+        const CPelBuf origBlk  = m_ctuOrig.subPlaneBuf(COMPONENT_Y, ctuOrigTuArea);
         PelBuf        tempReco(m_scratchReco.data(), tuSize.width, tuSize);
-        TCoeff* const coeffPtr  = m_trialCoeffs.y.data() + node.tb[COMPONENT_Y].coeffOffset;
+        TCoeff* const coeffPtr = m_trialCoeffs.y.data() + node.tb[COMPONENT_Y].coeffOffset;
 
-        Bool checkTs = slice.pps.useTransformSkip &&
-                       (nodeArea.width <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
-        if (m_trQuant.useTransformSkipFast())
-        {
-          checkTs &= (m_trialCu.partSize == SIZE_NxN);
-        }
-
-        if (checkTs && numPuLeaves == 1u)
-        {
-          uint64_t   bestTsCost   = FixedPointRdCost::kMaxCost;
-          Distortion bestTsDist   = 0;
-          bool       bestTsCbf    = false;
-          bool       bestTsFlag   = false;
-          Int        bestTsModeId = 0;
-
-          for (Int tsMode = 0; tsMode < 2; ++tsMode)
-          {
-            Distortion distTmp = 0;
-            bool       cbfTmp  = false;
-            intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, (tsMode != 0),
-                               origBlk, tempReco, coeffPtr, cbfTmp, distTmp, (tsMode == 0) ? 1 : 2);
-            node.tb[COMPONENT_Y].cbf           = cbfTmp;
-            node.tb[COMPONENT_Y].transformSkip = (tsMode != 0);
-
-            uint64_t costTmp = FixedPointRdCost::kMaxCost;
-            if (!(tsMode == 1 && !cbfTmp))
-            {
-              uint32_t fracBitsTmp = 0u;
-              if (m_trialCu.partSize == SIZE_NxN)
-              {
-                copyCuMetadataWithoutRqt(m_trialCu, m_puEstCu);
-                m_puEstCu.rqt.nodes.clear();
-                m_puEstCu.rqt.nodes.push_back(node);
-                fracBitsTmp = StaticRateEstimator::estimateIntraSubtreeFracBits(
-                  m_rateTable, m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, compCoeffs);
-              }
-              else
-              {
-                fracBitsTmp = StaticRateEstimator::estimateIntraSubtreeFracBits(
-                  m_rateTable, m_trialCu, slice, true, false, true, 0, lumaPred, compCoeffs);
-              }
-              costTmp = FixedPointRdCost::calcRdCostFracBitsQ16(fracBitsTmp, distTmp, m_trialCu.qp);
-            }
-
-            if (costTmp < bestTsCost)
-            {
-              bestTsCost   = costTmp;
-              bestTsDist   = distTmp;
-              bestTsCbf    = cbfTmp;
-              bestTsFlag   = (tsMode != 0);
-              bestTsModeId = tsMode;
-              if (tsMode == 0)
-              {
-                const size_t tuPels = tuSize.area();
-                std::memcpy(m_bestTuCoeff.data(), coeffPtr, tuPels * sizeof(TCoeff));
-                PelBuf(m_bestTuReco.data(), static_cast<ptrdiff_t>(tuSize.width), tuSize).copyFrom(tempReco);
-              }
-            }
-          }
-
-          node.tb[COMPONENT_Y].cbf           = bestTsCbf;
-          node.tb[COMPONENT_Y].transformSkip = bestTsFlag;
-          if (bestTsModeId == 0)
-          {
-            const size_t tuPels = tuSize.area();
-            std::memcpy(coeffPtr, m_bestTuCoeff.data(), tuPels * sizeof(TCoeff));
-            const CPelBuf savedView(m_bestTuReco.data(), static_cast<ptrdiff_t>(tuSize.width), tuSize);
-            targetRecSubBuf(pic, COMPONENT_Y, nodeArea).copyFrom(savedView);
-          }
-          modeDistY += bestTsDist;
-        }
-        else
-        {
-          Distortion distTmp = 0;
-          bool       cbfTmp  = false;
-          intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, false,
-                             origBlk, tempReco, coeffPtr, cbfTmp, distTmp, 0);
-          node.tb[COMPONENT_Y].cbf           = cbfTmp;
-          node.tb[COMPONENT_Y].transformSkip = false;
-          modeDistY += distTmp;
-        }
+        Distortion distTmp = 0;
+        bool       cbfTmp  = false;
+        intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, false,
+                           origBlk, tempReco, coeffPtr, cbfTmp, distTmp, 0, m_searchQuantOp);
+        node.tb[COMPONENT_Y].cbf           = cbfTmp;
+        node.tb[COMPONENT_Y].transformSkip = false;
+        modeDistY += distTmp;
       }
 
       uint32_t modeFracBits = 0u;
@@ -815,15 +756,72 @@ void IntraRdoSearch::estIntraPredLuma(Picture&     pic,
         bestPuCost  = modeCost;
         bestPuDistY = modeDistY;
         bestPuMode  = candMode;
+        bestLeafCbf = m_trialCu.rqt.nodes[puLeaves[0]].tb[COMPONENT_Y].cbf;
         for (uint16_t li = 0; li < numPuLeaves; ++li)
         {
-          const uint16_t          nIdx = puLeaves[li];
-          const TransformBlockSlot& s  = m_trialCu.rqt.nodes[nIdx].tb[COMPONENT_Y];
-          bestLeafFlags[nIdx]          = { s.cbf, s.transformSkip };
+          const uint16_t            nIdx = puLeaves[li];
+          const TransformBlockSlot& s    = m_trialCu.rqt.nodes[nIdx].tb[COMPONENT_Y];
+          bestLeafFlags[nIdx]            = { s.cbf, s.transformSkip };
         }
         std::memcpy(m_bestPuCoeffY.data(), m_trialCoeffs.y.data() + puCoeffOffset, puSize.area() * sizeof(TCoeff));
         const CPelBuf srcRec = targetRecSubBuf(pic, COMPONENT_Y, puArea);
         PelBuf(m_bestPuRecoY.data(), static_cast<ptrdiff_t>(puSize.width), puSize).copyFrom(srcRec);
+      }
+    }
+
+    // Winner-only, gradient-gated TransformSkip 4x4 check (skip if DCT winner is all-zero).
+    if (checkTsPu && numPuLeaves == 1u && bestLeafCbf)
+    {
+      const uint32_t tsSlot = IntraPreAnalysis::CtuPreAnalysisTable::ts4x4SlotIndex(
+        static_cast<uint32_t>(puArea.x - m_streamCtuOrig.x),
+        static_cast<uint32_t>(puArea.y - m_streamCtuOrig.y));
+      if (m_pre.preAnalysisTable().allowTs4x4[tsSlot] != 0u)
+      {
+        const uint16_t nIdx     = puLeaves[0];
+        RQTNode&       node     = m_trialCu.rqt.nodes[nIdx];
+        const Area&    nodeArea = node.lumaArea;
+        const Size     tuSize   = nodeArea.size();
+        const Area     ctuOrigTuArea(nodeArea.x - m_streamCtuOrig.x,
+                                     nodeArea.y - m_streamCtuOrig.y,
+                                     nodeArea.width,
+                                     nodeArea.height);
+        const CPelBuf  origBlk  = m_ctuOrig.subPlaneBuf(COMPONENT_Y, ctuOrigTuArea);
+        PelBuf         tempReco(m_scratchReco.data(), tuSize.width, tuSize);
+        TCoeff* const  coeffPtr = m_trialCoeffs.y.data() + node.tb[COMPONENT_Y].coeffOffset;
+
+        m_trialCu.pus[puIdx].lumaIntraMode = static_cast<uint8_t>(bestPuMode);
+        Distortion tsDist = 0;
+        bool       tsCbf  = false;
+        intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, true,
+                           origBlk, tempReco, coeffPtr, tsCbf, tsDist, 0, m_searchQuantOp);
+        if (tsCbf)
+        {
+          node.tb[COMPONENT_Y].cbf           = true;
+          node.tb[COMPONENT_Y].transformSkip = true;
+          uint32_t tsFracBits                = 0u;
+          if (m_trialCu.partSize == SIZE_NxN)
+          {
+            copyCuMetadataWithoutRqt(m_trialCu, m_puEstCu);
+            m_puEstCu.rqt.nodes.clear();
+            m_puEstCu.rqt.nodes.push_back(node);
+            tsFracBits = StaticRateEstimator::estimateIntraSubtreeFracBits(
+              m_rateTable, m_puEstCu, slice, true, false, (puIdx == 0u), Int(puIdx), lumaPred, compCoeffs);
+          }
+          else
+          {
+            tsFracBits = StaticRateEstimator::estimateIntraSubtreeFracBits(
+              m_rateTable, m_trialCu, slice, true, false, true, 0, lumaPred, compCoeffs);
+          }
+          const uint64_t tsCost = FixedPointRdCost::calcRdCostFracBitsQ16(tsFracBits, tsDist, m_trialCu.qp);
+          if (tsCost < bestPuCost)
+          {
+            bestPuCost          = tsCost;
+            bestPuDistY         = tsDist;
+            bestLeafFlags[nIdx] = { true, true };
+            std::memcpy(m_bestPuCoeffY.data(), coeffPtr, tuSize.area() * sizeof(TCoeff));
+            PelBuf(m_bestPuRecoY.data(), static_cast<ptrdiff_t>(tuSize.width), tuSize).copyFrom(tempReco);
+          }
+        }
       }
     }
 
@@ -898,34 +896,6 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
                              node.lumaArea.y - m_trialCu.lumaArea.y,
                              node.lumaArea.width,
                              node.lumaArea.height);
-      const Size   chromaSize = node.tb[COMPONENT_Cb].tbSize;
-      const size_t chromaPels = chromaSize.area();
-
-      Bool checkTransformSkip = slice.pps.useTransformSkip &&
-                                (chromaSize.width <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
-      if (m_trQuant.useTransformSkipFast() && checkTransformSkip)
-      {
-        const UInt lumaWidthForTsFast = node.isSplit ? (node.lumaArea.width >> 1) : node.lumaArea.width;
-        checkTransformSkip &= (lumaWidthForTsFast <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
-        if (checkTransformSkip)
-        {
-          Int nbLumaSkip = 0;
-          if (node.isSplit)
-          {
-            for (int16_t childIdx : node.childIdx)
-            {
-              nbLumaSkip += m_trialCu.rqt.nodes[static_cast<size_t>(childIdx)].tb[COMPONENT_Y].transformSkip ? 1 : 0;
-            }
-          }
-          else
-          {
-            nbLumaSkip += node.tb[COMPONENT_Y].transformSkip ? 1 : 0;
-          }
-          checkTransformSkip &= (nbLumaSkip > 0);
-        }
-      }
-
-      const Int totalModesToTest = checkTransformSkip ? 2 : 1;
       for (UInt ch = COMPONENT_Cb; ch < numComps; ++ch)
       {
         const ComponentID   compID    = ComponentID(ch);
@@ -938,68 +908,13 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
         const CPelBuf       origBlk   = m_ctuOrig.subPlaneBuf(compID, ctuOrigLumaArea);
         PelBuf              recoBlk   = rec.subPlaneBuf(compID, relLumaArea);
 
-        uint64_t   singleCostBest        = FixedPointRdCost::kMaxCost;
-        Int        bestModeId            = 0;
-        Distortion singleDistC           = 0;
-        bool       singleCbfC            = false;
-        bool       bestTransformSkipMode = false;
-
-        for (Int tsMode = 0; tsMode < totalModesToTest; ++tsMode)
-        {
-          const Int  currModeId         = tsMode + 1;
-          const Bool isOneMode          = (totalModesToTest == 1);
-          const Bool isLastMode         = (currModeId == totalModesToTest);
-          const Int  default0Save1Load2 = isOneMode ? 0 : ((tsMode == 0) ? 1 : 2);
-
-          Distortion singleDistCTmp = 0;
-          bool       leafCbfTmp     = false;
-          intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, (tsMode != 0),
-                             origBlk, recoBlk, candCoeff, leafCbfTmp, singleDistCTmp, default0Save1Load2);
-
-          slot.cbf           = leafCbfTmp;
-          slot.transformSkip = (tsMode != 0);
-
-          uint64_t singleCostTmp = 0;
-          if ((tsMode == 1) && !leafCbfTmp)
-          {
-            singleCostTmp = FixedPointRdCost::kMaxCost;
-          }
-          else if (!isOneMode)
-          {
-            const uint32_t fracBitsTmp = StaticRateEstimator::estimateIntraChromaBlockFracBits(
-              m_rateTable, m_trialCu, compID, slot.cbf, slot.transformSkip,
-              CCoeffBuf(candCoeff, static_cast<ptrdiff_t>(chromaSize.width), chromaSize), slice);
-            singleCostTmp = FixedPointRdCost::calcRdCostFracBitsQ16(fracBitsTmp, singleDistCTmp, m_trialCu.qp);
-          }
-
-          if (singleCostTmp < singleCostBest)
-          {
-            singleCostBest        = singleCostTmp;
-            singleDistC           = singleDistCTmp;
-            bestTransformSkipMode = (tsMode != 0);
-            bestModeId            = currModeId;
-            singleCbfC            = leafCbfTmp;
-
-            if (!isOneMode && !isLastMode)
-            {
-              std::memcpy(m_bestTuCoeff.data(), candCoeff, chromaPels * sizeof(TCoeff));
-              PelBuf(m_bestTuReco.data(), static_cast<ptrdiff_t>(chromaSize.width), chromaSize).copyFrom(recoBlk);
-            }
-          }
-        }
-
-        if (bestModeId < totalModesToTest)
-        {
-          std::memcpy(candCoeff, m_bestTuCoeff.data(), chromaPels * sizeof(TCoeff));
-          const CPelBuf savedView(m_bestTuReco.data(), static_cast<ptrdiff_t>(chromaSize.width), chromaSize);
-          recoBlk.copyFrom(savedView);
-          targetRecSubBuf(pic, compID, lumaToComponent420(node.lumaArea, compID)).copyFrom(savedView);
-
-          slot.cbf           = singleCbfC;
-          slot.transformSkip = bestTransformSkipMode;
-        }
-
-        uiDist += singleDistC;
+        Distortion singleDistCTmp = 0;
+        bool       leafCbfTmp     = false;
+        intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, false,
+                           origBlk, recoBlk, candCoeff, leafCbfTmp, singleDistCTmp, 0, m_searchQuantOp);
+        slot.cbf           = leafCbfTmp;
+        slot.transformSkip = false;
+        uiDist += singleDistCTmp;
       }
     }
 
@@ -1056,6 +971,111 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
     const CPelBuf savedView(m_bestChromaReco[idx].data(), static_cast<ptrdiff_t>(chromaCuSize.width), chromaCuSize);
     rec.subPlaneBuf(compID, relCuArea).copyFrom(savedView);
     targetRecSubBuf(pic, compID, lumaToComponent420(m_trialCu.lumaArea, compID)).copyFrom(savedView);
+  }
+
+  // Winner-only TransformSkip 4x4 check for chroma (only when a Luma 4x4 child chose TS and chroma DCT CBF != 0).
+  for (size_t nodeIdx = 0; nodeIdx < numNodes; ++nodeIdx)
+  {
+    RQTNode& node = m_trialCu.rqt.nodes[nodeIdx];
+    if (!node.tb[COMPONENT_Cb].present)
+    {
+      continue;
+    }
+    const Size chromaSize = node.tb[COMPONENT_Cb].tbSize;
+    Bool checkTransformSkip = slice.pps.useTransformSkip &&
+                              (chromaSize.width <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
+    if (m_trQuant.useTransformSkipFast() && checkTransformSkip)
+    {
+      const UInt lumaWidthForTsFast = node.isSplit ? (node.lumaArea.width >> 1) : node.lumaArea.width;
+      checkTransformSkip &= (lumaWidthForTsFast <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
+      if (checkTransformSkip)
+      {
+        Int nbLumaSkip = 0;
+        if (node.isSplit)
+        {
+          for (int16_t childIdx : node.childIdx)
+          {
+            nbLumaSkip += m_trialCu.rqt.nodes[static_cast<size_t>(childIdx)].tb[COMPONENT_Y].transformSkip ? 1 : 0;
+          }
+        }
+        else
+        {
+          nbLumaSkip += node.tb[COMPONENT_Y].transformSkip ? 1 : 0;
+        }
+        checkTransformSkip &= (nbLumaSkip > 0);
+      }
+    }
+    if (!checkTransformSkip)
+    {
+      continue;
+    }
+
+    const UInt   trDepthCbfCtx = node.trDepth + (node.isSplit ? 1u : 0u);
+    const size_t chromaPels    = chromaSize.area();
+    const Area   relLumaArea(node.lumaArea.x - m_trialCu.lumaArea.x,
+                             node.lumaArea.y - m_trialCu.lumaArea.y,
+                             node.lumaArea.width,
+                             node.lumaArea.height);
+    const Area   ctuOrigLumaArea(node.lumaArea.x - m_streamCtuOrig.x,
+                                 node.lumaArea.y - m_streamCtuOrig.y,
+                                 node.lumaArea.width,
+                                 node.lumaArea.height);
+    const Int    bitDepth      = slice.sps.bitDepths.recon[CHANNEL_TYPE_CHROMA];
+
+    for (UInt ch = COMPONENT_Cb; ch < numComps; ++ch)
+    {
+      const ComponentID   compID = ComponentID(ch);
+      TransformBlockSlot& slot   = node.tb[compID];
+      if (!slot.cbf)
+      {
+        continue;
+      }
+
+      TCoeff* const candCoeff = m_trialCoeffs.data(compID) + slot.coeffOffset;
+      const CPelBuf origBlk   = m_ctuOrig.subPlaneBuf(compID, ctuOrigLumaArea);
+      PelBuf        recoBlk   = rec.subPlaneBuf(compID, relLumaArea);
+      const Int     qpOff     = slice.pps.chromaQpOffset[compID];
+
+      const Distortion dctDist = FixedPointRdCost::calcWeightedSse(
+        bitDepth, recoBlk, origBlk, compID, m_trialCu.qp, qpOff, pic.chromaFormat);
+      const uint32_t dctFracBits = StaticRateEstimator::estimateIntraChromaBlockFracBits(
+        m_rateTable, m_trialCu, compID, true, false,
+        CCoeffBuf(candCoeff, static_cast<ptrdiff_t>(chromaSize.width), chromaSize), slice);
+      const uint64_t dctCost = FixedPointRdCost::calcRdCostFracBitsQ16(dctFracBits, dctDist, m_trialCu.qp);
+
+      std::memcpy(m_bestTuCoeff.data(), candCoeff, chromaPels * sizeof(TCoeff));
+      PelBuf(m_bestTuReco.data(), static_cast<ptrdiff_t>(chromaSize.width), chromaSize).copyFrom(recoBlk);
+
+      Distortion tsDist = 0;
+      bool       tsCbf  = false;
+      intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, true,
+                         origBlk, recoBlk, candCoeff, tsCbf, tsDist, 0, m_searchQuantOp);
+      bool keepTs = false;
+      if (tsCbf)
+      {
+        slot.cbf           = true;
+        slot.transformSkip = true;
+        const uint32_t tsFracBits = StaticRateEstimator::estimateIntraChromaBlockFracBits(
+          m_rateTable, m_trialCu, compID, true, true,
+          CCoeffBuf(candCoeff, static_cast<ptrdiff_t>(chromaSize.width), chromaSize), slice);
+        const uint64_t tsCost = FixedPointRdCost::calcRdCostFracBitsQ16(tsFracBits, tsDist, m_trialCu.qp);
+        if (tsCost < dctCost)
+        {
+          keepTs   = true;
+          bestDist = bestDist - dctDist + tsDist;
+        }
+      }
+
+      if (!keepTs)
+      {
+        std::memcpy(candCoeff, m_bestTuCoeff.data(), chromaPels * sizeof(TCoeff));
+        const CPelBuf savedView(m_bestTuReco.data(), static_cast<ptrdiff_t>(chromaSize.width), chromaSize);
+        recoBlk.copyFrom(savedView);
+        targetRecSubBuf(pic, compID, lumaToComponent420(node.lumaArea, compID)).copyFrom(savedView);
+        slot.cbf           = true;
+        slot.transformSkip = false;
+      }
+    }
   }
 
   outDistC = bestDist;
