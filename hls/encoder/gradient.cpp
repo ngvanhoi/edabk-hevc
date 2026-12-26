@@ -7,7 +7,10 @@ bool gradient(const unsigned char y[4096],unsigned w,unsigned h,unsigned x,unsig
         x>w-n || row>h-n || (n&(n-1))) return false;
     Pel input[4096];
     int16_t dx[4096],dy[4096];
-    for (int i=0;i<4096;i++) input[i]=y[i];
+    for (int i=0;i<4096;i++) {
+#pragma HLS PIPELINE II=1
+        input[i]=y[i];
+    }
     IntraPreAnalysis pre;
     pre.prepareEdges(input,64,w,h);
     for (unsigned i=row;i<row+n;i++) for (unsigned j=x;j<x+n;j++) {

@@ -31,6 +31,13 @@ run('build/test_driver.exe')
 run('gcc','-std=c11','-Wall','-Werror','test_frame.c','-o','build/test_frame.exe')
 run('build/test_frame.exe')
 run(py,'host.py')
+for source,obj in [('preanalysis.cpp','pre_top'),('build/lib/EncoderLib/IntraPreAnalysis.cpp','pre_class')]:
+    run('g++','-std=c++17','-O2','-DNDEBUG','-Ibuild/lib','-DIntraPreAnalysis=StagedPreAnalysis',
+        '-DIntraPredictionScratch=StagedScratch','-c',source,'-o','build/'+obj+'.o')
+run('g++','-std=c++17','-O2','-I../../../model-gen2.2/source/Lib','test_fast.cpp',
+    'build/parallel.o','build/pre_top.o','build/pre_class.o',
+    'build/ref22/lib/libEncoderLib.a','build/ref22/lib/libCommonLib.a','-o','build/test_fast.exe')
+run('build/test_fast.exe')
 run(py,'compare.py')
 if args.hls:
     vitis=shutil.which('vitis-run.bat') or 'vitis-run'
@@ -42,10 +49,13 @@ if args.rtl or args.synth:
     run(py,'pre_rtl.py')
     run(py,'filter_rtl.py')
     run(py,'dma_rtl.py')
+    run(py,'quant_rtl.py')
     run(py,'rtl.py','--legacy')
     run(py,'rtl.py')
     run(py,'host.py','--trace')
     run(py,'cabac.py')
     run(py,'cabac.py','--joint')
+    if not os.getenv('HEVC_RACE'):
+        run(py,'profile_cycles.py')
 if args.synth:
     run(shutil.which('vivado.bat') or 'vivado','-mode','batch','-nojournal','-nolog','-source','tu.tcl')

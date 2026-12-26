@@ -7,7 +7,10 @@ bool preanalysis(const unsigned char y[4096], unsigned width, unsigned height,
 #pragma HLS INTERFACE ap_memory port=table
     if (!width || width>64 || !height || height>64 || qp>51) return false;
     Pel pixels[4096];
-    for (int i=0;i<4096;++i) pixels[i]=y[i];
+    for (int i=0;i<4096;++i) {
+#pragma HLS PIPELINE II=1
+        pixels[i]=y[i];
+    }
     IntraPreAnalysis stage;
     IntraPredictionScratch scratch;
     IntraPreAnalysis::CtuPreAnalysisCfg cfg;

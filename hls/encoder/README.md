@@ -108,3 +108,19 @@ The paired CPU benchmark uses eight frames, one warmup and five runs for
 each QP and build. It measures wall time including startup and file I/O.
 The CABAC test uses the first frame, including two resized copies.
 The bitrate in benchmark.py uses the complete Annex B file size.
+
+## Cycle comparison with commit 368274c
+
+Clear HEVC_RACE for the deterministic synthetic workload. Rebuild the
+changed HLS projects (parallel_quant, gradient, score and preanalysis)
+after running stage.py. The full verify.py --hls --rtl command also
+rebuilds these projects. verify.py --rtl uses the existing HLS RTL.
+profile_cycles.py checks the two joint replay hashes and writes
+build/cycles.csv using direct.log, trials.log and pre.log. The testbench
+retains its periodic stalls on both output channels. The reported changes
+refer to the same inputs and the same stall policy for both versions.
+
+The RDOQ core reads the packed prices RAM on demand. Keep prices, scan,
+groups and configuration stable from start through done. The prediction
+and SATD implementation in satd.h supports only the Main 8-bit square
+luma PUs supplied by the pinned model, including 64x64 preanalysis.

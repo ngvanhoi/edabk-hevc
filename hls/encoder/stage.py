@@ -1,6 +1,6 @@
 """Stage a C++14-compatible snapshot for Vitis 2024.2 without editing the model."""
 from pathlib import Path
-import shutil, subprocess
+import re, shutil, subprocess
 src=Path('../../../model-gen2.2/source/Lib')
 out=Path('build/lib')
 rev=subprocess.check_output(['git','-C',str(src),'rev-parse','HEAD'], text=True).strip()
@@ -36,14 +36,15 @@ h=(src/'CommonLib/SampleAdaptiveOffset.h').read_text()
     block(s,'inline Int saoSgn','\n}')+'\n'+block(s,'void SampleAdaptiveOffset::offsetSubBlock','\n}').replace('SampleAdaptiveOffset::','')+'\n')
 with (out/'CommonLib/DeblockingFilter.cpp').open('a') as f:
     f.write('\n'+block((src/'CommonLib/Rom.cpp').read_text(),'const UChar g_aucChromaScale','\n};')+'\n')
-# HLS rejects pointer muxes across independent memories. Select scalar data instead.
+# Score directly from the selected reference border in the staged CTU path.
+shutil.copyfile('satd.h',out/'satd.h')
 p=out/'EncoderLib/IntraPreAnalysis.cpp'
-s=p.read_text().replace('predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf', '''Pel selected[129*129];
-      for (unsigned j=0;j<roiWidth;j++) {
-        selected[j]=bUseFilter ? filteredBuf.at(j,0) : unfilteredBuf.at(j,0);
-        selected[j*roiWidth]=bUseFilter ? filteredBuf.at(0,j) : unfilteredBuf.at(0,j);
-      }
-      predictIntra(CPelBuf(selected,roiWidth,roiWidth,roiHeight), predBuf''')
+s='#include "satd.h"\n'+p.read_text()
+start=s.index('      predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf')
+end=s.index('      assert(cfg.bitDepth > 8 || had',start)
+s=s[:start]+'''      EDABK_BENCH_ADD_STAGE1_SATD_SAMPLES(puW, puH);
+      const Distortion had = satd::evaluate(origPu, scratch, uiMode, bUseFilter);
+'''+s[end:]
 p.write_text(s)
 p=out/'CommonLib/IntraPrediction.cpp'
 s=p.read_text()
@@ -80,6 +81,77 @@ ctx=ctx[:ctx.index('std::cerr')]+'return 0;'+ctx[ctx.index('std::exit(1);')+len(
 q=(src/'CommonLib/FixedPointQuant.cpp').read_text()
 q=q[:q.index('void StaticRateTable::initForIntraQp')]+q[q.index('namespace\n{\n\nvoid signBitHidingHdqInt'):q.index('TCoeff repairSdhParityMonotonic')]
 q=q.replace('#include "Contexts.h"','')
+# The table in parallel_adapter.h is already packed in a synchronous PS-loaded
+# RAM. Resolve its strides at compile time instead of unpacking it once per TU.
+def edit_once(text, old, new):
+    if text.count(old)!=1:
+        raise RuntimeError('Unexpected Gen 2.2 source at '+old)
+    return text.replace(old,new)
+
+fields = [
+    ('quantCbpBits', '2'),
+    ('sigCoeffGroupBits', 'NUM_SIG_CG_FLAG_CTX', '2'),
+    ('sigFlagBits', '2'),
+    ('lastXBits', 'MAX_NUM_CHANNEL_TYPE', 'LAST_SIGNIFICANT_GROUPS'),
+    ('lastYBits', 'MAX_NUM_CHANNEL_TYPE', 'LAST_SIGNIFICANT_GROUPS'),
+    ('greaterOneBits', '2'),
+    ('levelAbsBits', '2'),
+]
+q=q.replace('const StaticRateTable& rateTable','const int rateTable[512]')
+offset='0'
+layout=[]
+for name,*strides in fields:
+    index=r'\[(\w+)\]'
+    layout.append(f'constexpr unsigned base_{name} = {offset};')
+    def address(match):
+        pos=match[1]
+        for stride,idx in zip(strides,match.groups()[1:]):
+            pos=f'({pos} * {stride} + {idx})'
+        return f'rateTable[base_{name} + {pos}]'
+    q,uses=re.subn(r'rateTable\.'+name+index*(len(strides)+1),address,q)
+    if not uses:
+        raise RuntimeError('Missing rate field '+name)
+    offset=f'base_{name} + sizeof(StaticRateTable::{name})/sizeof(int32_t)'
+layout.append(f'static_assert({offset} <= 512, "rate RAM overflow");')
+q=q.replace('namespace\n{','namespace\n{\n'+'\n'.join(layout),1)
+
+# A fixed-trip scan can pipeline the RAM reads and multiply. Remember the
+# highest qualifying index and clear only the active TU in the same pass.
+delta='TCoeff  deltaU[MAX_TU_SIZE * MAX_TU_SIZE]{};'
+q=edit_once(q,delta,'')
+start=q.index('  Int iLastScanPos = -1;')
+end=q.index('  const uint64_t lamPerBit',start)
+q=q[:start]+'''  TCoeff deltaU[MAX_TU_SIZE * MAX_TU_SIZE];
+  Int iLastScanPos = -1;
+  for (UInt i=0; i<uiMaxNumCoeff; ++i) {
+#pragma HLS PIPELINE II=1
+    const UInt pos=codingParameters.scan[i];
+    if (Int64(std::abs(plSrcCoeff[pos])) * qScale >= halfStep)
+      iLastScanPos = i;
+    piDstCoeff[i] = 0;
+    deltaU[i] = 0;
+  }
+  if (iLastScanPos < 0) return;
+  EDABK_BENCH_INC_RDOQ();
+
+'''+q[end:]
+for member in ['costCoeff','costSig','costCoeff0','cgLevelDouble','cgPreLevel',
+               'predC1','predC2','predC1Idx','predC2Idx','predGoRice']:
+    size='MAX_TU_SIZE * MAX_TU_SIZE' if member.startswith('cost') else '16'
+    q=edit_once(q,member+'['+size+']{};',member+'['+size+'];')
+q=edit_once(q,'int64_t currCostSig  = 0;', 'codedCostSig = 0;\n  int64_t currCostSig  = 0;')
+q=edit_once(q,'costCoeffGroupSig[MLS_GRP_NUM]{};', 'costCoeffGroupSig[MLS_GRP_NUM];')
+q=edit_once(q,'IntCoeffGroupRDStats rdStats;', 'costCoeffGroupSig[iCGScanPos] = 0;\n    IntCoeffGroupRDStats rdStats;')
+q=edit_once(q,'uiSigCoeffGroupFlag[MLS_GRP_NUM]{};', '''uiSigCoeffGroupFlag[MLS_GRP_NUM];
+  for (UInt i=0; i<(uiMaxNumCoeff >> MLS_CG_SIZE); ++i) {
+#pragma HLS PIPELINE II=1
+    uiSigCoeffGroupFlag[i] = 0;
+  }''')
+q=edit_once(q,'predC1[iScanPosinCG]     = pC1;', '#pragma HLS PIPELINE II=2\n      predC1[iScanPosinCG] = pC1;')
+q=edit_once(q,'const UInt   blkPos = codingParameters.scan[scanPos];',
+            '#pragma HLS PIPELINE II=2\n    const UInt   blkPos = codingParameters.scan[scanPos];')
+q=edit_once(q,'const Int   iScanPos = (iCGScanPos << MLS_CG_SIZE) + iScanPosinCG;',
+            '#pragma HLS PIPELINE II=1\n      const Int   iScanPos = (iCGScanPos << MLS_CG_SIZE) + iScanPosinCG;')
 (out/'parallel.inc').write_text(q[:q.index('namespace\n{')]+
     block(rom,'const Int g_quantScales',';')+'\n'+block(rom,'const UInt ctxIndMap4x4','\n};')+'\n'+
     block(rom,'const UInt g_uiGroupIdx','\n};')+'\n'+ctx+'\n'+q[q.index('namespace\n{'):])
@@ -93,5 +165,25 @@ for member in ['unfilteredRef','filteredRef','pred','m_ctuOrigY','m_ctuLocalEdge
 p.write_text(s)
 p=out/'EncoderLib/IntraPreAnalysis.cpp'
 s=p.read_text().replace('std::memcpy(dstRow, srcRow, static_cast<size_t>(clipW) * sizeof(Pel));',
-                       'for (unsigned x=0;x<clipW;x++) dstRow[x]=srcRow[x];')
+                       '''for (unsigned x=0;x<clipW;x++) {
+#pragma HLS PIPELINE II=1
+      dstRow[x]=srcRow[x];
+    }''')
+# The eight ordered thresholds let us count comparisons in parallel. Equality
+# belongs to the higher bin, including both ends of the 32-bin ring.
+a=s.index('  const uint32_t scaled = minor << 6;')
+b=s.index('\n}',a)
+s=s[:a]+'''  const uint32_t scaled = minor << 6;
+  unsigned count=0;
+  for (unsigned i=0;i<8;i++) {
+#pragma HLS UNROLL
+    count += scaled >= kAngleMid64[i] * major;
+  }
+  return count;'''+s[b:]
+# Permit true histogram and strip dependencies. No false-dependence overrides.
+for first,ii in [('const int32_t  e0  =',2), ('sumY += yRow[rx];',2),
+                 ('const int32_t devY =',2), ('const uint32_t xm  =',4),
+                 ('if (!skip[b] && hist[b] > bestVal)',1)]:
+    s=edit_once(s,first,f'#pragma HLS PIPELINE II={ii}\n      '+first)
+s=edit_once(s,'std::array<uint32_t, 32> hist{};', 'std::array<uint32_t, 32> hist;')
 p.write_text(s)
