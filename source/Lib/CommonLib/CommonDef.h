@@ -35,8 +35,8 @@
     \brief    Defines constants and small in-line helper functions
 */
 
-#ifndef __COMMONDEF__
-#define __COMMONDEF__
+#ifndef EDABK_HEVC_COMMONLIB_COMMONDEF_H
+#define EDABK_HEVC_COMMONLIB_COMMONDEF_H
 
 #include <algorithm>
 #include <cassert>
@@ -88,8 +88,6 @@ static const Int MDCS_MAXIMUM_HEIGHT = 8;
 
 static const Int CABAC_INIT_PRESENT_FLAG = 1;
 
-static const Int LOSSLESS_AND_MIXED_LOSSLESS_RD_COST_TEST_QP_PRIME = 4;
-
 static const Int RExt__GOLOMB_RICE_ADAPTATION_STATISTICS_SETS = 4;
 static const Int RExt__GOLOMB_RICE_INCREMENT_DIVISOR          = 4;
 
@@ -134,4 +132,4 @@ template <typename ValueType> inline ValueType rightShift(const ValueType value,
   return (shift >= 0) ? (value >> shift) : (value << -shift);
 }
 
-#endif // __COMMONDEF__
+#endif // EDABK_HEVC_COMMONLIB_COMMONDEF_H

@@ -613,20 +613,20 @@ void FlatEncCu::enforceCtuBinBudget(Picture&      pic,
   uint32_t       headerBins = 0u;
   uint32_t       estBins    = countIntraCtuBinsUpperBound(slice, pic.chromaFormat, ctuOrig, rootFrame,
                                                           m_bestCoeff[0], headerBins);
-  if (estBins <= kMaxIntraBinsPerCtu)
+  if (estBins <= m_maxIntraBinsPerCtu)
   {
     return;
   }
 
   // Tier 2: Causal high-frequency truncation + monotonic SDH repair + inverseBlock re-reconstruction.
-  if (headerBins >= kMaxIntraBinsPerCtu)
+  if (headerBins >= m_maxIntraBinsPerCtu)
   {
     buildMinimalZeroFallbackCtu(pic, ctuRsAddr, slice, rootFrame);
     return;
   }
 
   const UInt     numComps              = getNumberValidComponents(pic.chromaFormat);
-  const uint64_t availResidualBins     = static_cast<uint64_t>(kMaxIntraBinsPerCtu - headerBins);
+  const uint64_t availResidualBins     = static_cast<uint64_t>(m_maxIntraBinsPerCtu - headerBins);
   uint32_t       remainingResidualBins = static_cast<uint32_t>(availResidualBins);
   uint32_t       carriedSurplus        = 0u;
   bool           anyActiveTb           = false;
@@ -735,7 +735,7 @@ void FlatEncCu::enforceCtuBinBudget(Picture&      pic,
 
   // Tier 3 backstop: guarantee strict compliance even in pathological cases.
   estBins = countIntraCtuBinsUpperBound(slice, pic.chromaFormat, ctuOrig, rootFrame, m_bestCoeff[0], headerBins);
-  if (estBins > kMaxIntraBinsPerCtu)
+  if (estBins > m_maxIntraBinsPerCtu)
   {
     buildMinimalZeroFallbackCtu(pic, ctuRsAddr, slice, rootFrame);
   }

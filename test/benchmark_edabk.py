@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Standardized All-Intra Benchmark for edabk-hevc (Issue #8).
+Standardized All-Intra Benchmark for edabk-hevc.
 
 Measures on real YUV sequences from datasets/manifest.json:
   - Wall-clock encode time (s), FPS, Peak RSS (MiB)

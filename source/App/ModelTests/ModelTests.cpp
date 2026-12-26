@@ -1240,8 +1240,8 @@ void testFixedPointQuantIntRdoqAndQp0Ubsan()
 
 void testHeaderRateTable()
 {
-  // 6-anchor LUT: {12, 22, 27, 32, 37, 45}. Middle 4 match the frozen #31 Cloud fixture exactly;
-  // outer two (QP 12, 45) are probability-extrapolated pairs clamped to p0 in [0.01, 0.99] (#46).
+  // 6-anchor LUT: {12, 22, 27, 32, 37, 45}. Middle 4 match the frozen Cloud fixture exactly;
+  // outer two (QP 12, 45) are probability-extrapolated pairs clamped to p0 in [0.01, 0.99].
   constexpr Int kAnchors[6] = { 12, 22, 27, 32, 37, 45 };
   constexpr int32_t expected[6][24] = {
     {  43378,  24108,  84167,   8727,  97030,   6497,  18645,  52999,  39722,  26707,  18293,  53736,
@@ -2654,7 +2654,7 @@ void testFastModeZeroPerCtuHeapAlloc()
   TEST_CHECK(wpp512Noise.poc1 == wpp512Flat.poc1);
   TEST_CHECK(wpp512Noise.poc1 == wpp256Noise.poc1);
 
-  // V05 stress 3: Multi-Slice at QP=0 (SliceMode=1 fixed CTU count, SliceMode=3 byte budget).
+  // V05 stress 3: Multi-Slice at QP=0 (SliceMode=1 fixed CTU count, SliceMode=3 tile-aligned slices).
   EncCfg msCtuCfg         = makeFastCfg(256, 256, 0);
   msCtuCfg.sliceMode      = 1;
   msCtuCfg.sliceArgument  = 4;
@@ -2916,8 +2916,8 @@ void testBenchCountersExactGeometry()
     TEST_CHECK(bc.stage1SatdSamples == 7u * 5u * 4096u);
     TEST_CHECK(bc.satdSamples == bc.stage1SatdSamples + bc.lateSatdSamples);
     TEST_CHECK(bc.maxSatdSamplesPerCtu <= 10u * 5u * 4096u);
-    TEST_CHECK(bc.tuCalls <= 2272u && bc.maxTuCallsPerCtu <= 2272u);
-    TEST_CHECK(bc.tuSamples <= 96256ull && bc.maxTuSamplesPerCtu <= 96256ull);
+    TEST_CHECK(bc.tuCalls <= 2016u && bc.maxTuCallsPerCtu <= 2016u);
+    TEST_CHECK(bc.tuSamples <= 92160ull && bc.maxTuSamplesPerCtu <= 92160ull);
     TEST_CHECK(bc.cabacEstCalls == 0u && bc.cabacEstBitCalls == 0u);
     checkTuIdentities(bc);
   }
@@ -3092,11 +3092,21 @@ void testBenchCountersCabacAndTileImbalance()
     TEST_CHECK(bcE.cabacTrmBins == bcE.ctuCalls);
     TEST_CHECK(bcE.tileCabacBins[0] == bcE.cabacCtxBins + bcE.cabacEpBins + bcE.cabacTrmBins);
   }
-  // QP=0 white noise 64x64 worst-case bin & byte check (Issue #47).
+  // QP=0 white noise 64x64 worst-case bin & byte check.
   {
     const BenchCounters bcW = runAndCheck(EncMode::Fast, 64, 64, 0, 0, true, 0, 0, true, false);
     TEST_CHECK(bcW.maxCabacBinsPerCtu <= FlatEncCu::kMaxBinsPerCtu);
     TEST_CHECK(bcW.maxCabacBytesPerCtu <= CtuStreamPipeline::kMaxCabacBytesPerCtu8Bit);
+  }
+  // Verify >64-tile tracking truncation flag without OOB access.
+  {
+    BenchCounters::instance().reset();
+    BenchCounters::instance().beginFrame(80u);
+    TEST_CHECK(BenchCounters::instance().tileTrackingTruncated);
+    TEST_CHECK(BenchCounters::instance().numTiles == BenchCounters::kMaxTrackedTiles);
+    BenchCounters::instance().beginFrame(4u);
+    TEST_CHECK(!BenchCounters::instance().tileTrackingTruncated);
+    TEST_CHECK(BenchCounters::instance().numTiles == 4u);
   }
 }
 #endif
@@ -3477,7 +3487,7 @@ void testFastRmdGradientEdgeCases()
   TEST_CHECK(bsA == bsB && recA == recB);
 }
 
-void testIssue31PreAnalysisDecoupling()
+void testPreAnalysisDecouplingAndGradientRmd()
 {
   auto tablesEqual = [](const IntraPreAnalysis::CtuPreAnalysisTable& a, const IntraPreAnalysis::CtuPreAnalysisTable& b) -> bool
   {
@@ -3663,9 +3673,9 @@ void testIssue31PreAnalysisDecoupling()
   }
 }
 
-void testIssue45SaoDivFreeRamAndDspRdCost()
+void testSaoDivFreeRamShrinkAndDspRdCost()
 {
-  // 1. RAM shrink upper bounds (#45)
+  // 1. RAM shrink upper bounds
   TEST_CHECK(sizeof(EncSampleAdaptiveOffset::StreamingCompSaoStats) == 288u);
   TEST_CHECK(sizeof(EncSampleAdaptiveOffset::StreamingCtuSaoStats) == 864u);
   TEST_CHECK(sizeof(IntraRdoSearch) <= 102400u);
@@ -3905,9 +3915,9 @@ void testIssue45SaoDivFreeRamAndDspRdCost()
   }
 }
 
-void testIssue46DzqAndParallelRdoqModes()
+void testParallelRdoqModesAndTsGating()
 {
-  // Direct unit check on quantIntDzq and quantIntParallelRdoq on a 16x16 TU with SDH
+  // Direct unit check on quantIntRdoq and quantIntParallelRdoq on a 16x16 TU with SDH
   {
     StaticRateTable rt;
     rt.initForIntraQp(22);
@@ -3938,22 +3948,19 @@ void testIssue46DzqAndParallelRdoqModes()
     }
     const CCoeffBuf srcBuf(src.data(), 16, 16, 16);
 
-    std::array<TCoeff, 256> dstRdoq{}, dstDzq{}, dstPar{}, dstRdoq2{};
-    TCoeff sumRdoq = 0, sumDzq = 0, sumPar = 0, sumRdoq2 = 0;
+    std::array<TCoeff, 256> dstRdoq{}, dstPar{}, dstRdoq2{};
+    TCoeff sumRdoq = 0, sumPar = 0, sumRdoq2 = 0;
     quantIntRdoq(qp, rt, srcBuf, CoeffBuf(dstRdoq.data(), 16, 16, 16), sumRdoq, cQP);
     quantIntRdoq(qp, rt, srcBuf, CoeffBuf(dstRdoq2.data(), 16, 16, 16), sumRdoq2, cQP);
-    quantIntDzq(qp, srcBuf, CoeffBuf(dstDzq.data(), 16, 16, 16), sumDzq, cQP);
     quantIntParallelRdoq(qp, rt, srcBuf, CoeffBuf(dstPar.data(), 16, 16, 16), sumPar, cQP);
 
     TEST_CHECK(dstRdoq == dstRdoq2 && sumRdoq == sumRdoq2);
-    TEST_CHECK(sumDzq > 0 && sumPar > 0);
-    TCoeff checkSumDzq = 0, checkSumPar = 0;
+    TEST_CHECK(sumPar > 0);
+    TCoeff checkSumPar = 0;
     for (size_t i = 0; i < 256; ++i)
     {
-      checkSumDzq += static_cast<TCoeff>(std::abs(dstDzq[i]));
       checkSumPar += static_cast<TCoeff>(std::abs(dstPar[i]));
     }
-    TEST_CHECK(checkSumDzq == sumDzq);
     TEST_CHECK(checkSumPar == sumPar);
   }
 
@@ -3963,14 +3970,12 @@ void testIssue46DzqAndParallelRdoqModes()
     luma.fill(100);
     // Inject a sharp step edge >= 64 inside 4x4 block (bx=3, by=2) => (lx=12..15, ly=8..11)
     luma[9u * 64u + 14u] = 100 + IntraPreAnalysis::kTsMaxJumpThresh;
-    IntraPreAnalysis       pre;
-    IntraPredictionScratch scratch;
+    IntraPreAnalysis pre;
     pre.prepareEdges(luma.data(), 64, 64u, 64u);
     const auto& tbl = pre.preAnalysisTable();
     TEST_CHECK(tbl.allowTs4x4[IntraPreAnalysis::CtuPreAnalysisTable::ts4x4SlotIndex(0u, 0u)] == 0u);
     TEST_CHECK(tbl.allowTs4x4[IntraPreAnalysis::CtuPreAnalysisTable::ts4x4SlotIndex(12u, 8u)] == 1u);
     TEST_CHECK(tbl.allowTs4x4[IntraPreAnalysis::CtuPreAnalysisTable::ts4x4SlotIndex(16u, 8u)] == 0u);
-    (void)scratch;
   }
 
   // End-to-end encode checks for FullRdoq and DirectParallelRdoq across 1x1 (192x128), 2x1-lf0 (528x128), QP=0/22/32/37
@@ -4050,7 +4055,7 @@ void testIssue46DzqAndParallelRdoqModes()
   }
 }
 
-void testIssue47WorstCaseBinByteSafetyValve()
+void testWorstCaseBinByteSafetyValve()
 {
   // 1. Exact bin-count equivalence: StaticRateEstimator::countCoeffLevelsBins == CABACWriter::codeCoeffLevels.
   {
@@ -4274,6 +4279,103 @@ void testIssue47WorstCaseBinByteSafetyValve()
 #endif
     enc.destroy();
   }
+
+  // 4. Independent BinEncoder bin-cap check (runs even when EDABK_ENABLE_BENCH_COUNTERS is OFF)
+  //    and forced Tier 3 minimal-zero fallback verification on full (64x64) and partial (40x40) CTUs.
+  for (bool forceTier3 : { false, true })
+  {
+    const std::vector<std::pair<Int, Int>> dims = forceTier3
+      ? std::vector<std::pair<Int, Int>>{ { 64, 64 }, { 40, 40 } }
+      : std::vector<std::pair<Int, Int>>{ { 64, 64 } };
+    for (const auto& [w, h] : dims)
+    {
+      std::vector<Pel> y, u, v;
+      makeNoise(w, h, 0xA5A55A5Au ^ static_cast<uint32_t>(w * 17 + (forceTier3 ? 9 : 1)), y, u, v);
+      const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+        CPelBuf(y.data(), w, static_cast<UInt>(w), static_cast<UInt>(h)),
+        CPelBuf(u.data(), w / 2, static_cast<UInt>(w / 2), static_cast<UInt>(h / 2)),
+        CPelBuf(v.data(), w / 2, static_cast<UInt>(w / 2), static_cast<UInt>(h / 2)),
+      };
+
+      SequenceParams sps;
+      sps.picWidth     = w;
+      sps.picHeight    = h;
+      sps.ctuWidth                             = 64u;
+      sps.ctuHeight                            = 64u;
+      sps.chromaFormat                         = CHROMA_420;
+      sps.bitDepths.recon[CHANNEL_TYPE_LUMA]   = 8;
+      sps.bitDepths.recon[CHANNEL_TYPE_CHROMA] = 8;
+      PictureParams pps;
+      pps.useTransformSkip      = true;
+      pps.signDataHidingEnabled = true;
+      Picture pic;
+      pic.create(sps, pps);
+      Slice& slice            = pic.slices[0];
+      slice.sliceType         = I_SLICE;
+      slice.sliceQp           = 0;
+      slice.saoEnabledFlag[0] = false;
+      slice.saoEnabledFlag[1] = false;
+
+      TrQuant trQuant;
+      trQuant.init(32u, false, false, false, true);
+      trQuant.setFlatScalingList(sps.maxLog2TrDynamicRange, sps.bitDepths);
+      StaticRateTable rateTable;
+      rateTable.initForIntraQp(0);
+      FlatEncCu flatCu(trQuant, rateTable, true, FastRmdMode::Gradient10, FastQuantMode::DirectParallelRdoq);
+      if (forceTier3)
+      {
+        flatCu.setMaxIntraBinsPerCtuForTesting(64u);
+      }
+
+      IntraStreamRefs refs{};
+      flatCu.compressCtuStreaming(pic, 0u, slice, org, refs);
+
+      if (forceTier3)
+      {
+        bool sawLeaf = false;
+        pic.pcs.traverseCtuLeaves(0u, [&](const CodingUnit& cu, bool)
+        {
+          sawLeaf = true;
+          TEST_CHECK(cu.chromaIntraMode == static_cast<uint8_t>(DM_CHROMA_IDX));
+          TEST_CHECK(cu.resolvedChromaDir() == static_cast<UInt>(DC_IDX));
+          for (UInt p = 0u; p < cu.numPUs; ++p)
+          {
+            TEST_CHECK(cu.pus[p].lumaIntraMode == static_cast<uint8_t>(DC_IDX));
+          }
+          for (const RQTNode& node : cu.rqt.nodes)
+          {
+            for (UInt c = 0u; c < MAX_NUM_COMPONENT; ++c)
+            {
+              TEST_CHECK(!node.tb[c].cbf);
+            }
+          }
+        });
+        TEST_CHECK(sawLeaf);
+      }
+
+      OutputBitstream bs;
+      BinEncoder      binEnc;
+      EncSlice        encSlice;
+      binEnc.setBinCountingEnableFlag(true);
+      encSlice.beginSliceEncode(pic, 0u, binEnc);
+      binEnc.setBinsCoded(0u);
+      encSlice.encodeSingleCtu(pic, slice, 0u, nullptr, binEnc, &bs);
+      const uint32_t codedBins = binEnc.getBinsCoded();
+      UInt           dummyBins = 0u;
+      encSlice.finishSliceEncode(slice, binEnc, dummyBins);
+
+      if (forceTier3)
+      {
+        TEST_CHECK(codedBins > 0u && codedBins < 256u);
+      }
+      else
+      {
+        TEST_CHECK(codedBins <= FlatEncCu::kMaxBinsPerCtu);
+      }
+      TEST_CHECK(bs.getByteStreamLength() > 0u &&
+                 bs.getByteStreamLength() <= CtuStreamPipeline::kMaxCabacBytesPerCtu8Bit + 256u);
+    }
+  }
 }
 
 void testHardeningBoundsChroma400AndChromaTsCausality()
@@ -4438,10 +4540,10 @@ int main()
   testCtuStreamingAllConfigs();
   testFastModeZeroPerCtuHeapAlloc();
   testFastRmdGradientEdgeCases();
-  testIssue31PreAnalysisDecoupling();
-  testIssue45SaoDivFreeRamAndDspRdCost();
-  testIssue46DzqAndParallelRdoqModes();
-  testIssue47WorstCaseBinByteSafetyValve();
+  testPreAnalysisDecouplingAndGradientRmd();
+  testSaoDivFreeRamShrinkAndDspRdCost();
+  testParallelRdoqModesAndTsGating();
+  testWorstCaseBinByteSafetyValve();
   testHardeningBoundsChroma400AndChromaTsCausality();
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   testBenchCountersExactGeometry();

@@ -4,8 +4,6 @@
 #include "ChromaFormat.h"
 #include "CommonDef.h"
 
-#define QP_BITS 15
-
 /// QP struct
 struct QpParam
 {

@@ -138,7 +138,6 @@ void CtuStreamPipeline::init(const SequenceParams& sps, const PictureParams& pps
   destroy();
 
   m_sps          = sps;
-  m_pps          = pps;
   m_cfg          = cfg;
   m_widthInCtus  = (static_cast<UInt>(sps.picWidth) + sps.ctuWidth - 1u) / sps.ctuWidth;
   m_heightInCtus = (static_cast<UInt>(sps.picHeight) + sps.ctuHeight - 1u) / sps.ctuHeight;
@@ -410,7 +409,6 @@ CtuStreamPipeline::CtuContext CtuStreamPipeline::makeCtuContext(const Picture& p
   const CtuGridCoord& coord  = m_ctuGrid[ctx.ctuRsAddr];
   ctx.cx                     = coord.cx;
   ctx.cy                     = coord.cy;
-  ctx.tileIdx                = pic.tileIdxMap[ctx.ctuRsAddr];
   ctx.tileCol                = coord.tileCol;
   ctx.isLeftOfTile           = (ctx.cx == coord.tileX0 && ctx.cx > 0u);
   ctx.isRightOfTile          = (ctx.cx + 1u == coord.tileX1 && (ctx.cx + 1u) < m_widthInCtus);

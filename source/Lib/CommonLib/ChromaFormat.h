@@ -11,9 +11,6 @@
 #include "ContextTables.h"
 #include "Rom.h"
 
-#include <cstdlib>
-#include <iostream>
-
 static inline ChannelType toChannelType(const ComponentID id)
 {
   return (id == COMPONENT_Y) ? CHANNEL_TYPE_LUMA : CHANNEL_TYPE_CHROMA;
@@ -72,33 +69,6 @@ static inline UInt getNumberValidComponents(const ChromaFormat fmt)
 static inline ComponentID getFirstComponentOfChannel(const ChannelType id)
 {
   return isLuma(id) ? COMPONENT_Y : COMPONENT_Cb;
-}
-
-static inline UInt getTotalSamples(const UInt width, const UInt height, const ChromaFormat format)
-{
-  const UInt samplesPerChannel = width * height;
-  switch (format)
-  {
-    case CHROMA_400: return samplesPerChannel;
-    case CHROMA_420: return (samplesPerChannel * 3u) >> 1u;
-    case CHROMA_422: return samplesPerChannel * 2u;
-    case CHROMA_444: return samplesPerChannel * 3u;
-    default:
-      std::cerr << "ERROR: Unrecognised chroma format in getTotalSamples()" << std::endl;
-      std::exit(1);
-  }
-}
-
-static inline Bool enable4ChromaPUsInIntraNxNCU(const ChromaFormat chFmt)
-{
-  return (chFmt == CHROMA_444);
-}
-
-static inline UInt getChromasCorrespondingPULumaIdx(const UInt         lumaZOrderIdxInCtu,
-                                                    const ChromaFormat chFmt,
-                                                    const Int          partsPerMinCU)
-{
-  return enable4ChromaPUsInIntraNxNCU(chFmt) ? lumaZOrderIdxInCtu : (lumaZOrderIdxInCtu & (~(partsPerMinCU - 1)));
 }
 
 static inline UInt getMaxCUDepthOffset(const ChromaFormat chFmt, const UInt quadtreeTULog2MinSize)

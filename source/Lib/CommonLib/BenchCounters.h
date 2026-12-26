@@ -58,9 +58,9 @@ struct BenchCounters
   uint64_t maxCabacTrmBinsPerCtu  = 0;
   uint64_t maxCabacBinsPerCtu     = 0;
   uint64_t cabacBytes             = 0;
-  uint64_t curCtuCabacBytes       = 0;
   uint64_t maxCabacBytesPerCtu    = 0;
   uint32_t numTiles               = 1u;
+  bool     tileTrackingTruncated  = false;
   uint32_t curCtuTileIdx          = 0u;
   uint32_t curCabacTileIdx        = 0u;
   uint64_t tileCtuCount[kMaxTrackedTiles]{};
@@ -122,9 +122,9 @@ struct BenchCounters
     maxCabacTrmBinsPerCtu  = 0;
     maxCabacBinsPerCtu     = 0;
     cabacBytes             = 0;
-    curCtuCabacBytes       = 0;
     maxCabacBytesPerCtu    = 0;
     numTiles               = 1u;
+    tileTrackingTruncated  = false;
     curCtuTileIdx          = 0u;
     curCabacTileIdx        = 0u;
     for (uint32_t t = 0; t < kMaxTrackedTiles; ++t)
@@ -138,7 +138,8 @@ struct BenchCounters
 
   void beginFrame(uint32_t tileCount)
   {
-    numTiles = std::max<uint32_t>(1u, std::min<uint32_t>(tileCount, kMaxTrackedTiles));
+    tileTrackingTruncated = (tileCount > kMaxTrackedTiles);
+    numTiles              = std::max<uint32_t>(1u, std::min<uint32_t>(tileCount, kMaxTrackedTiles));
   }
 
   void beginCtu(uint32_t tileIdx = 0u)
@@ -279,7 +280,6 @@ struct BenchCounters
     curCtuCabacCtxBins = 0;
     curCtuCabacEpBins  = 0;
     curCtuCabacTrmBins = 0;
-    curCtuCabacBytes   = 0;
   }
 
   void updateMaxCabacBins()
@@ -340,7 +340,6 @@ struct BenchCounters
   void endCabacCtu(uint64_t ctuBytes)
   {
     cabacBytes += ctuBytes;
-    curCtuCabacBytes = ctuBytes;
     if (ctuBytes > maxCabacBytesPerCtu)
     {
       maxCabacBytesPerCtu = ctuBytes;

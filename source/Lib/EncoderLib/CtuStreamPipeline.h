@@ -28,7 +28,7 @@ class Picture;
 struct PictureParams;
 struct SequenceParams;
 
-/// 1-pass CTU streaming pipeline for --mode=fast (Issue #14):
+/// 1-pass CTU streaming pipeline for --mode=fast:
 ///   Stage 1: Intra RDO (pre-DBF Line Buffer)
 ///   Stage 2: Deblocking Filter (-4,-4 causal delay)
 ///   Stage 3: Inline fixed-point SAO decision + immediate CABAC CTU coding
@@ -103,7 +103,6 @@ private:
     UInt ctuRsAddr = 0;
     UInt cx        = 0;
     UInt cy        = 0;
-    UInt tileIdx   = 0;
     UInt tileCol   = 0;
     UInt ctuX0     = 0;
     UInt ctuY0     = 0;
@@ -164,7 +163,6 @@ private:
   void resetFrameLineBuffers();
 
   SequenceParams m_sps{};
-  PictureParams  m_pps{};
   EncCfg         m_cfg{};
   UInt           m_widthInCtus    = 0;
   UInt           m_heightInCtus   = 0;

@@ -71,7 +71,7 @@ inline constexpr std::array<uint32_t, 52> kSqrtLambdaQ12 = {
 };
 
 // 17-bit unsigned mantissa (< 2^17) + barrel shift decomposition of kLambdaQ16 and kSqrtLambdaQ12
-// so every rate * lambda product fits in a single 27x18-bit signed DSP48E2 (max rel error 0.00042%).
+// so every rate * lambda product fits in a single 27x18-bit signed DSP48E2 (max rel error <= 0.00072%).
 inline constexpr std::array<uint32_t, 52> kLambdaMant17 = {
   2335u,   2942u,   3706u,   4669u,   5883u,   7412u,   9339u,   11766u,  14825u,  18678u,
   23533u,  29649u,  37356u,  47065u,  59298u,  74711u,  94130u,  118596u, 74711u,  94130u,
@@ -195,11 +195,6 @@ inline uint64_t calcRdCostFracBitsQ16(uint64_t fracBitsQ15, Distortion distortio
   const uint64_t bitsQ8   = fracBitsQ15 >> 7;
   const uint64_t rateTerm = (mulLambdaQ16Dsp(bitsQ8, qp) + 128ull) >> 8;
   return (static_cast<uint64_t>(distortion) << kLambdaShift) + rateTerm;
-}
-
-inline uint64_t calcRmdCostQ12(Distortion had, uint32_t modeBits, Int qp)
-{
-  return (static_cast<uint64_t>(had) << kSqrtLambdaShift) + mulSqrtLambdaQ12Dsp(modeBits, qp);
 }
 
 inline uint64_t calcRmdCostFracBitsQ12(Distortion had, uint32_t modeFracBitsQ15, Int qp)

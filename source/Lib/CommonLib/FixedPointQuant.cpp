@@ -283,8 +283,8 @@ void StaticRateTable::initForIntraQp(Int qp)
     levelAbsBits[ctxIdx][1]   = model.getEntropyBits(1);
   }
 
-  // Header bin costs in Q15: 4 frozen offline anchors at QP {22, 27, 32, 37} (#31) plus
-  // probability-extrapolated outer anchors at QP {12, 45} clamped to p0 in [0.01, 0.99] (#46).
+  // Header bin costs in Q15: 4 frozen offline anchors at QP {22, 27, 32, 37} plus
+  // probability-extrapolated outer anchors at QP {12, 45} clamped to p0 in [0.01, 0.99].
   // Keep the original CBF prices for legacy quantIntRdoq and unobserved contexts.
   quantCbpBits = blockCbpBits;
   static constexpr int32_t prices[12][6][2] = {
@@ -948,50 +948,6 @@ void signBitHidingHdqInt(TCoeff*                          piQCoef,
 }
 
 } // namespace
-
-void quantIntDzq(const TuQuantParams& params,
-                 CCoeffBuf            source,
-                 CoeffBuf             destination,
-                 TCoeff&              uiAbsSum,
-                 const QpParam&       cQP)
-{
-  const TCoeff* plSrcCoeff  = source.buf;
-  TCoeff*       piDstCoeff  = destination.buf;
-  const UInt    uiWidth     = source.width;
-  const UInt    uiHeight    = source.height;
-  const UInt    uiLog2TrSize = params.log2TrSize;
-  const UInt    uiMaxNumCoeff = uiWidth * uiHeight;
-
-  assert(params.compID < MAX_NUM_COMPONENT);
-  assert(uiWidth == uiHeight && (uiLog2TrSize - 2u) < StaticRateTable::kNumTuSizeLevels);
-
-  const Bool extendedPrecision     = params.extendedPrecision;
-  const Int  maxLog2TrDynamicRange = params.maxLog2TrDynamicRange;
-  const Int  channelBitDepth       = params.channelBitDepth;
-
-  Int iTransformShift = getTransformShift(channelBitDepth, uiLog2TrSize, maxLog2TrDynamicRange);
-  if (params.useTransformSkip && extendedPrecision)
-  {
-    iTransformShift = std::max<Int>(0, iTransformShift);
-  }
-
-  const Int    iQBits               = QUANT_SHIFT + cQP.per + iTransformShift;
-  const Int    qScale               = g_quantScales[cQP.rem];
-  const Int64  iAdd                 = Int64(171) << (iQBits - 9);
-  const TCoeff entropyCodingMaximum = (1 << maxLog2TrDynamicRange) - 1;
-
-  TCoeff absSum = 0;
-  for (UInt pos = 0; pos < uiMaxNumCoeff; ++pos)
-  {
-    const TCoeff src      = plSrcCoeff[pos];
-    const Int64  tmpLevel = Int64(std::abs(src)) * qScale;
-    const Int64  quantMag = (tmpLevel + iAdd) >> iQBits;
-    const TCoeff absLevel = (quantMag > entropyCodingMaximum) ? entropyCodingMaximum : static_cast<TCoeff>(quantMag);
-    absSum += absLevel;
-    piDstCoeff[pos] = (src < 0) ? -absLevel : absLevel;
-  }
-  uiAbsSum = absSum;
-}
 
 void quantIntParallelRdoq(const TuQuantParams&   params,
                           const StaticRateTable& rateTable,

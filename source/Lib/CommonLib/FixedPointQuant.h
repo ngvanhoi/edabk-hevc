@@ -54,10 +54,10 @@ inline constexpr std::array<int64_t, SCALING_LIST_REM_NUM> kSdhRdFactor = {
 };
 } // namespace FixedPointQuantConst
 
-/// Quantization path selector for --mode=fast (Issue #46).
+/// Quantization path selector for --mode=fast.
 enum class FastQuantMode : uint8_t
 {
-  FullRdoq           = 0, // Legacy sequential quantIntRdoq (frozen RTL #17 reference)
+  FullRdoq           = 0, // Legacy sequential quantIntRdoq reference
   DirectParallelRdoq = 1, // Default: 16-wide parallel-within-CG RDOQ + rate-aware HDQ-SDH
 };
 
@@ -65,12 +65,11 @@ enum class FastQuantMode : uint8_t
 enum class FixedPointQuantOp : uint8_t
 {
   Rdoq         = 0,
-  Dzq          = 1,
   ParallelRdoq = 2,
 };
 
-/// Pure-integer, scalar fixed-point, 0-CABAC-feedback integer RDOQ for --mode=fast (Issue #12 Stage 2).
-/// Frozen bit-exact contract for RTL #17 (hevc_quant_rdoq.sv).
+/// Pure-integer, scalar fixed-point, 0-CABAC-feedback integer RDOQ for --mode=fast.
+/// Frozen bit-exact sequential integer RDOQ reference.
 void quantIntRdoq(const TuQuantParams&   params,
                   const StaticRateTable& rateTable,
                   CCoeffBuf              source,
@@ -78,14 +77,7 @@ void quantIntRdoq(const TuQuantParams&   params,
                   TCoeff&                uiAbsSum,
                   const QpParam&         cQP);
 
-/// Pure-integer 1-pass hard deadzone quantization (0 scratch, 0 divisions) for fast mode search (Issue #46).
-void quantIntDzq(const TuQuantParams& params,
-                 CCoeffBuf            source,
-                 CoeffBuf             destination,
-                 TCoeff&              uiAbsSum,
-                 const QpParam&       cQP);
-
-/// Parallel-within-CG 4x4 integer RDOQ with 1-pass HDQ-SDH (no intra-CG c1/c2/goRice loop, 0 divisions) (Issue #46).
+/// Parallel-within-CG 4x4 integer RDOQ with 1-pass HDQ-SDH (no intra-CG c1/c2/goRice loop, 0 divisions).
 void quantIntParallelRdoq(const TuQuantParams&   params,
                           const StaticRateTable& rateTable,
                           CCoeffBuf              source,
@@ -93,7 +85,7 @@ void quantIntParallelRdoq(const TuQuantParams&   params,
                           TCoeff&                uiAbsSum,
                           const QpParam&         cQP);
 
-/// 1-step monotonic Sign-Data-Hiding parity repair after high-frequency coefficient truncation (Issue #47).
+/// 1-step monotonic Sign-Data-Hiding parity repair after high-frequency coefficient truncation.
 /// For each 4x4 CG with lastNZ - firstNZ >= SBH_THRESHOLD whose parity mismatches firstNZ's sign bit,
 /// decrements the last |c| >= 2 in (firstNZ, lastNZ] by 1, or zeroes lastNZ if all are |c| == 1.
 /// Preserves firstNZ and never increases the total coded level count. Returns updated TU absSum.
