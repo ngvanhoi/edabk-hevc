@@ -113,9 +113,11 @@ def compute_psnr(orig_yuv: Path, rec_yuv: Path, w: int, h: int):
         "-lavfi", "psnr=shortest=1", "-f", "null", "-",
     ]
     p = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    y_psnr = u_psnr = v_psnr = avg_psnr = 0.0
+    y_psnr = u_psnr = v_psnr = avg_psnr = None
+    found_summary = False
     for line in p.stderr.splitlines():
         if "PSNR " in line and "average:" in line:
+            found_summary = True
             for tok in line.split():
                 if tok.startswith("y:"):
                     y_psnr = float(tok[2:])
@@ -125,7 +127,18 @@ def compute_psnr(orig_yuv: Path, rec_yuv: Path, w: int, h: int):
                     v_psnr = float(tok[2:])
                 elif tok.startswith("average:"):
                     avg_psnr = float(tok[8:])
-    yuv_psnr = (6.0 * y_psnr + u_psnr + v_psnr) / 8.0 if (u_psnr > 0.0 or v_psnr > 0.0) else avg_psnr
+    if not found_summary or y_psnr is None or avg_psnr is None:
+        raise RuntimeError(f"Failed to parse PSNR summary from ffmpeg stderr:\n{p.stderr}")
+    if not math.isfinite(y_psnr) or not math.isfinite(avg_psnr):
+        raise RuntimeError(f"Non-finite PSNR parsed from ffmpeg stderr:\n{p.stderr}")
+    has_uv = (
+        u_psnr is not None and v_psnr is not None
+        and math.isfinite(u_psnr) and math.isfinite(v_psnr)
+        and (u_psnr > 0.0 or v_psnr > 0.0)
+    )
+    yuv_psnr = (6.0 * y_psnr + u_psnr + v_psnr) / 8.0 if has_uv else avg_psnr
+    if not math.isfinite(yuv_psnr):
+        raise RuntimeError(f"Non-finite YUV PSNR computed from ffmpeg stderr:\n{p.stderr}")
     return y_psnr, yuv_psnr
 
 
@@ -946,7 +959,7 @@ def main() -> int:
         first = entries[0]
         wdir = work / "warmup"
         wdir.mkdir()
-        run_timed([enc, "-c", cfg, "-i", first["file"], "-wdt", first["width"], "-hgt", first["height"],
+        run_timed([enc, "-c", cfg, "-fs", "0", "-i", first["file"], "-wdt", first["width"], "-hgt", first["height"],
                    "-fr", first["fps"], "-f", 1, "-q", 32, f"--mode={modes[0]}"] + extra_enc_args + ["-b", wdir / "w.bin", "-o", ""], wdir)
         if x265_bin:
             run_timed(
@@ -1040,106 +1053,104 @@ def main() -> int:
             for label, kind, preset, single_thread, run_qps in cfgs_to_run:
                 runs = []
                 for qp in run_qps:
-                    tag = f"{cname}_{label.replace(' ', '_').replace('(', '').replace(')', '')}_qp{qp}"
-                    rdir = work / tag
-                    rdir.mkdir(parents=True, exist_ok=True)
-                    bs = rdir / "out.hevc"
-                    rec = rdir / "rec.yuv"
-                    hw_stats = None
+                    with tempfile.TemporaryDirectory(dir=work, prefix="run_") as rdir_str:
+                        rdir = Path(rdir_str)
+                        bs = rdir / "out.hevc"
+                        rec = rdir / "rec.yuv"
+                        hw_stats = None
 
-                    if kind == "edabk":
-                        cmd = [enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
-                               f"--mode={preset}"] + extra_enc_args + ["-b", bs, "-o", rec]
-                    else:
-                        cmd = build_x265_cmd(
-                            x265_bin, yuv, w, h, fps, frames, preset, qp, single_thread, bs, rec
-                        )
-
-                    elapsed, peak_mib, _ = run_timed(cmd, rdir)
-                    verify_rec_size(rec, w, h, frames, f"{cname} {label} QP={qp}")
-                    if hm_dec:
-                        verify_hm_decode(hm_dec, bs, rec, rdir / "hm_dec.yuv")
-
-                    if kind == "edabk" and stats_enc is not None and (not stats_qps or qp in stats_qps):
-                        sdir = rdir / "stats_run"
-                        sdir.mkdir()
-                        scmd = [stats_enc, "-c", cfg, "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
-                                f"--mode={preset}"] + extra_enc_args + ["-b", sdir / "s.hevc", "-o", ""]
-                        _, _, sout = run_timed(scmd, sdir)
-                        stats_bs = sdir / "s.hevc"
-                        if not files_equal(stats_bs, bs):
-                            raise RuntimeError(
-                                f"Stats-encoder bitstream mismatch for {cname} {label} QP={qp}"
-                            )
-                        hw_stats = parse_bench_stats(sout)
-                        if hw_stats is None:
-                            raise RuntimeError(
-                                f"Missing BenchStats output from --stats-encoder for {cname} {label} QP={qp}"
+                        if kind == "edabk":
+                            cmd = [enc, "-c", cfg, "-fs", "0", "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
+                                   f"--mode={preset}"] + extra_enc_args + ["-b", bs, "-o", rec]
+                        else:
+                            cmd = build_x265_cmd(
+                                x265_bin, yuv, w, h, fps, frames, preset, qp, single_thread, bs, rec
                             )
 
-                    bs_bytes = bs.stat().st_size
-                    bitrate_kbps = (bs_bytes * 8.0) / (frames / float(fps)) / 1000.0
-                    enc_fps = frames / max(elapsed, 1e-6)
-                    y_psnr, yuv_psnr = compute_psnr(yuv, rec, w, h)
-                    ssim_val = compute_ssim(yuv, rec, w, h)
-                    row = {
-                        "qp": qp,
-                        "elapsed_s": round(elapsed, 3),
-                        "fps": round(enc_fps, 2),
-                        "peak_mib": round(peak_mib, 1),
-                        "bytes": bs_bytes,
-                        "bitrate_kbps": round(bitrate_kbps, 2),
-                        "y_psnr_db": round(y_psnr, 3),
-                        "yuv_psnr_db": round(yuv_psnr, 3),
-                    }
-                    if ssim_val is not None:
-                        row["ssim"] = round(ssim_val, 6)
-                    if kind == "edabk":
-                        row["bitstream_sha256"] = file_sha256(bs)
-                        row["recon_sha256"] = file_sha256(rec)
-                    if hw_stats:
-                        row["hw_stats"] = hw_stats
-                    if kind == "x265":
-                        row["x265_info"] = X265_INFO_ENABLED
-                        row["x265_runner"] = X265_RUNNER
-                        row["x265_recon"] = X265_WRITE_RECON
-                    runs.append(row)
-                    hw_str = ""
-                    if hw_stats:
-                        max_tu = hw_stats["max_tu_calls_per_ctu"]
-                        max_tu_str = f" maxTU/CTU={max_tu}" if max_tu is not None else ""
-                        rmd_str = (
-                            f" RMD/CTU={hw_stats['rmd_calls_per_ctu']:.1f}"
-                            f" SATD_pels/CTU={hw_stats['satd_samples_per_ctu']:.0f}"
-                            f" maxSATD/CTU={hw_stats['max_satd_samples_per_ctu']}"
-                            f" TU_pels/CTU={hw_stats['tu_samples_per_ctu']:.0f}"
-                            if "rmd_calls_per_ctu" in hw_stats else ""
-                        )
-                        if "rmd_candidates_per_pu" in hw_stats:
-                            rmd_str += f" RMD_cands/PU={hw_stats['rmd_candidates_per_pu']:.2f} maxCands/PU={hw_stats['max_rmd_candidates_per_pu']}"
-                        cabac_str = (
-                            f" CABAC_bins/CTU={hw_stats['cabac_bins_per_ctu']:.1f}"
-                            f" maxBins/CTU={hw_stats['max_cabac_bins_per_ctu']}"
-                            f" maxBytes/CTU={hw_stats['max_cabac_bytes_per_ctu']}"
-                            if "cabac_bins_per_ctu" in hw_stats else ""
-                        )
-                        tile_str = (
-                            f" TileImb(TU/SATD/Bins)={hw_stats['tile_tu_imbalance']:.2f}/{hw_stats['tile_satd_imbalance']:.2f}/{hw_stats['tile_bins_imbalance']:.2f}"
-                            if ("tiles" in hw_stats and hw_stats["tiles"] > 1) else ""
-                        )
-                        hw_str = (
-                            f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f}"
-                            f"{max_tu_str}"
-                            f" RDOQ/CTU={hw_stats['rdoq_calls_per_ctu']:.1f}"
-                            f"{rmd_str}"
-                            f"{cabac_str}"
-                            f"{tile_str}"
-                            f" CABAC_est/CTU={hw_stats['cabac_est_calls_per_ctu']:.1f}"
-                            f" CABAC_estBit/CTU={hw_stats['cabac_estbit_calls_per_ctu']:.1f}"
-                        )
-                    ssim_str = f" SSIM={ssim_val:.5f}" if ssim_val is not None else ""
-                    print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{ssim_str}{hw_str}", flush=True)
-                    shutil.rmtree(rdir, ignore_errors=True)
+                        elapsed, peak_mib, _ = run_timed(cmd, rdir)
+                        verify_rec_size(rec, w, h, frames, f"{cname} {label} QP={qp}")
+                        if hm_dec:
+                            verify_hm_decode(hm_dec, bs, rec, rdir / "hm_dec.yuv")
+
+                        if kind == "edabk" and stats_enc is not None and (not stats_qps or qp in stats_qps):
+                            sdir = rdir / "stats_run"
+                            sdir.mkdir()
+                            scmd = [stats_enc, "-c", cfg, "-fs", "0", "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
+                                    f"--mode={preset}"] + extra_enc_args + ["-b", sdir / "s.hevc", "-o", ""]
+                            _, _, sout = run_timed(scmd, sdir)
+                            stats_bs = sdir / "s.hevc"
+                            if not files_equal(stats_bs, bs):
+                                raise RuntimeError(
+                                    f"Stats-encoder bitstream mismatch for {cname} {label} QP={qp}"
+                                )
+                            hw_stats = parse_bench_stats(sout)
+                            if hw_stats is None:
+                                raise RuntimeError(
+                                    f"Missing BenchStats output from --stats-encoder for {cname} {label} QP={qp}"
+                                )
+
+                        bs_bytes = bs.stat().st_size
+                        bitrate_kbps = (bs_bytes * 8.0) / (frames / float(fps)) / 1000.0
+                        enc_fps = frames / max(elapsed, 1e-6)
+                        y_psnr, yuv_psnr = compute_psnr(yuv, rec, w, h)
+                        ssim_val = compute_ssim(yuv, rec, w, h)
+                        row = {
+                            "qp": qp,
+                            "elapsed_s": round(elapsed, 3),
+                            "fps": round(enc_fps, 2),
+                            "peak_mib": round(peak_mib, 1),
+                            "bytes": bs_bytes,
+                            "bitrate_kbps": round(bitrate_kbps, 2),
+                            "y_psnr_db": round(y_psnr, 3),
+                            "yuv_psnr_db": round(yuv_psnr, 3),
+                        }
+                        if ssim_val is not None:
+                            row["ssim"] = round(ssim_val, 6)
+                        if kind == "edabk":
+                            row["bitstream_sha256"] = file_sha256(bs)
+                            row["recon_sha256"] = file_sha256(rec)
+                        if hw_stats:
+                            row["hw_stats"] = hw_stats
+                        if kind == "x265":
+                            row["x265_info"] = X265_INFO_ENABLED
+                            row["x265_runner"] = X265_RUNNER
+                            row["x265_recon"] = X265_WRITE_RECON
+                        runs.append(row)
+                        hw_str = ""
+                        if hw_stats:
+                            max_tu = hw_stats["max_tu_calls_per_ctu"]
+                            max_tu_str = f" maxTU/CTU={max_tu}" if max_tu is not None else ""
+                            rmd_str = (
+                                f" RMD/CTU={hw_stats['rmd_calls_per_ctu']:.1f}"
+                                f" SATD_pels/CTU={hw_stats['satd_samples_per_ctu']:.0f}"
+                                f" maxSATD/CTU={hw_stats['max_satd_samples_per_ctu']}"
+                                f" TU_pels/CTU={hw_stats['tu_samples_per_ctu']:.0f}"
+                                if "rmd_calls_per_ctu" in hw_stats else ""
+                            )
+                            if "rmd_candidates_per_pu" in hw_stats:
+                                rmd_str += f" RMD_cands/PU={hw_stats['rmd_candidates_per_pu']:.2f} maxCands/PU={hw_stats['max_rmd_candidates_per_pu']}"
+                            cabac_str = (
+                                f" CABAC_bins/CTU={hw_stats['cabac_bins_per_ctu']:.1f}"
+                                f" maxBins/CTU={hw_stats['max_cabac_bins_per_ctu']}"
+                                f" maxBytes/CTU={hw_stats['max_cabac_bytes_per_ctu']}"
+                                if "cabac_bins_per_ctu" in hw_stats else ""
+                            )
+                            tile_str = (
+                                f" TileImb(TU/SATD/Bins)={hw_stats['tile_tu_imbalance']:.2f}/{hw_stats['tile_satd_imbalance']:.2f}/{hw_stats['tile_bins_imbalance']:.2f}"
+                                if ("tiles" in hw_stats and hw_stats["tiles"] > 1) else ""
+                            )
+                            hw_str = (
+                                f" | TU/CTU={hw_stats['tu_calls_per_ctu']:.1f}"
+                                f"{max_tu_str}"
+                                f" RDOQ/CTU={hw_stats['rdoq_calls_per_ctu']:.1f}"
+                                f"{rmd_str}"
+                                f"{cabac_str}"
+                                f"{tile_str}"
+                                f" CABAC_est/CTU={hw_stats['cabac_est_calls_per_ctu']:.1f}"
+                                f" CABAC_estBit/CTU={hw_stats['cabac_estbit_calls_per_ctu']:.1f}"
+                            )
+                        ssim_str = f" SSIM={ssim_val:.5f}" if ssim_val is not None else ""
+                        print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{ssim_str}{hw_str}", flush=True)
                 clip_res["configs"][label] = runs
 
             anchor_label = resolve_anchor_label(clip_res["configs"], modes, args.config_suffix, anchor_data is not None)
@@ -1219,7 +1230,7 @@ def main() -> int:
         report["summary"]["avg_bdrate_vs_x265_medium"] = avg_bd_x265m
 
         if args.json_out:
-            Path(args.json_out).write_text(json.dumps(report, indent=2), encoding="utf-8")
+            Path(args.json_out).write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
         if args.md_out:
             Path(args.md_out).write_text("\n".join(md_lines) + "\n", encoding="utf-8")
 

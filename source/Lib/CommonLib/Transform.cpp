@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 
 namespace
 {
@@ -455,6 +456,10 @@ void transformInverse2DCore(Int bitDepth, const TCoeff* coeff, TCoeff* block, In
       std::exit(1);
   }
 }
+constexpr bool isValidTuSize(Int s)
+{
+  return s == 4 || s == 8 || s == 16 || s == 32;
+}
 } // namespace
 
 void forwardTransform2D(Int channelBitDepth, bool useDST, CPelBuf residual, CoeffBuf transformed,
@@ -462,8 +467,12 @@ void forwardTransform2D(Int channelBitDepth, bool useDST, CPelBuf residual, Coef
 {
   const Int width = residual.width;
   const Int height = residual.height;
-  assert(transformed.width == residual.width && transformed.height == residual.height);
-  assert(transformed.stride == UInt(width));
+  if (!isValidTuSize(width) || !isValidTuSize(height)
+      || transformed.width != residual.width || transformed.height != residual.height
+      || transformed.stride != UInt(width))
+  {
+    throw std::invalid_argument("Unsupported transform block geometry");
+  }
 
   TCoeff block[MAX_TU_SIZE * MAX_TU_SIZE]{};
   for (Int y = 0; y < height; ++y)
@@ -481,8 +490,12 @@ void inverseTransform2D(Int channelBitDepth, bool useDST, CCoeffBuf transformed,
 {
   const Int width = residual.width;
   const Int height = residual.height;
-  assert(transformed.width == residual.width && transformed.height == residual.height);
-  assert(transformed.stride == UInt(width));
+  if (!isValidTuSize(width) || !isValidTuSize(height)
+      || transformed.width != residual.width || transformed.height != residual.height
+      || transformed.stride != UInt(width))
+  {
+    throw std::invalid_argument("Unsupported transform block geometry");
+  }
 
   TCoeff block[MAX_TU_SIZE * MAX_TU_SIZE];
   transformInverse2DCore(channelBitDepth, transformed.buf, block, width, height, useDST, maxLog2TrDynamicRange);

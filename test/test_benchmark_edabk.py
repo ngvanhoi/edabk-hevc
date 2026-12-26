@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TEST_DIR = Path(__file__).resolve().parent
 EDABK_ROOT = TEST_DIR.parent
@@ -1335,6 +1336,84 @@ class BenchmarkUtilsTest(unittest.TestCase):
             # Parser accepted 4k_evaluation; empty list triggers "No clips selected." (not argparse invalid choice).
             self.assertEqual(proc.returncode, 2)
             self.assertIn("No clips selected.", proc.stderr)
+
+    def test_compute_psnr_raises_when_summary_missing(self):
+        fake_proc = subprocess.CompletedProcess(args=["ffmpeg"], returncode=0, stdout="", stderr="no summary here\n")
+        with mock.patch.object(bm.subprocess, "run", return_value=fake_proc):
+            with self.assertRaises(RuntimeError):
+                bm.compute_psnr(Path("orig.yuv"), Path("rec.yuv"), 64, 64)
+
+    def test_benchmark_tempdir_blocks_path_traversal_and_forces_fs0(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            outside = td_path / "outside_sentinel"
+            outside.mkdir()
+            sentinel_file = outside / "keep.txt"
+            sentinel_file.write_text("KEEP", encoding="utf-8")
+
+            run_root = td_path / "work_root"
+            run_root.mkdir()
+            yuv = run_root / "clip.yuv"
+            w, h, frames = 64, 64, 1
+            yuv.write_bytes(bytes([128]) * (w * h * 3 // 2))
+            cfg = run_root / "cfg.cfg"
+            cfg.write_text("QP : 32\n", encoding="utf-8")
+            manifest = run_root / "manifest.json"
+            manifest.write_text(
+                json.dumps({
+                    "quick_9f": [{
+                        "name": "../../outside_sentinel",
+                        "file": str(yuv),
+                        "width": w,
+                        "height": h,
+                        "fps": 30,
+                        "frames": frames,
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            recorded_cmd = []
+            dummy_enc = run_root / "EncApp"
+            dummy_enc.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            dummy_enc.chmod(0o755)
+            json_out = run_root / "out.json"
+
+            def fake_run_timed(cmd, cwd):
+                recorded_cmd.append([str(c) for c in cmd])
+                b_idx = cmd.index("-b") + 1
+                o_idx = cmd.index("-o") + 1
+                Path(cmd[b_idx]).write_bytes(b"\x00\x00\x00\x01\x26\x01")
+                if str(cmd[o_idx]):
+                    Path(cmd[o_idx]).write_bytes(yuv.read_bytes())
+                return 0.01, 1.0, ""
+
+            with mock.patch.object(bm, "run_timed", side_effect=fake_run_timed), \
+                 mock.patch.object(bm, "compute_psnr", return_value=(40.0, 41.0)), \
+                 mock.patch.object(bm, "compute_ssim", return_value=0.98), \
+                 mock.patch.object(sys, "argv", [
+                     "benchmark_edabk.py",
+                     "--manifest", str(manifest),
+                     "--set", "quick_9f",
+                     "--encoder", str(dummy_enc),
+                     "--cfg", str(cfg),
+                     "--modes", "fast",
+                     "--qps", "32",
+                     "--config-suffix", "/../../outside_sentinel",
+                     "--no-x265",
+                     "--no-verify-decode",
+                     "--json-out", str(json_out),
+                 ]):
+                rc = bm.main()
+
+            self.assertEqual(rc, 0)
+            self.assertTrue(sentinel_file.is_file())
+            self.assertEqual(sentinel_file.read_text(encoding="utf-8"), "KEEP")
+            # Warm-up + measured run both enforce -fs 0 right after -c.
+            self.assertEqual(len(recorded_cmd), 2)
+            for cmd in recorded_cmd:
+                c_idx = cmd.index("-c")
+                self.assertEqual(cmd[c_idx + 2], "-fs")
+                self.assertEqual(cmd[c_idx + 3], "0")
 
 
 if __name__ == "__main__":

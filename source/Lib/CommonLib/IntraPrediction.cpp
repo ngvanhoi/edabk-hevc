@@ -208,7 +208,7 @@ void angular(CPelBuf ref, PelBuf dst, Int bitDepth, ChannelType channelType, UIn
       if (deltaFract)
       {
         // Do linear filtering
-        const Pel *pRM=refMain+deltaInt+1;
+        const Pel *pRM = refMain + (deltaInt + 1);
         Int lastRefMainPel=*pRM++;
         for (Int x=0;x<width;pRM++,x++)
         {

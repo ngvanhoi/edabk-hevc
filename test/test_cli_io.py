@@ -501,6 +501,8 @@ def main() -> int:
             ("VAL-40", "Unsupported Level=garbage rejected", dict(extra=["--Level=garbage"], expect_rc_zero=False, expect_err_substr="Level")),
             ("VAL-41", "Out-of-range TMVPMode=9 rejected", dict(extra=["--TMVPMode=9"], expect_rc_zero=False, expect_err_substr="TMVPMode")),
             ("VAL-42", "ConformanceWindowMode=1 padding 32-bit overflow rejected cleanly", dict(w=2147483646, h=64, extra=["--ConformanceWindowMode=1"], expect_rc_zero=False, expect_err_substr="overflow")),
+            ("VAL-43", "Oversized width 32768x64 with Level=none rejected cleanly", dict(w=32768, h=64, extra=["--Level=none"], expect_rc_zero=False, expect_err_substr="maximum supported size")),
+            ("VAL-44", "Oversized 8192x8192 with Level=none rejected cleanly", dict(w=8192, h=8192, extra=["--Level=none"], expect_rc_zero=False, expect_err_substr="maximum supported size")),
         ]
         for cid, desc, kw in val_cases:
             extra = kw.pop("extra", [])
@@ -577,6 +579,14 @@ def main() -> int:
                 add_result("IO-16", "IO", "Read-only output skipped under root euid=0", True, "skip", "skipped")
         finally:
             ro_rec.chmod(0o644)
+
+        d17 = make_case_dir("IO-17")
+        empty_17 = d17 / "empty.yuv"
+        empty_17.write_bytes(b"")
+        run_std_case("IO-17", "IO", "Empty input preserves pre-existing -b and -o", [], expect_rc_zero=False, in_file=empty_17, pre_files={d17 / "str.bin": b"KEEP_BS_EMPTY", d17 / "rec.yuv": b"KEEP_REC_EMPTY"}, check_pre_preserved=True)
+
+        d18 = make_case_dir("IO-18")
+        run_std_case("IO-18", "IO", "Short 1-frame input with -f 2 preserves pre-existing -b and -o", [], expect_rc_zero=False, frames=2, in_file=yuv_64_1f, pre_files={d18 / "str.bin": b"KEEP_BS_SHORT", d18 / "rec.yuv": b"KEEP_REC_SHORT"}, check_pre_preserved=True)
 
         # 6. DIM (11)
         run_std_case("DIM-01", "DIM", "66x66 rejected when ConformanceWindowMode=0", ["--ConformanceWindowMode=0"], expect_rc_zero=False, w=66, h=66, in_file=yuv_66_1f)
@@ -760,6 +770,32 @@ def main() -> int:
         for qp in (21, 23, 29, 36, 38):
             run_std_case(f"FAST-LUT-{qp}", "FAST", f"Header LUT QP={qp}", ["--mode=fast"],
                          expect_rc_zero=True, qp=qp, in_file=yuv_64_1f, verify_hm=True)
+
+        # High-contrast chroma texture with QuadtreeTULog2MaxSize=3 exercises multi-TB chroma TransformSkip causality.
+        chroma_ts_buf = bytearray()
+        for y in range(64):
+            for x in range(64):
+                chroma_ts_buf.append((240 if ((x // 4) ^ (y // 4)) & 1 else 16))
+        for y in range(32):
+            for x in range(32):
+                edge = (x % 4 == 0) or (y % 4 == 0)
+                chroma_ts_buf.append(245 if edge else (20 + ((x * 11 + y * 7) & 0x3F)))
+        for y in range(32):
+            for x in range(32):
+                chroma_ts_buf.append(238 if ((x ^ y) & 1) else 18)
+        yuv_chroma_ts = fixtures_dir / "chroma_ts_64x64_1f.yuv"
+        yuv_chroma_ts.write_bytes(bytes(chroma_ts_buf))
+
+        for cid, desc, extra, qp_val in [
+            ("FAST-CHROMA-TS-01", "--mode=fast tuMax=3 TS=1 TS_Fast=0 QP=12 HM exact",
+             ["--mode=fast", "--QuadtreeTULog2MaxSize=3", "--TransformSkip=1", "--TransformSkipFast=0"], 12),
+            ("FAST-CHROMA-TS-02", "--mode=fast tuMax=3 TS=1 TS_Fast=0 QP=22 HM exact",
+             ["--mode=fast", "--QuadtreeTULog2MaxSize=3", "--TransformSkip=1", "--TransformSkipFast=0"], 22),
+            ("FAST-CHROMA-TS-03", "--mode=fast tuMax=3 TS=1 TS_Fast=1 QP=12 HM exact",
+             ["--mode=fast", "--QuadtreeTULog2MaxSize=3", "--TransformSkip=1", "--TransformSkipFast=1"], 12),
+        ]:
+            run_std_case(cid, "FAST", desc, extra, expect_rc_zero=True, w=64, h=64, qp=qp_val,
+                         in_file=yuv_chroma_ts, verify_hm=True)
 
         passed_count = sum(1 for r in results if r["passed"])
         failed = [r for r in results if not r["passed"]]

@@ -116,20 +116,27 @@ jobs:
       - name: Download & verify lossless full_90f clip
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          CLIP_NAME: ${{ matrix.clip.name }}
+          EXPECTED_SHA256: ${{ matrix.clip.sha256 }}
         run: |
+          if [[ ! "$RELEASE_TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "ERROR: invalid release_tag" >&2
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/datasets"
-          gh release download "${{ inputs.release_tag }}" \
-            --repo "${{ github.repository }}" \
-            --pattern "${{ matrix.clip.name }}.ffv1.mkv" \
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "${CLIP_NAME}.ffv1.mkv" \
             --dir "$RUNNER_TEMP/datasets"
           ffmpeg -y -hide_banner -loglevel error \
-            -i "$RUNNER_TEMP/datasets/${{ matrix.clip.name }}.ffv1.mkv" \
+            -i "$RUNNER_TEMP/datasets/${CLIP_NAME}.ffv1.mkv" \
             -f rawvideo -pix_fmt yuv420p \
-            "$RUNNER_TEMP/datasets/${{ matrix.clip.name }}.yuv"
-          rm -f "$RUNNER_TEMP/datasets/${{ matrix.clip.name }}.ffv1.mkv"
-          got_sha=$(sha256sum "$RUNNER_TEMP/datasets/${{ matrix.clip.name }}.yuv" | awk '{print $1}')
+            "$RUNNER_TEMP/datasets/${CLIP_NAME}.yuv"
+          rm -f "$RUNNER_TEMP/datasets/${CLIP_NAME}.ffv1.mkv"
+          got_sha=$(sha256sum "$RUNNER_TEMP/datasets/${CLIP_NAME}.yuv" | awk '{print $1}')
           echo "SHA256=${got_sha}"
-          test "$got_sha" = "${{ matrix.clip.sha256 }}"
+          test "$got_sha" = "$EXPECTED_SHA256"
 
       - name: Generate runner dataset manifest
         run: |
