@@ -626,26 +626,29 @@ void FlatEncCu::enforceCtuBinBudget(Picture&      pic,
   }
 
   const UInt     numComps              = getNumberValidComponents(pic.chromaFormat);
-  uint32_t       remainingResidualBins = kMaxIntraBinsPerCtu - headerBins;
-  uint64_t       remainingPels         = 0u;
-  for (uint16_t i = 0u; i < rootFrame.bestLeafCount; ++i)
+  const uint64_t availResidualBins     = static_cast<uint64_t>(kMaxIntraBinsPerCtu - headerBins);
+  uint32_t       remainingResidualBins = static_cast<uint32_t>(availResidualBins);
+  uint32_t       carriedSurplus        = 0u;
+  bool           anyActiveTb           = false;
+  for (uint16_t i = 0u; i < rootFrame.bestLeafCount && !anyActiveTb; ++i)
   {
     const CuLeaf&  leaf  = rootFrame.bestLeaves[i];
     const RQTNode* nodes = rootFrame.bestRqtPool + leaf.rqtStart;
-    for (uint16_t nIdx = 0u; nIdx < leaf.rqtCount; ++nIdx)
+    for (uint16_t nIdx = 0u; nIdx < leaf.rqtCount && !anyActiveTb; ++nIdx)
     {
       for (UInt c = 0u; c < numComps; ++c)
       {
         const TransformBlockSlot& slot = nodes[nIdx].tb[c];
         if (slot.present && slot.cbf)
         {
-          remainingPels += slot.tbSize.area();
+          anyActiveTb = true;
+          break;
         }
       }
     }
   }
 
-  if (remainingPels == 0u)
+  if (!anyActiveTb)
   {
     buildMinimalZeroFallbackCtu(pic, ctuRsAddr, slice, rootFrame);
     return;
@@ -698,12 +701,10 @@ void FlatEncCu::enforceCtuBinBudget(Picture&      pic,
 
         if (slot.cbf)
         {
-          const uint64_t tuPels   = slot.tbSize.area();
-          const uint32_t tuBudget = (remainingPels > 0u)
-                                      ? static_cast<uint32_t>((static_cast<uint64_t>(remainingResidualBins) * tuPels) /
-                                                              remainingPels)
-                                      : 0u;
-          remainingPels = (remainingPels >= tuPels) ? (remainingPels - tuPels) : 0u;
+          // Division-free quota over 6,144 max 4:2:0 CTU samples (43,690 * 6,144 <= 2^28) + surplus carry-over.
+          const uint64_t tuPels    = slot.tbSize.area();
+          const uint32_t baseQuota = static_cast<uint32_t>((availResidualBins * tuPels * 43690ull) >> 28);
+          const uint32_t tuBudget  = std::min<uint32_t>(remainingResidualBins, baseQuota + carriedSurplus);
 
           TUEntropyCodingParameters codingParams;
           uint32_t curBins = countActiveTbBins(slice, m_metaCu, node.lumaArea, comp, slot, coeffPtr, codingParams);
@@ -720,6 +721,7 @@ void FlatEncCu::enforceCtuBinBudget(Picture&      pic,
               slot.transformSkip = false;
             }
           }
+          carriedSurplus        = (tuBudget >= curBins) ? (tuBudget - curBins) : 0u;
           remainingResidualBins = (remainingResidualBins >= curBins) ? (remainingResidualBins - curBins) : 0u;
         }
 

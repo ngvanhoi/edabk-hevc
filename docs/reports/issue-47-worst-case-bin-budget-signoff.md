@@ -28,7 +28,7 @@ Luồng xử lý chạy duy nhất tại nút gốc `d == 0` của `FlatEncCu::c
 1. **Tier 1 (đường nhanh bình thường):** tính cận trên bảo thủ `estIntraBins = headerBins + residBins` (`headerBins` dùng cận cứng `85` node split + `part_mode` + `6 × numPUs` luma mode + `3` chroma mode + `countTransformTreeHeaderBins`; `residBins` dùng `countCoeffLevelsBins` + `tsEligible`). Nếu `<= 24,448` → thoát ngay (`0%` tác động video chuẩn).
 2. **Tier 2 (cắt tần số cao nhân quả + sửa SDH đơn điệu + tái tạo `inverseBlock`):**
    - Xóa metadata CTU trong `pic.pcs` (hàng 0 và cột 0 của `m_ctuRecCanvas` vẫn giữ nguyên biên trên/trái từ CTU lân cận).
-   - Duyệt lần lượt các leaf và RQT theo đúng thứ tự Z-order nhân quả (stack lặp cố định 32 phần tử). Phân bổ ngân sách động theo tỷ lệ diện tích TB còn lại (`remainingResidualBins * tuPels / remainingPels`).
+   - Duyệt lần lượt các leaf và RQT theo đúng thứ tự Z-order nhân quả (stack lặp cố định 32 phần tử). Phân bổ ngân sách **không phép chia nguyên động** theo hằng số `(availResidualBins * tuPels * 43690ull) >> 28` (`43,690 × 6,144 <= 2^28`, cộng dồn phần dư `carriedSurplus` từ TB trước), giữ trọn cam kết `0` phép chia nguyên động trên toàn bộ đường nóng `--mode=fast`.
    - Với TB có `curBins > tuBudget`, tìm nhị phân `keepCount` theo thứ tự scan ngược trên bộ đệm stack tĩnh. Sau mỗi phép cắt (nếu bật `signDataHiding`), gọi `repairSdhParityMonotonic()` trên từng CG `4×4` thỏa `lastNZ - firstNZ >= SBH_THRESHOLD`: nếu sai chẵn-lẻ `(cgAbsSum & 1) != firstSignBit`, giảm `1` đơn vị độ lớn ở hệ số cuối cùng có `|c| >= 2` trong `(firstNZ, lastNZ]`; nếu mọi hệ số trong đoạn đó đều `|c| == 1`, đặt `coeff[lastNZ] = 0`. Cách này giữ nguyên `firstNZ` và dấu, đảo chẵn-lẻ trong 1 bước duy nhất và đếm lại bin ngay để bảo đảm nằm trong `tuBudget`.
    - Mọi TB (cả bị cắt lẫn giữ nguyên, vì pixel tham chiếu từ TB trước có thể đã thay đổi) đều chạy `reconstructTuFromCoeffs()` (`predictIntra` + `inverseBlock` / `zeroTuBlock`), ghi đồng bộ vào **cả** `m_bestRec[0]` (đầu vào Stage 2 DBF) **và** `m_ctuRecCanvas` (reference cho TB/CU kế tiếp), rồi công bố leaf vào `pic.pcs`.
 3. **Tier 3 (backstop cứng `CBF = 0` tối thiểu):** chỉ chạy nếu sau Tier 2 vẫn vượt `kMaxIntraBinsPerCtu` (hoặc `headerBins >= kMaxIntraBinsPerCtu`). Dựng cây chia nhỏ tối thiểu khớp đúng biên ảnh (`SIZE_2Nx2N`, `DC_IDX`, `DM_CHROMA_IDX`, toàn bộ `CBF = 0`), tái tạo từ prediction thuần và ghi đồng bộ cả hai buffer trước khi vào DBF/SAO.
@@ -58,7 +58,7 @@ Ngoài ra, `CliIoRegression` (`204/204` ca) **PASS 100%** trên cả 3 cấu hì
 Chi tiết đại diện trên `64×64` (`QP = 0..51`): `QP=0` `23,981` (`ctx=4,947`, `ep=19,033`, `2,659 B`), `QP=10` `23,891` (`2,570 B`), `QP=22` `24,467` (`2,614 B`), `QP=32` `24,466` (`2,730 B`), `QP=37` `19,952` (`2,335 B`), `QP=45` `12,515` (`1,363 B`), `QP=51` `3,540` (`370 B`).
 Chỉ số `TU` trên `1920×1080 2x1-lf0-s3 QP=0`: `maxTU = 1,888` (`avgTU = 1,868.27`), trên `3840×2160 2x1-lf0-s3 QP=0`: `maxTU = 1,888` (`avgTU = 1,871.81`, `avgRDOQ = 1,871.81`, `maxSATD = 167,488`) — giữ nguyên tuyệt đối cận `<= 2,016` và xác nhận `0` cuộc gọi `forwardBlockFixedPoint` phụ.
 
-*(Biên dự phòng `SAO + trm` thực tế chỉ tốn tối đa `~29` bins trên tổng `128` bins `kSaoHeaderHeadroomBins`, giữ cực đại tổng thực tế ở `24,477 <= 24,576`.)*
+*(Biên dự phòng `SAO + trm` theo chuẩn HEVC tối đa `119 <= 128` bins `kSaoHeaderHeadroomBins`, thực tế ghi nhận `<= 29` bins. Sau khi khử phép chia động cuối cùng trong Tier 2 bằng hằng số `43690 >> 28 + carriedSurplus`, lượt tái kiểm chứng `18/18` ca `stats` + `build-asan` — gồm `64×64 QP ∈ {0,4,16,22,32,51}`, `192×120 QP ∈ {0,4}`, `1920×1080 2x1-lf0-s3 QP ∈ {0,22}` — đều PASS 100% HM 20.0 byte-exact với `64×64 QP=0: 23,671` bins / `2,630 B`, `QP=16: 24,469` bins, `192×120 QP=0/4: 23,655/23,678` bins, `1080p S3 QP=0/22: 23,733/24,473` bins, `maxBytes = 2,728 B`.)*
 
 ## 5. Kết quả `4k_evaluation` (`3840×2160`, 2,040 CTU gồm hàng biên `64×48`)
 
@@ -101,4 +101,4 @@ Với `2` nhân Tile ở `250 MHz` (`4,085 chu kỳ/CTU/nhân`):
 | Audit tĩnh `float`/`double` | **PASS** | `0` `float`/`double` trong các tệp đường nóng đã sửa |
 | Audit `NFR-04.3` | **PASS** | `0` đường dẫn tuyệt đối cá nhân trong mã nguồn và tài liệu |
 
-*Sẵn sàng gắn tag `gen2.2-tq-opt` sau khi người dùng duyệt & merge PR `#47` để mở lại bàn giao `#15`, `#17`, `#18` cho `@nbaduc311`.*
+*Sẵn sàng gắn tag `gen2.2-tq-opt` sau khi người dùng duyệt & merge PR `#51` (`Closes #47`) để mở lại bàn giao `#15`, `#17`, `#18` cho `@nbaduc311`.*
