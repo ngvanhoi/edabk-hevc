@@ -109,14 +109,15 @@ Distortion RdCost::calcHad2x2(const Pel* piOrg, const Pel* piCur, Int iStrideOrg
 Distortion RdCost::calcHad4x4(const Pel* piOrg, const Pel* piCur, Int iStrideOrg, Int iStrideCur)
 {
   TCoeff diff[16], m[16], d[16];
-  for (Int k = 0; k < 16; k += 4)
+  for (Int r = 0; r < 4; ++r)
   {
-    diff[k + 0] = piOrg[0] - piCur[0];
-    diff[k + 1] = piOrg[1] - piCur[1];
-    diff[k + 2] = piOrg[2] - piCur[2];
-    diff[k + 3] = piOrg[3] - piCur[3];
-    piOrg += iStrideOrg;
-    piCur += iStrideCur;
+    const Int  k   = r * 4;
+    const Pel* org = piOrg + static_cast<ptrdiff_t>(r) * iStrideOrg;
+    const Pel* cur = piCur + static_cast<ptrdiff_t>(r) * iStrideCur;
+    diff[k + 0]    = org[0] - cur[0];
+    diff[k + 1]    = org[1] - cur[1];
+    diff[k + 2]    = org[2] - cur[2];
+    diff[k + 3]    = org[3] - cur[3];
   }
 
   m[0]  = diff[0] + diff[12];
@@ -198,14 +199,15 @@ Distortion RdCost::calcHad4x4(const Pel* piOrg, const Pel* piCur, Int iStrideOrg
 Distortion RdCost::calcHad8x8(const Pel* piOrg, const Pel* piCur, Int iStrideOrg, Int iStrideCur)
 {
   TCoeff diff[64], m1[8][8], m2[8][8], m3[8][8];
-  for (Int k = 0; k < 64; k += 8)
+  for (Int r = 0; r < 8; ++r)
   {
+    const Int  k   = r * 8;
+    const Pel* org = piOrg + static_cast<ptrdiff_t>(r) * iStrideOrg;
+    const Pel* cur = piCur + static_cast<ptrdiff_t>(r) * iStrideCur;
     for (Int c = 0; c < 8; ++c)
     {
-      diff[k + c] = piOrg[c] - piCur[c];
+      diff[k + c] = org[c] - cur[c];
     }
-    piOrg += iStrideOrg;
-    piCur += iStrideCur;
   }
 
   for (Int j = 0; j < 8; ++j)
@@ -286,8 +288,6 @@ Distortion RdCost::calcHad(Int bitDepth, CPelBuf org, CPelBuf cur)
   assert(org.width == cur.width && org.height == cur.height);
   const uint32_t width     = org.width;
   const uint32_t height    = org.height;
-  const Pel*     pi0       = org.buf;
-  const Pel*     pi1       = cur.buf;
   const Int      iStride0  = static_cast<Int>(org.stride);
   const Int      iStride1  = static_cast<Int>(cur.stride);
   Distortion     uiSum     = 0;
@@ -296,24 +296,24 @@ Distortion RdCost::calcHad(Int bitDepth, CPelBuf org, CPelBuf cur)
   {
     for (uint32_t y = 0; y < height; y += 8)
     {
+      const Pel* row0 = org.buf + static_cast<ptrdiff_t>(y) * iStride0;
+      const Pel* row1 = cur.buf + static_cast<ptrdiff_t>(y) * iStride1;
       for (uint32_t x = 0; x < width; x += 8)
       {
-        uiSum += calcHad8x8(&pi0[x], &pi1[x], iStride0, iStride1);
+        uiSum += calcHad8x8(&row0[x], &row1[x], iStride0, iStride1);
       }
-      pi0 += iStride0 * 8;
-      pi1 += iStride1 * 8;
     }
   }
   else if ((width % 4 == 0) && (height % 4 == 0))
   {
     for (uint32_t y = 0; y < height; y += 4)
     {
+      const Pel* row0 = org.buf + static_cast<ptrdiff_t>(y) * iStride0;
+      const Pel* row1 = cur.buf + static_cast<ptrdiff_t>(y) * iStride1;
       for (uint32_t x = 0; x < width; x += 4)
       {
-        uiSum += calcHad4x4(&pi0[x], &pi1[x], iStride0, iStride1);
+        uiSum += calcHad4x4(&row0[x], &row1[x], iStride0, iStride1);
       }
-      pi0 += iStride0 * 4;
-      pi1 += iStride1 * 4;
     }
   }
   else
@@ -321,12 +321,12 @@ Distortion RdCost::calcHad(Int bitDepth, CPelBuf org, CPelBuf cur)
     assert((width % 2 == 0) && (height % 2 == 0));
     for (uint32_t y = 0; y < height; y += 2)
     {
+      const Pel* row0 = org.buf + static_cast<ptrdiff_t>(y) * iStride0;
+      const Pel* row1 = cur.buf + static_cast<ptrdiff_t>(y) * iStride1;
       for (uint32_t x = 0; x < width; x += 2)
       {
-        uiSum += calcHad2x2(&pi0[x], &pi1[x], iStride0, iStride1);
+        uiSum += calcHad2x2(&row0[x], &row1[x], iStride0, iStride1);
       }
-      pi0 += iStride0 * 2;
-      pi1 += iStride1 * 2;
     }
   }
 

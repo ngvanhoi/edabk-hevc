@@ -10,10 +10,12 @@
 #include "EncoderLib/NALWriter.h"
 #include "YuvIO.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <system_error>
 #include <vector>
 
@@ -178,6 +180,34 @@ int main(int argc, char* argv[])
     return 1;
   }
 
+  {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(opts.inputFile, ec) && !ec)
+    {
+      const uint64_t fileSize   = std::filesystem::file_size(opts.inputFile, ec);
+      const uint64_t yBytes     = static_cast<uint64_t>(opts.inputWidth) * static_cast<uint64_t>(opts.inputHeight);
+      const uint64_t uvBytes    = static_cast<uint64_t>(opts.inputWidth / 2) * static_cast<uint64_t>(opts.inputHeight / 2);
+      const uint64_t frameBytes = yBytes + 2u * uvBytes;
+      const uint64_t totalF     = static_cast<uint64_t>(opts.frameSkip) + static_cast<uint64_t>(opts.enc.framesToBeEncoded);
+      const bool     tooShort   = ec || frameBytes == 0u ||
+                                  totalF > (std::numeric_limits<uint64_t>::max() / frameBytes) ||
+                                  (totalF * frameBytes) > fileSize;
+      if (tooShort)
+      {
+        std::cerr << "Error: input YUV '" << opts.inputFile << "' is shorter than requested frames\n";
+        encoder.destroy();
+        return 1;
+      }
+    }
+  }
+
+  if (!reader.readNextFrame())
+  {
+    std::cerr << "Error: unexpected EOF reading frame POC 0\n";
+    encoder.destroy();
+    return 1;
+  }
+
   YuvFrameWriter reconWriter;
   if (writeRecon && !reconWriter.open(opts.reconFile, opts.inputWidth, opts.inputHeight))
   {
@@ -200,7 +230,7 @@ int main(int argc, char* argv[])
 
   for (Int poc = 0; poc < opts.enc.framesToBeEncoded; ++poc)
   {
-    if (!reader.readNextFrame())
+    if (poc > 0 && !reader.readNextFrame())
     {
       std::cerr << "Error: unexpected EOF reading frame POC " << poc << "\n";
       encoder.destroy();

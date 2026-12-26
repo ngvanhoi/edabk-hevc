@@ -198,8 +198,6 @@ void accumulatePostDbfStatsCtu(ComponentID                                      
   outStats.reset();
   for (Int typeIdx = 0; typeIdx < NUM_SAO_NEW_TYPES; ++typeIdx)
   {
-    const Pel* srcLine = srcLine0;
-    const Pel* orgLine = orgLine0;
     const Int  sR      = deferRight ? skipLinesR[typeIdx] : 1;
     const Int  sB      = deferBelow ? skipLinesB[typeIdx] : 1;
 
@@ -214,7 +212,9 @@ void accumulatePostDbfStatsCtu(ComponentID                                      
       const Int endY    = deferBelow ? (height - sB) : height;
       for (Int y = 0; y < endY; ++y)
       {
-        SChar signLeft = static_cast<SChar>(saoStatSgn(srcLine[startX] - srcLine[startX - 1]));
+        const Pel* srcLine  = srcLine0 + static_cast<ptrdiff_t>(y) * srcStride;
+        const Pel* orgLine  = orgLine0 + static_cast<ptrdiff_t>(y) * orgStride;
+        SChar      signLeft = static_cast<SChar>(saoStatSgn(srcLine[startX] - srcLine[startX - 1]));
         for (Int x = startX; x < endX; ++x)
         {
           const SChar signRight = static_cast<SChar>(saoStatSgn(srcLine[x] - srcLine[x + 1]));
@@ -222,8 +222,6 @@ void accumulatePostDbfStatsCtu(ComponentID                                      
           signLeft              = static_cast<SChar>(-signRight);
           accumStreamingEoSample(eoDiff, eoCount, edgeType, orgLine[x] - srcLine[x]);
         }
-        srcLine += srcStride;
-        orgLine += orgStride;
       }
       break;
     }
@@ -235,28 +233,27 @@ void accumulatePostDbfStatsCtu(ComponentID                                      
       const Int endX    = deferRight ? (width - sR) : width;
       const Int startY  = avail.above ? 0 : 1;
       const Int endY    = deferBelow ? (height - sB) : (avail.below ? height : (height - 1));
-      if (!avail.above)
+      if (startY < endY)
       {
-        srcLine += srcStride;
-        orgLine += orgStride;
-      }
-      const Pel* srcAbove = srcLine - srcStride;
-      for (Int x = startX; x < endX; ++x)
-      {
-        signUpLine[static_cast<size_t>(x)] = static_cast<SChar>(saoStatSgn(srcLine[x] - srcAbove[x]));
-      }
-      for (Int y = startY; y < endY; ++y)
-      {
-        const Pel* srcBelow = srcLine + srcStride;
+        const Pel* srcStart = srcLine0 + static_cast<ptrdiff_t>(startY) * srcStride;
+        const Pel* srcAbove = srcLine0 + static_cast<ptrdiff_t>(startY - 1) * srcStride;
         for (Int x = startX; x < endX; ++x)
         {
-          const SChar signDown = static_cast<SChar>(saoStatSgn(srcLine[x] - srcBelow[x]));
-          const Int   edgeType = signDown + signUpLine[static_cast<size_t>(x)];
-          signUpLine[static_cast<size_t>(x)] = static_cast<SChar>(-signDown);
-          accumStreamingEoSample(eoDiff, eoCount, edgeType, orgLine[x] - srcLine[x]);
+          signUpLine[static_cast<size_t>(x)] = static_cast<SChar>(saoStatSgn(srcStart[x] - srcAbove[x]));
         }
-        srcLine += srcStride;
-        orgLine += orgStride;
+        for (Int y = startY; y < endY; ++y)
+        {
+          const Pel* srcLine  = srcLine0 + static_cast<ptrdiff_t>(y) * srcStride;
+          const Pel* orgLine  = orgLine0 + static_cast<ptrdiff_t>(y) * orgStride;
+          const Pel* srcBelow = srcLine0 + static_cast<ptrdiff_t>(y + 1) * srcStride;
+          for (Int x = startX; x < endX; ++x)
+          {
+            const SChar signDown = static_cast<SChar>(saoStatSgn(srcLine[x] - srcBelow[x]));
+            const Int   edgeType = signDown + signUpLine[static_cast<size_t>(x)];
+            signUpLine[static_cast<size_t>(x)] = static_cast<SChar>(-signDown);
+            accumStreamingEoSample(eoDiff, eoCount, edgeType, orgLine[x] - srcLine[x]);
+          }
+        }
       }
       break;
     }
@@ -268,24 +265,30 @@ void accumulatePostDbfStatsCtu(ComponentID                                      
       const Int endX    = deferRight ? (width - sR) : (avail.right ? width : (width - 1));
       const Int endY    = deferBelow ? (height - sB) : (avail.below ? height : (height - 1));
 
-      const Pel* srcBelow = srcLine + srcStride;
-      for (Int x = startX; x < endX + 1; ++x)
+      const Int firstLineStartX = avail.aboveLeft ? 0 : 1;
+      const Int firstLineEndX   = avail.above ? endX : 1;
+      if ((firstLineStartX < firstLineEndX) || (endY > 1))
       {
-        signUpLine[static_cast<size_t>(x)] = static_cast<SChar>(saoStatSgn(srcBelow[x] - srcLine[x - 1]));
+        const Pel* srcBelow0 = srcLine0 + srcStride;
+        for (Int x = startX; x < endX + 1; ++x)
+        {
+          signUpLine[static_cast<size_t>(x)] = static_cast<SChar>(saoStatSgn(srcBelow0[x] - srcLine0[x - 1]));
+        }
       }
-      const Pel* srcAbove        = srcLine - srcStride;
-      const Int  firstLineStartX = avail.aboveLeft ? 0 : 1;
-      const Int  firstLineEndX   = avail.above ? endX : 1;
-      for (Int x = firstLineStartX; x < firstLineEndX; ++x)
+      if (firstLineStartX < firstLineEndX)
       {
-        const Int edgeType = saoStatSgn(srcLine[x] - srcAbove[x - 1]) - signUpLine[static_cast<size_t>(x + 1)];
-        accumStreamingEoSample(eoDiff, eoCount, edgeType, orgLine[x] - srcLine[x]);
+        const Pel* srcAbove = srcLine0 - srcStride;
+        for (Int x = firstLineStartX; x < firstLineEndX; ++x)
+        {
+          const Int edgeType = saoStatSgn(srcLine0[x] - srcAbove[x - 1]) - signUpLine[static_cast<size_t>(x + 1)];
+          accumStreamingEoSample(eoDiff, eoCount, edgeType, orgLine0[x] - srcLine0[x]);
+        }
       }
-      srcLine += srcStride;
-      orgLine += orgStride;
       for (Int y = 1; y < endY; ++y)
       {
-        srcBelow = srcLine + srcStride;
+        const Pel* srcLine  = srcLine0 + static_cast<ptrdiff_t>(y) * srcStride;
+        const Pel* orgLine  = orgLine0 + static_cast<ptrdiff_t>(y) * orgStride;
+        const Pel* srcBelow = srcLine0 + static_cast<ptrdiff_t>(y + 1) * srcStride;
         for (Int x = startX; x < endX; ++x)
         {
           const SChar signDown = static_cast<SChar>(saoStatSgn(srcLine[x] - srcBelow[x + 1]));
@@ -296,8 +299,6 @@ void accumulatePostDbfStatsCtu(ComponentID                                      
         signDownLine[static_cast<size_t>(startX)] =
           static_cast<SChar>(saoStatSgn(srcBelow[startX] - srcLine[startX - 1]));
         std::swap(signUpLine, signDownLine);
-        srcLine += srcStride;
-        orgLine += orgStride;
       }
       break;
     }
@@ -310,24 +311,30 @@ void accumulatePostDbfStatsCtu(ComponentID                                      
       const Int endX    = deferRight ? (width - sR) : (avail.right ? width : (width - 1));
       const Int endY    = deferBelow ? (height - sB) : (avail.below ? height : (height - 1));
 
-      const Pel* srcBelow = srcLine + srcStride;
-      for (Int x = startX - 1; x < endX; ++x)
+      const Int firstLineStartX = avail.above ? startX : endX;
+      const Int firstLineEndX   = (!deferRight && avail.aboveRight) ? width : endX;
+      if ((firstLineStartX < firstLineEndX) || (endY > 1))
       {
-        upPtr[x] = static_cast<SChar>(saoStatSgn(srcBelow[x] - srcLine[x + 1]));
+        const Pel* srcBelow0 = srcLine0 + srcStride;
+        for (Int x = startX - 1; x < endX; ++x)
+        {
+          upPtr[x] = static_cast<SChar>(saoStatSgn(srcBelow0[x] - srcLine0[x + 1]));
+        }
       }
-      const Pel* srcAbove        = srcLine - srcStride;
-      const Int  firstLineStartX = avail.above ? startX : endX;
-      const Int  firstLineEndX   = (!deferRight && avail.aboveRight) ? width : endX;
-      for (Int x = firstLineStartX; x < firstLineEndX; ++x)
+      if (firstLineStartX < firstLineEndX)
       {
-        const Int edgeType = saoStatSgn(srcLine[x] - srcAbove[x + 1]) - upPtr[x - 1];
-        accumStreamingEoSample(eoDiff, eoCount, edgeType, orgLine[x] - srcLine[x]);
+        const Pel* srcAbove = srcLine0 - srcStride;
+        for (Int x = firstLineStartX; x < firstLineEndX; ++x)
+        {
+          const Int edgeType = saoStatSgn(srcLine0[x] - srcAbove[x + 1]) - upPtr[x - 1];
+          accumStreamingEoSample(eoDiff, eoCount, edgeType, orgLine0[x] - srcLine0[x]);
+        }
       }
-      srcLine += srcStride;
-      orgLine += orgStride;
       for (Int y = 1; y < endY; ++y)
       {
-        srcBelow = srcLine + srcStride;
+        const Pel* srcLine  = srcLine0 + static_cast<ptrdiff_t>(y) * srcStride;
+        const Pel* orgLine  = orgLine0 + static_cast<ptrdiff_t>(y) * orgStride;
+        const Pel* srcBelow = srcLine0 + static_cast<ptrdiff_t>(y + 1) * srcStride;
         for (Int x = startX; x < endX; ++x)
         {
           const SChar signDown = static_cast<SChar>(saoStatSgn(srcLine[x] - srcBelow[x - 1]));
@@ -336,8 +343,6 @@ void accumulatePostDbfStatsCtu(ComponentID                                      
           upPtr[x - 1] = static_cast<SChar>(-signDown);
         }
         upPtr[endX - 1] = static_cast<SChar>(saoStatSgn(srcBelow[endX - 1] - srcLine[endX]));
-        srcLine += srcStride;
-        orgLine += orgStride;
       }
       break;
     }
@@ -350,14 +355,14 @@ void accumulatePostDbfStatsCtu(ComponentID                                      
       const Int shiftBits = channelBitDepth - NUM_SAO_BO_CLASSES_LOG2;
       for (Int y = 0; y < endY; ++y)
       {
+        const Pel* srcLine = srcLine0 + static_cast<ptrdiff_t>(y) * srcStride;
+        const Pel* orgLine = orgLine0 + static_cast<ptrdiff_t>(y) * orgStride;
         for (Int x = 0; x < endX; ++x)
         {
           const Int bandIdx = srcLine[x] >> shiftBits;
           diff[bandIdx]    += static_cast<int32_t>(orgLine[x] - srcLine[x]);
           count[bandIdx]    = static_cast<uint16_t>(count[bandIdx] + 1u);
         }
-        srcLine += srcStride;
-        orgLine += orgStride;
       }
       break;
     }

@@ -424,6 +424,14 @@ bool validateEncCfg(const EncCfg& cfg, std::string& errMsg)
     errMsg = "SourceWidth and SourceHeight must be even for 4:2:0 chroma format";
     return false;
   }
+  constexpr Int    kMaxSupportedDim         = 16384;
+  constexpr UInt64 kMaxSupportedLumaSamples = 35651584ull;
+  if (cfg.sourceWidth > kMaxSupportedDim || cfg.sourceHeight > kMaxSupportedDim
+      || static_cast<UInt64>(cfg.sourceWidth) * static_cast<UInt64>(cfg.sourceHeight) > kMaxSupportedLumaSamples)
+  {
+    errMsg = "Picture dimensions exceed maximum supported size (16384 max dim, 35651584 max luma samples)";
+    return false;
+  }
   if (cfg.confWinLeft < 0 || cfg.confWinRight < 0 || cfg.confWinTop < 0 || cfg.confWinBottom < 0
       || (cfg.confWinLeft & 1) != 0 || (cfg.confWinRight & 1) != 0
       || (cfg.confWinTop & 1) != 0 || (cfg.confWinBottom & 1) != 0)

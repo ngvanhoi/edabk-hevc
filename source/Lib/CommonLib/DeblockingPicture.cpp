@@ -48,7 +48,7 @@ void filterLeaf(const std::array<PelBuf, MAX_NUM_COMPONENT>& rec,
     if (line == 0) continue;
     for (bool chroma : {false, true})
     {
-      if (chroma && (line % (2 * kDeblockGridLuma) != 0)) continue;
+      if (chroma && (chromaFormat == CHROMA_400 || (line % (2 * kDeblockGridLuma) != 0))) continue;
       for (UInt pos = 0; pos < cu.lumaArea.width; pos += 4)
       {
         if (!boundary[edge / 4][pos / 4]) continue;

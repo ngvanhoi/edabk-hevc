@@ -973,7 +973,9 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
     targetRecSubBuf(pic, compID, lumaToComponent420(m_trialCu.lumaArea, compID)).copyFrom(savedView);
   }
 
-  // Winner-only TransformSkip 4x4 check for chroma (only when a Luma 4x4 child chose TS and chroma DCT CBF != 0).
+  // Winner-only TransformSkip 4x4 check for chroma. If an earlier chroma TB in this CU switches to TS,
+  // re-encode subsequent TBs of that component causally against the updated reconstruction.
+  bool anyPriorChanged[2] = { false, false };
   for (size_t nodeIdx = 0; nodeIdx < numNodes; ++nodeIdx)
   {
     RQTNode& node = m_trialCu.rqt.nodes[nodeIdx];
@@ -1005,7 +1007,7 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
         checkTransformSkip &= (nbLumaSkip > 0);
       }
     }
-    if (!checkTransformSkip)
+    if (!checkTransformSkip && !anyPriorChanged[0] && !anyPriorChanged[1])
     {
       continue;
     }
@@ -1025,19 +1027,37 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
     for (UInt ch = COMPONENT_Cb; ch < numComps; ++ch)
     {
       const ComponentID   compID = ComponentID(ch);
+      const UInt          idx    = ch - COMPONENT_Cb;
       TransformBlockSlot& slot   = node.tb[compID];
-      if (!slot.cbf)
-      {
-        continue;
-      }
 
       TCoeff* const candCoeff = m_trialCoeffs.data(compID) + slot.coeffOffset;
       const CPelBuf origBlk   = m_ctuOrig.subPlaneBuf(compID, ctuOrigLumaArea);
       PelBuf        recoBlk   = rec.subPlaneBuf(compID, relLumaArea);
       const Int     qpOff     = slice.pps.chromaQpOffset[compID];
 
-      const Distortion dctDist = FixedPointRdCost::calcWeightedSse(
-        bitDepth, recoBlk, origBlk, compID, m_trialCu.qp, qpOff, pic.chromaFormat);
+      Distortion dctDist = 0;
+      if (anyPriorChanged[idx])
+      {
+        const Distortion staleDist = FixedPointRdCost::calcWeightedSse(
+          bitDepth, recoBlk, origBlk, compID, m_trialCu.qp, qpOff, pic.chromaFormat);
+        bool dctCbf = false;
+        intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, false,
+                           origBlk, recoBlk, candCoeff, dctCbf, dctDist, 0, m_searchQuantOp);
+        slot.cbf           = dctCbf;
+        slot.transformSkip = false;
+        bestDist           = bestDist - staleDist + dctDist;
+      }
+
+      if (!checkTransformSkip || !slot.cbf)
+      {
+        continue;
+      }
+
+      if (!anyPriorChanged[idx])
+      {
+        dctDist = FixedPointRdCost::calcWeightedSse(
+          bitDepth, recoBlk, origBlk, compID, m_trialCu.qp, qpOff, pic.chromaFormat);
+      }
       const uint32_t dctFracBits = StaticRateEstimator::estimateIntraChromaBlockFracBits(
         m_rateTable, m_trialCu, compID, true, false,
         CCoeffBuf(candCoeff, static_cast<ptrdiff_t>(chromaSize.width), chromaSize), slice);
@@ -1061,8 +1081,9 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
         const uint64_t tsCost = FixedPointRdCost::calcRdCostFracBitsQ16(tsFracBits, tsDist, m_trialCu.qp);
         if (tsCost < dctCost)
         {
-          keepTs   = true;
-          bestDist = bestDist - dctDist + tsDist;
+          keepTs               = true;
+          anyPriorChanged[idx] = true;
+          bestDist             = bestDist - dctDist + tsDist;
         }
       }
 

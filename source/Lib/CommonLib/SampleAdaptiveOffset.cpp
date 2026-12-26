@@ -502,8 +502,8 @@ void SampleAdaptiveOffset::offsetSubBlock(Int                     channelBitDept
     const Int  gy     = ctuCompArea.y + ly;
     const Int  wy     = ly + winOffsetY;
     const Pel* srcRow = srcWindow.buf + static_cast<ptrdiff_t>(wy) * srcWindow.stride + winOffsetX;
-    const Pel* srcAbv = srcRow - srcWindow.stride;
-    const Pel* srcBlw = srcRow + srcWindow.stride;
+    const Pel* srcAbv = (wy > 0) ? (srcRow - srcWindow.stride) : nullptr;
+    const Pel* srcBlw = (wy + 1 < static_cast<Int>(srcWindow.height)) ? (srcRow + srcWindow.stride) : nullptr;
     Pel*       dstRow = dstPlane.row(static_cast<uint32_t>(gy)) + ctuCompArea.x;
 
     for (Int lx = relX0; lx < relX1; ++lx)
@@ -525,6 +525,7 @@ void SampleAdaptiveOffset::offsetSubBlock(Int                     channelBitDept
       case SAO_TYPE_EO_90:
         if (ly >= startY && ly < endY)
         {
+          assert(srcAbv != nullptr && srcBlw != nullptr);
           const Int edgeType = saoSgn(curPel - srcAbv[lx]) + saoSgn(curPel - srcBlw[lx]);
           delta              = offset[2 + edgeType];
           apply              = true;
@@ -550,6 +551,7 @@ void SampleAdaptiveOffset::offsetSubBlock(Int                     channelBitDept
         }
         if (apply)
         {
+          assert(srcAbv != nullptr && srcBlw != nullptr);
           const Int edgeType = saoSgn(curPel - srcAbv[lx - 1]) + saoSgn(curPel - srcBlw[lx + 1]);
           delta              = offset[2 + edgeType];
         }
@@ -575,6 +577,7 @@ void SampleAdaptiveOffset::offsetSubBlock(Int                     channelBitDept
         }
         if (apply)
         {
+          assert(srcAbv != nullptr && srcBlw != nullptr);
           const Int edgeType = saoSgn(curPel - srcAbv[lx + 1]) + saoSgn(curPel - srcBlw[lx - 1]);
           delta              = offset[2 + edgeType];
         }

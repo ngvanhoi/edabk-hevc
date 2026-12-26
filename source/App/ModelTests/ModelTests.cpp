@@ -9,6 +9,7 @@
 #include "CommonLib/ChromaFormat.h"
 #include "CommonLib/ContextModelling.h"
 #include "CommonLib/Contexts.h"
+#include "CommonLib/DeblockingFilter.h"
 #include "CommonLib/ParameterSets.h"
 #include "CommonLib/Picture.h"
 #include "CommonLib/PictureCodingStructure.h"
@@ -18,6 +19,7 @@
 #include "CommonLib/Rom.h"
 #include "CommonLib/SampleAdaptiveOffset.h"
 #include "CommonLib/Slice.h"
+#include "CommonLib/Transform.h"
 #include "CommonLib/TrQuant.h"
 #include "CommonLib/FixedPointQuant.h"
 #include "CommonLib/UnitTools.h"
@@ -43,6 +45,7 @@
 #include <limits>
 #include <new>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -4273,6 +4276,143 @@ void testIssue47WorstCaseBinByteSafetyValve()
   }
 }
 
+void testHardeningBoundsChroma400AndChromaTsCausality()
+{
+  // 1. Transform entry-point geometry validation rejects unsupported sizes before copying.
+  for (UInt badDim : { 0u, 6u, 64u })
+  {
+    const UInt safeDim = (badDim == 0u) ? 4u : badDim;
+    std::vector<Pel>    res(safeDim * safeDim, 0);
+    std::vector<TCoeff> coeff(safeDim * safeDim, 0);
+    bool                fwdThrew = false;
+    bool                invThrew = false;
+    try
+    {
+      forwardTransform2D(8, false,
+                         CPelBuf(res.data(), static_cast<ptrdiff_t>(badDim), badDim, badDim),
+                         CoeffBuf(coeff.data(), static_cast<ptrdiff_t>(badDim), badDim, badDim),
+                         15);
+    }
+    catch (const std::invalid_argument&)
+    {
+      fwdThrew = true;
+    }
+    try
+    {
+      inverseTransform2D(8, false,
+                         CCoeffBuf(coeff.data(), static_cast<ptrdiff_t>(badDim), badDim, badDim),
+                         PelBuf(res.data(), static_cast<ptrdiff_t>(badDim), badDim, badDim),
+                         15);
+    }
+    catch (const std::invalid_argument&)
+    {
+      invThrew = true;
+    }
+    TEST_CHECK(fwdThrew && invThrew);
+  }
+
+  // 2. Deblocking filter skips chroma cleanly on CHROMA_400 pictures (Cb/Cr planes null).
+  {
+    SequenceParams sps;
+    sps.picWidth     = 64;
+    sps.picHeight    = 64;
+    sps.ctuWidth     = 64;
+    sps.ctuHeight    = 64;
+    sps.chromaFormat = CHROMA_400;
+    PictureParams pps;
+    Picture       pic;
+    pic.create(sps, pps);
+    TEST_CHECK(pic.recPlanes[COMPONENT_Cb].view().buf == nullptr);
+    TEST_CHECK(pic.recPlanes[COMPONENT_Cr].view().buf == nullptr);
+
+    CodingUnit cu;
+    cu.cuId                = pic.pcs.computeCuId(0u, Position(0, 0));
+    cu.ctuRsAddr           = 0u;
+    cu.sliceStartCtuTsAddr = 0u;
+    cu.tileIdx             = 0u;
+    cu.lumaArea            = Area(0, 0, 64, 64);
+    cu.cuDepth             = 0u;
+    cu.partSize            = SIZE_2Nx2N;
+    cu.qp                  = 32;
+    cu.numPUs              = 1u;
+    cu.pus[0].lumaArea     = Area(0, 0, 64, 64);
+    RQTNode root;
+    root.lumaArea = Area(0, 0, 64, 64);
+    root.isSplit  = false;
+    cu.rqt.nodes.push_back(root);
+    pic.pcs.publishCuLeaf(cu);
+    deblockIntraPicture(pic);
+  }
+
+  // 3. Level=none still enforces maximum supported picture dimensions.
+  {
+    EncCfg cfg;
+    cfg.level             = "none";
+    cfg.framesToBeEncoded = 1;
+    cfg.frameRate         = 30;
+    cfg.sourceWidth       = 32768;
+    cfg.sourceHeight      = 64;
+    EncLib      enc;
+    std::string errMsg;
+    TEST_CHECK(!enc.init(cfg, &errMsg) && !errMsg.empty());
+
+    cfg.sourceWidth  = 8192;
+    cfg.sourceHeight = 8192;
+    errMsg.clear();
+    TEST_CHECK(!enc.init(cfg, &errMsg) && !errMsg.empty());
+  }
+
+  // 4. Multi-TB chroma TransformSkip (tuMax=3, TransformSkip=1, TransformSkipFast=0) encodes cleanly.
+  {
+    const Int        w = 64, h = 64;
+    std::vector<Pel> y(static_cast<size_t>(w * h));
+    std::vector<Pel> u(static_cast<size_t>((w / 2) * (h / 2)));
+    std::vector<Pel> v(static_cast<size_t>((w / 2) * (h / 2)));
+    uint32_t         rng = 0x13572468u;
+    auto nextByte = [&]() -> Pel {
+      rng ^= rng << 13;
+      rng ^= rng >> 17;
+      rng ^= rng << 5;
+      return static_cast<Pel>(rng & 0xFFu);
+    };
+    for (Pel& p : y) p = nextByte();
+    for (Int py = 0; py < h / 2; ++py)
+    {
+      for (Int px = 0; px < w / 2; ++px)
+      {
+        const bool edge = ((px & 3) == 0) || ((py & 3) == 0);
+        u[static_cast<size_t>(py * (w / 2) + px)] = edge ? 240 : 16;
+        v[static_cast<size_t>(py * (w / 2) + px)] = ((px ^ py) & 1) ? 235 : 20;
+      }
+    }
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(y.data(), w, w, h),
+      CPelBuf(u.data(), w / 2, w / 2, h / 2),
+      CPelBuf(v.data(), w / 2, w / 2, h / 2),
+    };
+    EncCfg cfg;
+    cfg.mode                  = EncMode::Fast;
+    cfg.sourceWidth           = w;
+    cfg.sourceHeight          = h;
+    cfg.frameRate             = 30;
+    cfg.framesToBeEncoded     = 1;
+    cfg.qp                    = 12;
+    cfg.quadtreeTULog2MaxSize = 3u;
+    cfg.quadtreeTULog2MinSize = 2u;
+    cfg.useTransformSkip      = true;
+    cfg.useTransformSkipFast  = false;
+    EncLib enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+    std::vector<NalUnitPacket> au;
+    Picture                    rec;
+    EncFrameStats              st;
+    enc.encodePicture(0, org, au, rec, &st);
+    TEST_CHECK(!au.empty() && st.bits > 0u);
+    enc.destroy();
+  }
+}
+
 } // namespace
 
 int main()
@@ -4302,6 +4442,7 @@ int main()
   testIssue45SaoDivFreeRamAndDspRdCost();
   testIssue46DzqAndParallelRdoqModes();
   testIssue47WorstCaseBinByteSafetyValve();
+  testHardeningBoundsChroma400AndChromaTsCausality();
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   testBenchCountersExactGeometry();
   testBenchCountersCabacAndTileImbalance();
