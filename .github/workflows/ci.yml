@@ -50,13 +50,13 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDABK_ENABLE_BENCH_COUNTERS=OFF
           cmake --build build -j
-          HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" ctest --test-dir build --output-on-failure
+          HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" ctest --test-dir build --parallel 3 --output-on-failure
 
       - name: Build & test Release (bench counters ON)
         run: |
           cmake -S . -B build-stats -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDABK_ENABLE_BENCH_COUNTERS=ON
           cmake --build build-stats -j
-          HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" ctest --test-dir build-stats --output-on-failure
+          HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" ctest --test-dir build-stats --parallel 3 --output-on-failure
 
   asan-ubsan:
     name: Debug ASan/UBSan (ctest)
@@ -94,10 +94,10 @@ jobs:
           cmake -S . -B build-asan -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DEDABK_ENABLE_BENCH_COUNTERS=ON \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-O1 -UNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
           cmake --build build-asan -j
           ASAN_OPTIONS=halt_on_error=1:detect_leaks=1 \
           UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
           HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" \
-          ctest --test-dir build-asan --output-on-failure
+          ctest --test-dir build-asan --parallel 3 --output-on-failure
