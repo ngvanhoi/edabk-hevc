@@ -57,7 +57,7 @@ Mọi tính năng mới qua các thế hệ đều cần mốc đối chứng `-
 | Thế hệ | Phạm vi chức năng HEVC (ISO/IEC 23008-2) | Sản phẩm bàn giao |
 |---|---|---|
 | `Gen 1` | Lõi All-Intra (AI) Main (8-bit, 4:2:0): 35 chế độ Intra, cây CU Quadtree (`64x64` đến `8x8`), RQT, DCT/DST, Quant, Deblocking Filter (DBF), SAO, CABAC. | Golden Model mức thuật toán đạt yêu cầu triển khai phần cứng. |
-| `Gen 2` | Streaming và đa nhân (All-Intra, Main 8-bit, 4:2:0): 1-pass CTU streaming (`Intra -> DBF(-4,-4) -> SAO(-5,-5) -> CABAC`), Tiles, WPP, Multi-Slice. | IP All-Intra 8-bit cho FPGA (không đệm khung DDR, chạy đa nhân Tile). |
+| `Gen 2` | Streaming và đa nhân (All-Intra, Main 8-bit, 4:2:0): 1-pass CTU streaming (`Intra -> DBF(-4,-4) -> SAO decision + CABAC -> SAO recon(-5,-5)`), Tiles, WPP, Multi-Slice. | IP All-Intra 8-bit cho FPGA (không đệm khung DDR, chạy đa nhân Tile). |
 | `Gen 3.1` | Low-Delay P (LDP). P-slice dùng L0, DPB/RPS, IME, FME 1/4 mẫu, bù chuyển động, Merge/AMVP (`2Nx2N`, `2NxN`, `Nx2N`), RDO và lọc biên Inter. | Kiểm chứng LDP ở QP cố định trước khi bổ sung CBR, VBR và HRD với `delta_qp`. |
 | `Gen 3.2` | Low-Delay B (LDB). B-slice hỗ trợ dự đoán hai chiều. Cả L0 và L1 chỉ chứa ảnh quá khứ theo thứ tự hiển thị. | Kiểm chứng L0/L1 và dự đoán hai chiều. Thứ tự mã hóa trùng thứ tự hiển thị. |
 | `Gen 4` | Random Access (RA) và `Main 10`. GOP phân cấp, tham chiếu ảnh tương lai và sắp xếp lại khung hình. Bổ sung lookahead, phát hiện chuyển cảnh, GDR, VUI/HDR SEI và tùy chọn `4:2:2`, `4:4:4`. | Kiểm chứng truy cập ngẫu nhiên và thứ tự hiển thị sau giải mã. |
@@ -107,7 +107,7 @@ Giao thức đo cực đại (`SATD` và lượt thử `TU`): trên `quick_9f`, 
 
 #### Tiêu chí hoàn thành Gen 2.2 (Parallel-RDOQ, TQ-opt & Worst-Case Safety Valve)
 
-Bảng `Gen 2.1` phía trên được giữ nguyên làm mốc lịch sử đã khóa tại tag `gen2.1-rmd-opt` (`+4.92% / +5.37%` so với HM 20.0). Ở `Gen 2.2`, hệ thống đánh đổi minh bạch `+0.13–0.14 pp` BD-Y để phá vòng phụ thuộc tuần tự trong CG `4×4` của RDOQ (`16-wide Parallel-RDOQ`), giảm `-21.3%` `avg TU/CTU` / `-25.3%` `max TU/CTU` / `-17.8%` `avg RDOQ/CTU`, cắt `-12 KiB/lane` scratch SDH và vẫn bảo toàn `HW-01.5` (không mượn biên `orgFrame`).
+Bảng `Gen 2.1` phía trên được giữ nguyên làm mốc lịch sử đã khóa tại tag `gen2.1-rmd-opt` (`+4.92% / +5.38%` so với HM 20.0). Ở `Gen 2.2`, hệ thống đánh đổi minh bạch `+0.13–0.14 pp` BD-Y để phá vòng phụ thuộc tuần tự trong CG `4×4` của RDOQ (`16-wide Parallel-RDOQ`), giảm `-21.3%` `avg TU/CTU` / `-25.3%` `max TU/CTU` / `-17.8%` `avg RDOQ/CTU`, cắt `-12 KiB/lane` scratch SDH và vẫn bảo toàn `HW-01.5` (không mượn biên `orgFrame`).
 
 | Chỉ tiêu | Điều kiện hoàn thành | Ghi chú phạm vi |
 |---|---:|---|
@@ -137,7 +137,7 @@ Mốc hoàn thành bắt buộc cho **Gen 2 FPGA** là `4K60` trên `ZCU104` v�
 
 | Mã | Yêu cầu | Tiêu chuẩn đạt |
 |---|---|---|
-| `NFR-04.1` | Độc lập và an toàn đa luồng | Không dùng thư viện ngoài ở lõi mã hóa; toàn bộ bảng tra ROM là `constexpr` (không cấp phát động, không dùng khóa đồng bộ). |
+| `NFR-04.1` | Độc lập và an toàn đa luồng | Không dùng thư viện ngoài ở lõi mã hóa; toàn bộ bảng tra ROM là bất biến (`constexpr` hoặc `extern const`, không cấp phát động, không dùng khóa đồng bộ). |
 | `NFR-04.2` | Tách biệt phép đo hiệu năng | Thời gian và RAM đo trên bản Release mặc định (`EDABK_ENABLE_BENCH_COUNTERS=OFF`); chỉ số tải phần cứng đo trên bản build tách riêng (`ON`). |
 | `NFR-04.3` | Quy chuẩn tệp trong kho mã nguồn | Không chứa đường dẫn tuyệt đối trên máy cá nhân hoặc tệp tạm trong mã nguồn và tài liệu. |
 
@@ -189,7 +189,7 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 | Tải TQ và vòng phản hồi Intra | Đếm lượt thử và số mẫu TU theo kích thước, kể cả TransformSkip, cùng lượt RDOQ. Mặc định `--mode=fast` dùng `quantIntParallelRdoq()` (3-stage `16-wide` combinational prefix context trong CG `4×4` + 1-pass rate-aware `HDQ-SDH`, `28 KiB/lane` scratch hệ số + `768 B` mảng phụ CG); hàm tuần tự `quantIntRdoq()` và `quantCbpBits` vẫn được bảo toàn nguyên vẹn cho đối chiếu bit-exact RTL `#17`. Full RDO vẫn phụ thuộc biên tái tạo và mode PU trước; cần đo II và chu kỳ chờ trên RTL để suy ra thông lượng. |
 | Thống kê SAO streaming | `EncSampleAdaptiveOffset::StreamingCtuSaoStats` (`864 B/CTU`, `288 B/component`, bỏ slot `EO_PLAIN`), tối ưu offset vòng lặp cố định 7 bước `k = 7..1` không phép chia động. |
 | Cấu hình độ trễ thấp & Tile | Chế độ streaming mặc định khuyến nghị `2x1-lf0-s3` (`TileUniformSpacing=1`, `NumTileColumnsMinus1=1`, `LFCrossTileBoundaryFlag=0`, `SliceMode=3`, `SliceArgument=1`) để phát sớm từng slice độc lập với `0` phụ thuộc lọc vòng xuyên Tile. |
-| Van an toàn worst-case CABAC | Khóa cận cứng tại `FlatEncCu`: `kMaxBinsPerCtu = 24,576` (`kSaoHeaderHeadroomBins = 128`, `kMaxIntraBinsPerCtu = 24,448`) và `CtuStreamPipeline::kMaxCabacBytesPerCtu8Bit = 16,384 B`. Khi vượt trần (cực biên `QP=0..10` / nhiễu trắng), chạy 2 tầng nhân quả không gọi `forwardBlockFixedPoint`: (1) cắt hệ số tần số cao theo thứ tự scan ngược + sửa chẵn-lẻ `repairSdhParityMonotonic()` + tái tạo `inverseBlock` đồng bộ cả `m_bestRec[0]` và `m_ctuRecCanvas`; (2) backstop chia nhỏ tối thiểu `CBF = 0` (`DC_IDX`). Đảm bảo `0` drift `rec.yuv` và `0` đổi SHA256 ở `QP 22..37`. |
+| Van an toàn worst-case CABAC | Khóa cận cứng tại `FlatEncCu`: `kMaxBinsPerCtu = 24,576` (`kSaoHeaderHeadroomBins = 128`, `kMaxIntraBinsPerCtu = 24,448`); `CtuStreamPipeline::kMaxCabacBytesPerCtu8Bit = 16,384 B` là ngân sách bộ đệm dự trữ trước / ngưỡng kiểm chứng mỗi CTU (kích thước byte thực tế được chặn gián tiếp qua `kMaxBinsPerCtu`, trong khi backpressure/FIFO vật lý do RTL `#16` đảm nhiệm). Khi vượt trần (cực biên `QP=0..10` / nhiễu trắng), chạy 2 tầng nhân quả không gọi `forwardBlockFixedPoint`: (1) cắt hệ số tần số cao theo thứ tự scan ngược + sửa chẵn-lẻ `repairSdhParityMonotonic()` + tái tạo `inverseBlock` đồng bộ cả `m_bestRec[0]` và `m_ctuRecCanvas`; (2) backstop chia nhỏ tối thiểu `CBF = 0` (`DC_IDX`). Đảm bảo `0` drift `rec.yuv` và `0` đổi SHA256 ở `QP 22..37`. |
 | Áp lực cổng BRAM (`ARRAY_PARTITION`) | Thu hẹp kiểu lưu trữ bộ đệm CTU theo `HW-02`; ưu tiên URAM cho Line Buffer và Search Window Cache. |
 | Đạt timing CABAC (`250-300 MHz`, `II = 1`) | Viết RTL tay (SystemVerilog) cho khối CABAC để tránh giới hạn vòng renormalization của HLS. |
 | Băng thông DDR4 cho LDP, LDB và RA | Dùng Search Window Cache trên URAM/BRAM để tái sử dụng vùng tìm kiếm giữa các CTU liền kề. |
@@ -200,11 +200,11 @@ Giới hạn độ rộng bit được kiểm tra bằng `assert` trong cấu h�
 
 | Mã tiêu chí | Phạm vi | Công cụ và điều kiện đạt |
 |---|---|---|
-| `VER-01.1` | Hồi quy Build và CLI | Release `ctest` (`ModelTests` và `CliIoRegression`) PASS 100%. |
+| `VER-01.1` | Hồi quy Build và CLI | Release `ctest` (`ModelTests`, `CliIoRegression` và `BenchmarkUtilsTest`) PASS 100%. |
 | `VER-01.2` | An toàn bộ nhớ và số học | Debug ASan/UBSan (`halt_on_error=1:detect_leaks=1`) PASS 100%, gồm ca biên `QP = 0` và `QP = 51`. |
 | `VER-01.3` | Giữ nguyên `--mode=exact` | Đối chiếu HM 20.0 đạt `6/6` ở `verify_standalone_all_intra.py` và 100% ca hợp lệ ở `verify_hm_matrix.py`. |
-| `VER-01.4` | Tuân thủ chuẩn `--mode=fast` | 100% ca chuẩn giải mã bằng HM 20.0 `TAppDecoderStatic` khớp từng byte `rec.yuv` theo phân tầng 3 cấp dữ liệu tại `NFR-02` (`quick_9f` + `screen_content_9f` cho All-Intra; tập nhanh frame liên tiếp dự kiến bổ sung cho Inter; `full_90f` khi đóng từng thế hệ; `4k_evaluation` dự kiến bổ sung khi đánh giá phần cứng). |
-| `VER-01.5` | Báo cáo đo đạc | Ghi đủ `FPS`, `RAM`, `BD-Y`, `BD-YUV` (kèm BD-rate tính trực tiếp với đối thủ như `x265-medium`, `x265-slow` hoặc bộ mã hóa phần cứng đo cùng điều kiện), `RMD/CTU`, `avg/max SATD_pels/CTU`, `avg/max TU/CTU`, `TU_pels/CTU`, `RDOQ/CTU`, `CABAC_est/CTU`, `estBit/CTU` vào `docs/reports/`. |
+| `VER-01.4` | Tuân thủ chuẩn `--mode=fast` | 100% ca chuẩn giải mã bằng HM 20.0 `TAppDecoderStatic` khớp từng byte `rec.yuv` theo phân tầng 3 cấp dữ liệu tại `NFR-02` (`quick_9f` + `screen_content_9f` cho All-Intra; tập nhanh frame liên tiếp dự kiến bổ sung cho Inter; `full_90f` khi đóng từng thế hệ; `4k_evaluation` đã hỗ trợ trong `benchmark_edabk.py`, mosaic 4K đã xác minh ở `Gen 2.2`, JVET Class A 4K gốc dự kiến bổ sung). |
+| `VER-01.5` | Báo cáo đo đạc | Ghi đủ `FPS`, `RAM`, `BD-Y`, `BD-YUV`, `BD-SSIM` (kèm BD-rate tính trực tiếp với đối thủ như `x265-medium`, `x265-slow` hoặc bộ mã hóa phần cứng đo cùng điều kiện), `RMD/CTU`, `avg/max SATD_pels/CTU`, `avg/max TU/CTU`, `TU_pels/CTU`, `RDOQ/CTU`, `CABAC_bins/CTU`, `max_CABAC_bytes/CTU`, `Tile_*_imbalance`, `CABAC_est/CTU`, `estBit/CTU` vào `docs/reports/`. |
 | `VER-01.6` | Hồi quy Inter ở QP cố định | So sánh từng byte bitstream và ảnh tái tạo của `exact` với HM 20.0 trên chuỗi frame liên tiếp dùng `encoder_lowdelay_P_main.cfg` (LDP), `encoder_lowdelay_main.cfg` (LDB), `encoder_randomaccess_main.cfg` (RA Main) và `encoder_randomaccess_main10.cfg` (RA Main 10 ở `Gen 4`). Với RA, dùng ít nhất `effectiveIntraPeriod + GOPSize + 1` khung hình. HM quy đổi `IntraPeriod = -32` theo tốc độ khung hình. Giải mã lại từ điểm truy cập ngẫu nhiên thứ hai và đối chiếu ảnh tại điểm đó cùng một GOP tiếp theo với kết quả giải mã từ đầu theo thứ tự hiển thị. |
 
 ### `VER-02`: Điều kiện chuyển sang phần cứng

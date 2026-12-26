@@ -110,7 +110,7 @@ Vì `iDzAdd` chỉ tạo `cgPreLevel` cho bước dự đoán ngữ cảnh Stage
 
 ### Đánh giá biên `NFR-02` và quyết định tách mốc `Gen 2.2`
 
-- **Quyết định (Hướng B có điều kiện):** Giữ nguyên bảng tiêu chí `Gen 2.1` (`1x1 <= +5.0%`, `2x1-lf0 <= +5.5%`) như mốc lịch sử đã khóa tag `gen2.1-rmd-opt` (`+4.92% / +5.37%`). Bổ sung bảng tiêu chí riêng cho **`Gen 2.2`** trong [PROJECT_SPEC.md](../PROJECT_SPEC.md) với đánh đổi minh bạch `+0.13–0.14 pp` BD-Y để lấy `16-wide Parallel-RDOQ`, `-21.3%` `avgTU`, `-25.3%` `maxTU`, `-17.8%` `avgRDOQ`, `-12 KiB/lane` scratch và giữ nguyên `HW-01.5`:
+- **Quyết định (Hướng B có điều kiện):** Giữ nguyên bảng tiêu chí `Gen 2.1` (`1x1 <= +5.0%`, `2x1-lf0 <= +5.5%`) như mốc lịch sử đã khóa tag `gen2.1-rmd-opt` (`+4.92% / +5.38%`). Bổ sung bảng tiêu chí riêng cho **`Gen 2.2`** trong [PROJECT_SPEC.md](../PROJECT_SPEC.md) với đánh đổi minh bạch `+0.13–0.14 pp` BD-Y để lấy `16-wide Parallel-RDOQ`, `-21.3%` `avgTU`, `-25.3%` `maxTU`, `-17.8%` `avgRDOQ`, `-12 KiB/lane` scratch và giữ nguyên `HW-01.5`:
   - `1x1` vs HM 20.0: `+5.0579%` (`<= +5.1%`, **PASS**); trực tiếp vs `x265-medium (1T)`: `-0.5294%` (**PASS**).
   - `2x1-lf0` vs HM 20.0: `+5.5219%` (`<= +5.6%`, **PASS**); trực tiếp vs `x265-medium (1T)`: `-0.0939%` (`<= 0.0%`, **PASS**).
   - `2x2-lf0` vs HM 20.0: `+6.1942%` (`<< +8.5%`, **PASS**).
@@ -154,6 +154,6 @@ Lượng bin cực đại trên nhiễu trắng (`85,961 bins/CTU`) tiếp tục
 | `python3 test/verify_standalone_all_intra.py` | **6/6 PASS** | Khớp từng byte với HM 20.0 |
 | `python3 test/verify_hm_matrix.py` | **237/237 PASS** | Cộng 1 ca `EXPECTED_HM_REJECT` (`P3-EDGE-06`) |
 | Đối chiếu `q9_final_1x1` vs `q9_Cv3b_ts64` sau khi thêm mốc LUT `QP 12 / 45` | **16/16 MATCH** | Khớp tuyệt đối cả bitstream và recon SHA256 tại `QP 22/27/32/37` |
-| Audit tĩnh `float`/`double` & phép chia động `--mode=fast` | **PASS** | `0` `float`/`double`, `0` phép chia nguyên động trong các hàm mới & đường nóng CTU |
+| Audit tĩnh `float`/`double` & phép chia động `--mode=fast` | **PASS** | `0` `float`/`double`, `0` phép chia nguyên động trong các hàm mới & đường nóng CTU RDO/SAO (các helper cấp frame/slice/CABAC/PCS ngoài vòng nóng giữ nguyên) |
 | Audit hợp đồng RTL `#16`/`#17` | **PASS** | `0` diff trên `Transform.cpp`, `Quant.cpp`, `CABACWriter.{h,cpp}`, `BinEncoder.{h,cpp}` và thân hàm `quantIntRdoq()` |
 | Audit `NFR-04.3` | **PASS** | `0` đường dẫn cá nhân trong báo cáo và `git diff` |

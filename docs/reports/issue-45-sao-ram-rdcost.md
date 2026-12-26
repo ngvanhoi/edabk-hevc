@@ -24,11 +24,11 @@
 - **SAO (Phần A):** với `den > 0` và `k >= 1`, bất đẳng thức đại số sau tương đương chính xác tuyệt đối:
   $$\lvert \mathrm{roundDiv}(num, den) \rvert \ge k \iff 2 \cdot \lvert num \rvert \ge (2k - 1) \cdot den$$
   Nhờ đó toàn bộ `144` phép chia 64-bit và vòng `while (iter != 0)` trong `decideSingleCtuFixedPoint` được thay bằng vòng lặp cố định `7` bước (`k = 7..1`, có chặn `k <= offsetTh`), cho **0 phép chia** và **0.0000% lệch bitstream**.
-- **Đường nóng CTU:** loại bỏ toàn bộ phép chia nguyên động trong `FlatEncCu::addSplitFlagFracBits`, `IntraPreAnalysis.cpp`, `StaticRateEstimator.cpp` và `CtuStreamPipeline::makeCtuContext` (giữ `m_ctuGrid` tính sẵn trong `init()`). Các phép toán `/` còn lại sau audit tĩnh chỉ là hằng số biên dịch (`buildGlobalEdgeThreshDepth0` `/ 5` và `kMaxSaoFixedPointCost` `/ 4`), bước `init()` của pipeline (`CtuStreamPipeline.cpp:L139-L140, L216, L220`), hoặc modulo lũy thừa của 2 (`% NUM_SAO_BO_CLASSES = 32` và `% (2u * kDeblockGridLuma)`).
+- **Đường nóng CTU RDO/SAO:** loại bỏ toàn bộ phép chia nguyên động trong `FlatEncCu::addSplitFlagFracBits`, `IntraPreAnalysis.cpp`, `StaticRateEstimator.cpp`, `EncSampleAdaptiveOffset::decideSingleCtuFixedPoint` và `CtuStreamPipeline::makeCtuContext` (giữ `m_ctuGrid` tính sẵn trong `init()`). Các phép toán `/` còn lại trong đường nóng đã audit tĩnh chỉ là hằng số biên dịch (`buildGlobalEdgeThreshDepth0` `/ 5` và `kMaxSaoFixedPointCost` `/ 4`), hoặc modulo lũy thừa của 2 (`% NUM_SAO_BO_CLASSES = 32` và `% (2u * kDeblockGridLuma)`). Các phép chia cấp frame/slice/địa chỉ bên ngoài vòng nóng CTU RDO/SAO (`EncSlice.cpp`, `PictureCodingStructure.cpp`, `CABACWriter.cpp`, `Picture.cpp`, và `CtuStreamPipeline::init`) giữ nguyên.
 
 ### 2.2. Chuẩn hóa `FixedPointRdCost` & SAO về `27×18-bit` `DSP48E2` (Phần B)
 
-- Mỗi phép nhân `rate * lambda` và `rate * sqrt(lambda)` dùng đúng một bộ nhân `27×18-bit` có dấu (`26-bit` unsigned `A` × `17-bit` unsigned `B`) kết hợp barrel shift.
+- Mỗi phép nhân `rate * lambda` và `rate * sqrt(lambda)` trong `FixedPointRdCost` (`mulLambdaQ16Dsp` / `mulSqrtLambdaQ12Dsp`) thực thi trực tiếp đúng một bộ nhân `27×18-bit` có dấu (`26-bit` unsigned `A` × `17-bit` unsigned `B`) kết hợp barrel shift. Riêng `saoFracBitsCostQ16` trong C++ scalar nhân `fracBitsQ15` với `lambdaDspQ16` đã tái tạo (`mant17 << shift`), cho kết quả số học tương đương và tách gọn thành cùng bộ nhân `26u × 17u` + barrel shift khi ánh xạ sang RTL.
 - `kLambdaMant17` có `static_assert` vừa khít `17-bit` (`<= 131,071`): chính xác tuyệt đối ở `26/52` QP (bao gồm toàn bộ `QP 0..17` với `shift = 0`), sai số tương đối cực đại toàn dải `QP 0..51` chỉ **`0.00042%`** (`diff = 2` tại `QP = 23`).
 - `kSqrtLambdaMant17`: chính xác tuyệt đối ở `48/52` QP (`QP 0..44` với `shift = 0`), sai số tương đối cực đại **`0.00071%`** (`diff = 1` tại `QP = 45`).
 - Bảng `kLambdaQ16` cũ được giữ nguyên để không ảnh hưởng bài kiểm tra đơn vị sẵn có.
@@ -86,5 +86,5 @@ Tính bằng `bjontegaard_bdrate` không làm tròn (`BD-SSIM` đo trực tiếp
 | `python3 test/verify_standalone_all_intra.py` | **6/6 PASS** | Khớp từng byte với HM 20.0 |
 | `python3 test/verify_hm_matrix.py` | **237/237 PASS** | Cộng 1 ca `EXPECTED_HM_REJECT` (`P3-EDGE-06`) |
 | HM 20.0 `TAppDecoderStatic` decode parity (Phần A & Phần B) | **PASS** | Toàn bộ các lượt benchmark (`hm_decode_new_runs = True`) |
-| Audit tĩnh `float`/`double` & phép chia động `--mode=fast` | **PASS** | `0` `float`/`double`, `0` phép chia nguyên động trong đường nóng CTU (ngoài `quantIntRdoq` đóng băng cho `#17`) |
+| Audit tĩnh `float`/`double` & phép chia động `--mode=fast` | **PASS** | `0` `float`/`double`, `0` phép chia nguyên động trong đường nóng CTU RDO/SAO (ngoài `quantIntRdoq` đóng băng cho `#17` và các helper cấp frame/slice/CABAC/PCS ngoài vòng nóng) |
 | Audit hợp đồng RTL `#16`/`#17` | **PASS** | `0` diff trên `Transform.cpp`, `Quant.cpp`, `FixedPointQuant.{h,cpp}`, `CABACWriter.{h,cpp}`, `BinEncoder.{h,cpp}` |
