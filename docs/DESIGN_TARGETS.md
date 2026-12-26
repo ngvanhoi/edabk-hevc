@@ -4,11 +4,11 @@
 
 [PROJECT_SPEC.md][spec] quy định điều kiện nghiệm thu. Các mục tiêu nâng cao, tần số dự kiến và mốc cạnh tranh dưới đây cần kiểm chứng thực nghiệm. Mục tiêu nghiên cứu dài hạn là **≥ 4K480 trên một luồng video duy nhất**, đồng thời vượt đối thủ thương mại về hiệu quả nén ở chính cấu hình đạt thông lượng đó.
 
-## 1. All-Intra hiện tại — Gen 2.1 và Gen 2 FPGA
+## 1. All-Intra hiện tại — Gen 2.1/2.2 đã chốt và Gen 2 FPGA
 
 ### 1.1. Hiệu quả nén và tải tính toán của Golden Model
 
-Gen 2.1 tối ưu chọn mode sơ bộ (RMD), MPM, ước lượng số bit, `IntraPreAnalysis` và `IntraRdoSearch`. Đo `--mode=fast` với Main 8-bit, YUV 4:2:0, CTU 64×64, QP cố định 22, 27, 32 và 37. Các ngưỡng sau trích từ [NFR-02][spec]. Cột nâng cao giữ cùng giao thức đo.
+`Gen 2.1` (`gen2.1-rmd-opt`) và `Gen 2.2` (`gen2.2-tq-opt`) đã hoàn tất tối ưu chọn mode sơ bộ (RMD), MPM, ước lượng số bit, `IntraPreAnalysis`, `IntraRdoSearch`, `16-wide Parallel-RDOQ`, tỉa `TransformSkip 4×4` winner-only và van an toàn worst-case CABAC (xem [issue-46-parallel-rdoq-ts-lut.md](reports/issue-46-parallel-rdoq-ts-lut.md) và [issue-47-worst-case-bin-budget-signoff.md](reports/issue-47-worst-case-bin-budget-signoff.md)). Đo `--mode=fast` với Main 8-bit, YUV 4:2:0, CTU 64×64, QP cố định 22, 27, 32 và 37. Các ngưỡng sau trích từ [NFR-02][spec]. Cột nâng cao giữ cùng giao thức đo.
 
 | Chỉ tiêu | Nghiệm thu Gen 2.1 | Mục tiêu nâng cao |
 |---|---:|---:|
@@ -21,7 +21,7 @@ Gen 2.1 tối ưu chọn mode sơ bộ (RMD), MPM, ước lượng số bit, `In
 - **BD-Y** lấy trung bình đều trên 4 clip `full_90f`. Dùng x265 1T, `--tune psnr`, `aq-mode=0`, `keyint=1`. Tính trực tiếp từng cặp đường cong trên cùng miền chất lượng. Không lấy hiệu hai BD-rate cùng so với HM.
 - **Cực đại SATD và TU** lấy trên `quick_9f`, `screen_content_9f` và `full_90f` cho cả `1x1`, `2x1-lf0`, `2x2-lf0`, kèm cận trên lý thuyết ở cấu hình mặc định. Mốc 204.800 giảm 71,4% so với 716.800 mẫu của [#28][tu].
 
-**Bằng chứng hiện có.** Ở [baseline CPU `f8df94a`][cpu], Fast hai tile đạt BD-Y −0,80% trực tiếp so với x265-medium trên 4 clip, nhưng vẫn cần thêm bitrate trên 2 clip và chạm 716.800 mẫu SATD/CTU. Kết quả này cho thấy dư địa về bitrate trung bình khá nhỏ khi giảm tải RMD. Cần đo lại cả hai chỉ tiêu trên cùng phiên bản trước khi chốt thuật toán.
+**Bằng chứng hiện có.** Ở [baseline CPU `f8df94a`][cpu], Fast hai tile đạt BD-Y −0,80% trực tiếp so với x265-medium trên 4 clip nhưng chạm 716.800 mẫu SATD/CTU. Tại mốc **`Gen 2.2` (`gen2.2-tq-opt`, Cloud CI `full_90f` run `51836554720` trên `ce8047a`, không trigger van an toàn `#47`)**, `--mode=fast` đạt `1x1` **`+5,06%`** so với HM 20.0 (`-0,53%` vs `x265-medium`), `2x1-lf0` **`+5,52%`** (`-0,09%` vs `x265-medium`), `avgTU = 975,8`, `maxTU = 1.557`, `maxSATD = 172.512` và khóa cứng cận worst-case `24.576` bins/CTU (`16.384 B` dự trữ/ngưỡng kiểm chứng).
 
 ### 1.2. Kiểm chứng trên ZCU104
 
@@ -97,7 +97,7 @@ Các bảng sau trích một số encoder HEVC. Cột thời gian và BSQ-PSNR d
 
 ## 4. Phương pháp đánh giá và bàn giao
 
-1. **Khóa điều kiện đo.** Dùng [ba cấp dữ liệu của dự án][spec]. Dự án dự kiến bổ sung tập `4k_evaluation`. Ghi phiên bản, phần cứng, số luồng, bit depth, chroma, tile, GOP, IDR, số ảnh tham chiếu, lookahead, giới hạn trễ, CQP hoặc CBR/VBR và VBV. Báo riêng từng chế độ và từng clip.
+1. **Khóa điều kiện đo.** Dùng [ba cấp dữ liệu của dự án][spec]. Tập `4k_evaluation` đã được hỗ trợ trong `test/benchmark_edabk.py` (đã kiểm chứng thông lượng, Peak RAM và giải mã HM 20.0 trên mosaic `2×2` 4K ở `Gen 2.2`; BD-rate trên JVET Class A 4K gốc sẽ bổ sung sau). Ghi phiên bản, phần cứng, số luồng, bit depth, chroma, tile, GOP, IDR, số ảnh tham chiếu, lookahead, giới hạn trễ, CQP hoặc CBR/VBR và VBV. Báo riêng từng chế độ và từng clip.
 2. **Đo cùng cấu hình.** Lưu bitrate thực, PSNR Y/YUV, BD-Y và BD-YUV trực tiếp với từng đối thủ. Khi đối chiếu MSU, bổ sung SSIM, VMAF và VMAF-NEG theo đúng phiên bản. Nêu rõ điểm thiếu hoặc miền chất lượng không giao nhau. Không dùng chất lượng của cấu hình chậm để báo cho cấu hình nhanh.
 3. **Đo trên bo.** Tách FPS một luồng khỏi tổng FPS nhiều luồng. 4K60 và 1080p240 cùng đạt khoảng 498 triệu pixel/s nhưng cần chạy cả hai nếu muốn xác nhận cả hai. Tính J/frame bằng W trung bình chia FPS duy trì trong cùng khoảng đo, tính đủ các bo và ghi rõ phần tải CPU host.
 4. **Kiểm tra tính đúng.** Đối chiếu từng khối RTL với Golden Model C++. Giải mã bitstream bằng HM Decoder và FFmpeg, so sánh từng mẫu với ảnh tái tạo của encoder.
@@ -106,7 +106,8 @@ Các bảng sau trích một số encoder HEVC. Cột thời gian và BSQ-PSNR d
 
 | Giai đoạn | `ngvanhoi` — Thuật toán và mô hình tham chiếu C++ | `nbaduc311` — RTL và FPGA |
 |---|---|---|
-| Gen 2.1 | Tối ưu thuật toán Intra | Triển khai CABAC và Transform/Quant |
+| Gen 2.1 | Tối ưu thuật toán Intra (`gen2.1-rmd-opt`) | Triển khai CABAC và Transform/Quant |
+| Gen 2.2 | `Parallel-RDOQ`, tỉa `TS 4×4`, van an toàn worst-case CABAC (`gen2.2-tq-opt`) | Nâng cấp Transform/Quant RTL `#17 v2` và tích hợp 1 nhân Tile |
 | Gen 3.1 | Phát triển LDP và điều khiển tốc độ bit | Tích hợp All-Intra trên ZCU104, triển khai DPB và bộ đệm cửa sổ tìm kiếm |
 | Gen 3.2 | Bổ sung LDB, kiểm chứng dự đoán hai chiều | Tích hợp LDP, mở rộng đường dữ liệu cho L0/L1 |
 | Gen 4 | Phát triển RA và đánh giá hiệu quả nén | Tích hợp RA, đa nhân và đa FPGA |

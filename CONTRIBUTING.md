@@ -13,7 +13,7 @@ Quy ước đặt tên nhánh:
 
 Mỗi Issue nên ứng với 1 PR (hoặc chia thành từng phần A/B rõ ràng nếu Issue lớn). Ghi `Closes #<so>` trong mô tả PR, rebase lên `main` và xử lý hết xung đột trước khi merge.
 
-Mỗi thế hệ Golden Model sau khi qua xác nhận `full_90f` được gắn một tag cố định (`gen1-golden-model`, `gen2-all-intra-ip`). Nhánh RTL/FPGA đối chiếu theo tag đã chốt để tách biệt với các commit C++ mới trên `main`.
+Mỗi thế hệ Golden Model sau khi qua xác nhận `full_90f` được gắn một tag cố định (`gen1-golden-model`, `gen2-all-intra-ip`, `gen2.1-rmd-opt`, `gen2.2-tq-opt`). Nhánh RTL/FPGA đối chiếu theo tag đã chốt để tách biệt với các commit C++ mới trên `main`.
 
 ## 2. Phân vùng sửa mã và khu vực cần bảo vệ
 
@@ -22,7 +22,7 @@ Quyền duyệt PR theo thư mục được cấu hình tại [.github/CODEOWNER
 | Khu vực mã nguồn / Tài liệu | Người phụ trách | Quy tắc sửa và bảo vệ |
 |---|---|---|
 | `source/Lib/EncoderLib/{EncCu,IntraSearch}.*`, `source/Lib/CommonLib/QuantRDOQ.*` (nhánh `--mode=exact`) | `@ngvanhoi` | Các module giữ bit-exact với HM 20.0. Không sửa nếu PR chỉ phục vụ `--mode=fast` hoặc FPGA. Mọi thay đổi phải qua `verify_standalone_all_intra.py` (6/6) và `verify_hm_matrix.py` (100% ca hợp lệ). |
-| `source/Lib/EncoderLib/{FlatEncCu,StaticRateEstimator}.*`, `source/Lib/CommonLib/FixedPointQuant.*`, `RdCost.h` (`FixedPointRdCost`), `EncSampleAdaptiveOffset` (nhánh `Fast`) | `@ngvanhoi` | Các module Golden Model `--mode=fast`. Phải giữ trọn `HW-01` và `HW-02` (không cấp phát động, không đệ quy, không `float`/`double`, không gọi CABAC trong vòng RDO/SAO, tuân thủ giới hạn độ rộng bit). |
+| `source/Lib/EncoderLib/{FlatEncCu,IntraPreAnalysis,IntraRdoSearch,StaticRateEstimator}.*`, `source/Lib/CommonLib/FixedPointQuant.*`, `RdCost.h` (`FixedPointRdCost`), `EncSampleAdaptiveOffset` (nhánh `Fast`) | `@ngvanhoi` | Các module Golden Model `--mode=fast`. Phải giữ trọn `HW-01` và `HW-02` (không cấp phát động, không đệ quy, không `float`/`double`, không gọi CABAC trong vòng RDO/SAO, tuân thủ giới hạn độ rộng bit). |
 | `source/Lib/CommonLib/*` dùng chung (`Transform`, `Quant`, `IntraPrediction`, `DeblockingFilter`, `SampleAdaptiveOffset`, `Rom`, `Picture`, `Unit`), `source/App/`, `test/`, `CMakeLists.txt` | `@ngvanhoi` | Các module dùng chung. Mọi sửa đổi phải qua đồng thời tiêu chí kiểm chứng của cả `--mode=exact` và `--mode=fast`. |
 | `rtl/`, `hls/`, `sim/`, `fpga/` | `@nbaduc311` | Khu vực phần cứng FPGA, đối chiếu theo tag Golden Model. Không sửa chéo mã C++ Golden Model trong cùng PR RTL; nếu cần đổi thuật toán hoặc độ rộng bit C++, mở Issue C++ riêng và thống nhất trước với `@ngvanhoi`. |
 | `docs/PROJECT_SPEC.md`, `CONTRIBUTING.md`, `AGENTS.md`, `.github/` | `@ngvanhoi`, `@nbaduc311` | Tài liệu quy ước chung. Chỉ sửa khi thay đổi yêu cầu hoặc quy trình (không ghi tiến độ Issue); cả hai bên cùng duyệt trước khi merge. |
@@ -48,6 +48,6 @@ Viết commit message bằng tiếng Anh ngắn gọn, nêu rõ hành động v�
 
 | Loại PR | Tiêu chí kiểm chứng bắt buộc |
 |---|---|
-| PR C++ (`VER-01`) | 1. Release `ctest` (`ModelTests` và `CliIoRegression`) PASS 100%.<br>2. Debug ASan/UBSan (`halt_on_error=1:detect_leaks=1`) PASS 100%, gồm ca biên `QP = 0` và `QP = 51`.<br>3. `--mode=exact` qua `verify_standalone_all_intra.py` (6/6) và `verify_hm_matrix.py` (100% ca hợp lệ).<br>4. `--mode=fast` giải mã bằng HM 20.0 `TAppDecoderStatic` khớp 100% từng byte `rec.yuv`; không đưa `float`/`double`, cấp phát động hay CABAC vào vòng RDO/SAO; đo benchmark tách biệt (`EDABK_ENABLE_BENCH_COUNTERS=OFF` cho FPS/RAM, `ON` tách riêng cho tải phần cứng). |
+| PR C++ (`VER-01`) | 1. Release `ctest` (`ModelTests`, `CliIoRegression` và `BenchmarkUtilsTest`) PASS 100%.<br>2. Debug ASan/UBSan (`halt_on_error=1:detect_leaks=1`) PASS 100%, gồm ca biên `QP = 0` và `QP = 51`.<br>3. `--mode=exact` qua `verify_standalone_all_intra.py` (6/6) và `verify_hm_matrix.py` (100% ca hợp lệ).<br>4. `--mode=fast` giải mã bằng HM 20.0 `TAppDecoderStatic` khớp 100% từng byte `rec.yuv`; không đưa `float`/`double`, cấp phát động hay CABAC vào vòng RDO/SAO; đo benchmark tách biệt (`EDABK_ENABLE_BENCH_COUNTERS=OFF` cho FPS/RAM, `ON` tách riêng cho tải phần cứng). |
 | PR RTL / FPGA (`VER-02`) | 1. Nêu rõ tag Golden Model đang đối chiếu.<br>2. Mô phỏng đối chiếu trên QuestaSim / Vivado khớp 100% từng byte hoặc hệ số với bộ golden test vector (kèm test backpressure `tready = 0/1` cho giao diện streaming).<br>3. Với PR từ mức 1 nhân Tile trở lên: bitstream giải mã qua `TAppDecoderStatic` khớp 100% `rec.yuv` và đính kèm báo cáo tổng hợp/P&R ZCU104 (`Fmax`, `LUT`, `DSP`, `BRAM`, `URAM`, `cycles/CTU`). |
 | Mọi PR | Không chứa đường dẫn tuyệt đối trên máy cá nhân (`/home/...`, `/tmp/...`) hay tệp tạm/binary; cập nhật báo cáo vào `docs/reports/` nếu là Issue thuật toán, benchmark hoặc phần cứng. |

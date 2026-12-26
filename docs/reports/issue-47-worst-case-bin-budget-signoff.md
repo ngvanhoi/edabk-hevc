@@ -21,14 +21,14 @@ Ngưỡng được chọn trên đỉnh thực đo video chuẩn (`full_90f`: `1
 - `FlatEncCu::kMaxBinsPerCtu = 24,576` (`24 Ki` bins tổng cả CTU, bao gồm SAO + bit kết thúc `trm`).
 - `FlatEncCu::kSaoHeaderHeadroomBins = 128` bins dự phòng SAO header + `trm`.
 - `FlatEncCu::kMaxIntraBinsPerCtu = 24,448` bins dành riêng cho Intra header + residual.
-- `CtuStreamPipeline::kMaxCabacBytesPerCtu8Bit = 16,384 B`.
+- `CtuStreamPipeline::kMaxCabacBytesPerCtu8Bit = 16,384 B` (dung lượng bộ đệm dự trữ trước / ngưỡng kiểm chứng mỗi CTU; không phải bộ giới hạn flush byte FIFO vật lý — số byte thực tế được chặn gián tiếp thông qua `kMaxBinsPerCtu = 24,576`, đo thực tế `<= 2,747 B`).
 
 Luồng xử lý chạy duy nhất tại nút gốc `d == 0` của `FlatEncCu::compressCtuCore`, **không gọi `forwardBlockFixedPoint`** nên không làm tăng `TU/CTU`, `RDOQ/CTU` hay `SATD/CTU`:
 
 1. **Tier 1 (đường nhanh bình thường):** tính cận trên bảo thủ `estIntraBins = headerBins + residBins` (`headerBins` dùng cận cứng `85` node split + `part_mode` + `6 × numPUs` luma mode + `3` chroma mode + `countTransformTreeHeaderBins`; `residBins` dùng `countCoeffLevelsBins` + `tsEligible`). Nếu `<= 24,448` → thoát ngay (`0%` tác động video chuẩn).
 2. **Tier 2 (cắt tần số cao nhân quả + sửa SDH đơn điệu + tái tạo `inverseBlock`):**
    - Xóa metadata CTU trong `pic.pcs` (hàng 0 và cột 0 của `m_ctuRecCanvas` vẫn giữ nguyên biên trên/trái từ CTU lân cận).
-   - Duyệt lần lượt các leaf và RQT theo đúng thứ tự Z-order nhân quả (stack lặp cố định 32 phần tử). Phân bổ ngân sách **không phép chia nguyên động** theo hằng số `(availResidualBins * tuPels * 43690ull) >> 28` (`43,690 × 6,144 <= 2^28`, cộng dồn phần dư `carriedSurplus` từ TB trước), giữ trọn cam kết `0` phép chia nguyên động trên toàn bộ đường nóng `--mode=fast`.
+   - Duyệt lần lượt các leaf và RQT theo đúng thứ tự Z-order nhân quả (stack lặp cố định 32 phần tử). Phân bổ ngân sách **không phép chia nguyên động** theo hằng số `(availResidualBins * tuPels * 43690ull) >> 28` (`43,690 × 6,144 <= 2^28`, cộng dồn phần dư `carriedSurplus` từ TB trước), giữ trọn cam kết `0` phép chia nguyên động trên toàn bộ đường nóng CTU RDO/SAO/Tier-2 của `--mode=fast`.
    - Với TB có `curBins > tuBudget`, tìm nhị phân `keepCount` theo thứ tự scan ngược trên bộ đệm stack tĩnh. Sau mỗi phép cắt (nếu bật `signDataHiding`), gọi `repairSdhParityMonotonic()` trên từng CG `4×4` thỏa `lastNZ - firstNZ >= SBH_THRESHOLD`: nếu sai chẵn-lẻ `(cgAbsSum & 1) != firstSignBit`, giảm `1` đơn vị độ lớn ở hệ số cuối cùng có `|c| >= 2` trong `(firstNZ, lastNZ]`; nếu mọi hệ số trong đoạn đó đều `|c| == 1`, đặt `coeff[lastNZ] = 0`. Cách này giữ nguyên `firstNZ` và dấu, đảo chẵn-lẻ trong 1 bước duy nhất và đếm lại bin ngay để bảo đảm nằm trong `tuBudget`.
    - Mọi TB (cả bị cắt lẫn giữ nguyên, vì pixel tham chiếu từ TB trước có thể đã thay đổi) đều chạy `reconstructTuFromCoeffs()` (`predictIntra` + `inverseBlock` / `zeroTuBlock`), ghi đồng bộ vào **cả** `m_bestRec[0]` (đầu vào Stage 2 DBF) **và** `m_ctuRecCanvas` (reference cho TB/CU kế tiếp), rồi công bố leaf vào `pic.pcs`.
 3. **Tier 3 (backstop cứng `CBF = 0` tối thiểu):** chỉ chạy nếu sau Tier 2 vẫn vượt `kMaxIntraBinsPerCtu` (hoặc `headerBins >= kMaxIntraBinsPerCtu`). Dựng cây chia nhỏ tối thiểu khớp đúng biên ảnh (`SIZE_2Nx2N`, `DC_IDX`, `DM_CHROMA_IDX`, toàn bộ `CBF = 0`), tái tạo từ prediction thuần và ghi đồng bộ cả hai buffer trước khi vào DBF/SAO.
@@ -41,7 +41,7 @@ Tất cả các lượt `quick_9f` (`1x1`) và `screen_content_9f` (`1x1`) đư�
 |---|---:|---:|---:|---:|---|
 | `quick_9f` (`1x1`, 4 clip × 4 QP) | `971.8 / 1,553` | `618.6` | **`11,084`** (`0` trigger) | `1,243 B` | **Khớp tuyệt đối** |
 | `screen_content_9f` (`Class F`, `1x1`) | `1,149.1 / 1,655` | `805.0` | **`17,246`** (`0` trigger) | `1,958 B` | **Khớp tuyệt đối** |
-| `full_90f` (CI run `51836554720`, `ce8047a`) | `975.1–977.1 / 1,557` | `620.9–623.0` | **`11,194`** (`<< 24,448`, `0` trigger) | `1,248 B` | Kế thừa nguyên vẹn `0%` đổi |
+| `full_90f` (CI run `51836554720`, `ce8047a` — trước `#47`) | `975.1–977.1 / 1,557` | `620.9–623.0` | **`11,194`** (`<< 24,448`, `0` trigger) | `1,248 B` | Không đổi SHA256 do `0` trigger (cần chạy lại nếu muốn Artifact gắn SHA sau `#47`) |
 
 Ngoài ra, `CliIoRegression` (`204/204` ca) **PASS 100%** trên cả 3 cấu hình build mà không cần sửa bất kỳ mã SHA256 ghim nào trong `test/test_cli_io.py`.
 

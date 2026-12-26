@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-and-stats:
+    name: Release & Stats (ctest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3 ffmpeg
+
+      - name: Cache HM 20.0 TAppDecoderStatic
+        id: hm-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/hm-bin
+          key: hm-20.0-tappdecoder-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build HM 20.0 TAppDecoderStatic
+        if: steps.hm-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch HM-20.0 https://vcgit.hhi.fraunhofer.de/jvet/HM.git "$RUNNER_TEMP/HM"
+          cmake -S "$RUNNER_TEMP/HM" -B "$RUNNER_TEMP/HM/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/HM/build" --target TAppDecoder -j
+          mkdir -p "$RUNNER_TEMP/hm-bin"
+          cp "$RUNNER_TEMP/HM/bin/TAppDecoderStatic" "$RUNNER_TEMP/hm-bin/TAppDecoderStatic"
+          test -x "$RUNNER_TEMP/hm-bin/TAppDecoderStatic"
+
+      - name: Build & test Release (bench counters OFF)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDABK_ENABLE_BENCH_COUNTERS=OFF
+          cmake --build build -j
+          HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" ctest --test-dir build --output-on-failure
+
+      - name: Build & test Release (bench counters ON)
+        run: |
+          cmake -S . -B build-stats -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDABK_ENABLE_BENCH_COUNTERS=ON
+          cmake --build build-stats -j
+          HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" ctest --test-dir build-stats --output-on-failure
+
+  asan-ubsan:
+    name: Debug ASan/UBSan (ctest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3 ffmpeg
+
+      - name: Cache HM 20.0 TAppDecoderStatic
+        id: hm-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/hm-bin
+          key: hm-20.0-tappdecoder-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build HM 20.0 TAppDecoderStatic
+        if: steps.hm-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch HM-20.0 https://vcgit.hhi.fraunhofer.de/jvet/HM.git "$RUNNER_TEMP/HM"
+          cmake -S "$RUNNER_TEMP/HM" -B "$RUNNER_TEMP/HM/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/HM/build" --target TAppDecoder -j
+          mkdir -p "$RUNNER_TEMP/hm-bin"
+          cp "$RUNNER_TEMP/HM/bin/TAppDecoderStatic" "$RUNNER_TEMP/hm-bin/TAppDecoderStatic"
+          test -x "$RUNNER_TEMP/hm-bin/TAppDecoderStatic"
+
+      - name: Build & test Debug ASan/UBSan (bench counters ON)
+        run: |
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DEDABK_ENABLE_BENCH_COUNTERS=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-asan -j
+          ASAN_OPTIONS=halt_on_error=1:detect_leaks=1 \
+          UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+          HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" \
+          ctest --test-dir build-asan --output-on-failure
