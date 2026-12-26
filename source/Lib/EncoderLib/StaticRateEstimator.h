@@ -20,7 +20,7 @@ struct BitDepths;
 struct SAOBlkParam;
 struct SAOOffset;
 
-/// Pure-integer, zero-heap, zero-recursion, CABAC-free Q15 bit estimator for --mode=fast (Issue #13).
+/// Pure-integer, zero-heap, zero-recursion, CABAC-free Q15 bit estimator for --mode=fast.
 namespace StaticRateEstimator
 {
 uint32_t estimateSplitFlagFracBits(const StaticRateTable& rt, bool splitFlag, UInt ctx);
@@ -84,13 +84,7 @@ uint32_t estimateSaoBlkParamFracBits(const StaticRateTable& rt,
                                      bool                   aboveMergeAvail,
                                      bool                   onlyEstMergeInfo);
 
-/// Exact zero-CABAC bin count mirroring CABACWriter::xWriteCoefRemainExGolomb (Issue #47).
-uint32_t countCoefRemainExGolombBins(UInt symbol,
-                                     UInt rParam,
-                                     bool useLimitedPrefixLength,
-                                     Int  maxLog2TrDynamicRange);
-
-/// Exact zero-CABAC bin count mirroring CABACWriter::codeCoeffLevels (Issue #47).
+/// Exact zero-CABAC bin count mirroring CABACWriter::codeCoeffLevels.
 /// Returns a conservative upper bound when cabacBypassAlignment is enabled (+1 bin per aligned CG).
 uint32_t countCoeffLevelsBins(const TCoeff*                    coeff,
                               UInt                             width,

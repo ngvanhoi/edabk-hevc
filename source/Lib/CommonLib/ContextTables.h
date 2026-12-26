@@ -9,8 +9,6 @@
 
 #include "CommonDef.h"
 
-#define MAX_NUM_CTX_MOD                     512
-
 #define NUM_SPLIT_FLAG_CTX                  3
 #define NUM_SKIP_FLAG_CTX                   3
 

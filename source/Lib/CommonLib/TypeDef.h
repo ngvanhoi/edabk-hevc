@@ -35,10 +35,10 @@
     \brief    Define macros, basic types, new types and enumerations
 */
 
-#ifndef __TYPEDEF__
-#define __TYPEDEF__
+#ifndef EDABK_HEVC_COMMONLIB_TYPEDEF_H
+#define EDABK_HEVC_COMMONLIB_TYPEDEF_H
 
-#ifndef __COMMONDEF__
+#ifndef EDABK_HEVC_COMMONLIB_COMMONDEF_H
 #error Include CommonDef.h not TypeDef.h
 #endif
 
@@ -468,4 +468,4 @@ struct TUEntropyCodingParameters
   UInt            firstSignificanceMapContext;
 };
 
-#endif
+#endif // EDABK_HEVC_COMMONLIB_TYPEDEF_H

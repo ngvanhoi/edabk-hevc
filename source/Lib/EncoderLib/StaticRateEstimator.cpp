@@ -672,14 +672,6 @@ uint32_t estimateSaoBlkParamFracBits(const StaticRateTable& rt,
   return bits;
 }
 
-uint32_t countCoefRemainExGolombBins(UInt symbol,
-                                     UInt rParam,
-                                     bool useLimitedPrefixLength,
-                                     Int  maxLog2TrDynamicRange)
-{
-  return exGolombRemainEpBins(symbol, rParam, useLimitedPrefixLength, maxLog2TrDynamicRange);
-}
-
 uint32_t countCoeffLevelsBins(const TCoeff*                    coeff,
                               UInt                             width,
                               UInt                             height,

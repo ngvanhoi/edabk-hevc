@@ -468,7 +468,6 @@ void IntraRdoSearch::intraCodingTuBlock(Picture&     pic,
                                          TCoeff*      coeffOut,
                                          bool&        cbfOut,
                                          Distortion&       distOut,
-                                         Int               default0Save1Load2,
                                          FixedPointQuantOp quantOp)
 {
   const Bool        bIsLuma    = isLuma(compID);
@@ -483,32 +482,14 @@ void IntraRdoSearch::intraCodingTuBlock(Picture&     pic,
   PelBuf predBuf(m_scratch.pred.data(), tuSize.width, tuSize);
   PelBuf resiBuf(m_scratchResi.data(), tuSize.width, tuSize);
 
-  if (default0Save1Load2 != 2)
-  {
-    const Bool bUseFiltered = shouldFilterIntraReferences(
-      compID, chMode, tuSize.width, tuSize.height, pic.chromaFormat, slice.sps.intraSmoothingDisabled);
-    initIntraPattern(pic, slice, compID, tuLumaArea, m_trialCu.ctuRsAddr, bUseFiltered, m_trialCu);
+  const Bool bUseFiltered = shouldFilterIntraReferences(
+    compID, chMode, tuSize.width, tuSize.height, pic.chromaFormat, slice.sps.intraSmoothingDisabled);
+  initIntraPattern(pic, slice, compID, tuLumaArea, m_trialCu.ctuRsAddr, bUseFiltered, m_trialCu);
 
-    const UInt    roiWidth  = (tuSize.width << 1) + 1;
-    const UInt    roiHeight = (tuSize.height << 1) + 1;
-    const CPelBuf refBuf((bUseFiltered ? m_scratch.filteredRef : m_scratch.unfilteredRef).data(), roiWidth, roiWidth, roiHeight);
-    predictIntra(refBuf, predBuf, chMode, chType, bitDepth, true);
-
-    if (default0Save1Load2 == 1)
-    {
-      for (UInt y = 0; y < tuSize.height; ++y)
-      {
-        std::memcpy(m_sharedPredTs.data() + y * tuSize.width, predBuf.row(y), tuSize.width * sizeof(Pel));
-      }
-    }
-  }
-  else
-  {
-    for (UInt y = 0; y < tuSize.height; ++y)
-    {
-      std::memcpy(predBuf.row(y), m_sharedPredTs.data() + y * tuSize.width, tuSize.width * sizeof(Pel));
-    }
-  }
+  const UInt    roiWidth  = (tuSize.width << 1) + 1;
+  const UInt    roiHeight = (tuSize.height << 1) + 1;
+  const CPelBuf refBuf((bUseFiltered ? m_scratch.filteredRef : m_scratch.unfilteredRef).data(), roiWidth, roiWidth, roiHeight);
+  predictIntra(refBuf, predBuf, chMode, chType, bitDepth, true);
 
   computeResidual(origBlk, predBuf, resiBuf, bitDepth);
 
@@ -726,7 +707,7 @@ void IntraRdoSearch::estIntraPredLuma(Picture&     pic,
         Distortion distTmp = 0;
         bool       cbfTmp  = false;
         intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, false,
-                           origBlk, tempReco, coeffPtr, cbfTmp, distTmp, 0, m_searchQuantOp);
+                           origBlk, tempReco, coeffPtr, cbfTmp, distTmp, m_searchQuantOp);
         node.tb[COMPONENT_Y].cbf           = cbfTmp;
         node.tb[COMPONENT_Y].transformSkip = false;
         modeDistY += distTmp;
@@ -793,7 +774,7 @@ void IntraRdoSearch::estIntraPredLuma(Picture&     pic,
         Distortion tsDist = 0;
         bool       tsCbf  = false;
         intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, true,
-                           origBlk, tempReco, coeffPtr, tsCbf, tsDist, 0, m_searchQuantOp);
+                           origBlk, tempReco, coeffPtr, tsCbf, tsDist, m_searchQuantOp);
         if (tsCbf)
         {
           node.tb[COMPONENT_Y].cbf           = true;
@@ -911,7 +892,7 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
         Distortion singleDistCTmp = 0;
         bool       leafCbfTmp     = false;
         intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, false,
-                           origBlk, recoBlk, candCoeff, leafCbfTmp, singleDistCTmp, 0, m_searchQuantOp);
+                           origBlk, recoBlk, candCoeff, leafCbfTmp, singleDistCTmp, m_searchQuantOp);
         slot.cbf           = leafCbfTmp;
         slot.transformSkip = false;
         uiDist += singleDistCTmp;
@@ -1042,7 +1023,7 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
           bitDepth, recoBlk, origBlk, compID, m_trialCu.qp, qpOff, pic.chromaFormat);
         bool dctCbf = false;
         intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, false,
-                           origBlk, recoBlk, candCoeff, dctCbf, dctDist, 0, m_searchQuantOp);
+                           origBlk, recoBlk, candCoeff, dctCbf, dctDist, m_searchQuantOp);
         slot.cbf           = dctCbf;
         slot.transformSkip = false;
         bestDist           = bestDist - staleDist + dctDist;
@@ -1069,7 +1050,7 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
       Distortion tsDist = 0;
       bool       tsCbf  = false;
       intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, true,
-                         origBlk, recoBlk, candCoeff, tsCbf, tsDist, 0, m_searchQuantOp);
+                         origBlk, recoBlk, candCoeff, tsCbf, tsDist, m_searchQuantOp);
       bool keepTs = false;
       if (tsCbf)
       {

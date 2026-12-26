@@ -283,13 +283,14 @@ int main(int argc, char* argv[])
     const uint64_t       totalCabacBins = bc.cabacCtxBins + bc.cabacEpBins + bc.cabacTrmBins;
     auto calcTileImbalance = [](const uint64_t* arr, uint32_t nTiles) -> double
     {
-      if (nTiles <= 1u)
+      const uint32_t tracked = std::min<uint32_t>(nTiles, BenchCounters::kMaxTrackedTiles);
+      if (tracked <= 1u)
       {
         return 1.0;
       }
       uint64_t sum    = 0u;
       uint64_t maxVal = 0u;
-      for (uint32_t t = 0u; t < nTiles; ++t)
+      for (uint32_t t = 0u; t < tracked; ++t)
       {
         sum += arr[t];
         if (arr[t] > maxVal)
@@ -301,7 +302,7 @@ int main(int argc, char* argv[])
       {
         return 1.0;
       }
-      return (static_cast<double>(maxVal) * static_cast<double>(nTiles)) / static_cast<double>(sum);
+      return (static_cast<double>(maxVal) * static_cast<double>(tracked)) / static_cast<double>(sum);
     };
     const double tileTuImb   = calcTileImbalance(bc.tileTuCalls, bc.numTiles);
     const double tileSatdImb = calcTileImbalance(bc.tileSatdSamples, bc.numTiles);

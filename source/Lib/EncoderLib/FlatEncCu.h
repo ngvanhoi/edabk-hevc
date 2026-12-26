@@ -9,19 +9,23 @@
 
 #include "IntraRdoSearch.h"
 
-/// Flat, non-recursive, zero-heap, CABAC-free CTU/CU Intra encoder for --mode=fast (Issue #11/#12/#13/#14).
+/// Flat, non-recursive, zero-heap, CABAC-free CTU/CU Intra encoder for --mode=fast.
 class FlatEncCu
 {
 public:
   static constexpr uint32_t kMaxCuDepth            = IntraPreAnalysis::kMaxCuDepth;
-  static constexpr uint32_t kMaxLeavesPerCtu       = 64u;
   static constexpr uint32_t kMaxRqtNodesPerCtu     = IntraRdoSearch::kMaxRqtNodesPerCtu;
-  // Worst-case CABAC bin budget per CTU (Issue #47):
+  // Worst-case CABAC bin budget per CTU:
   // Above full_90f max (11,194) and Class F max (17,246) for 0% SHA256 change on standard video,
   // while capping extreme QP=0..10 white noise well inside 16 KiB/CTU.
   static constexpr uint32_t kMaxBinsPerCtu         = 24576u;
   static constexpr uint32_t kSaoHeaderHeadroomBins = 128u;
   static constexpr uint32_t kMaxIntraBinsPerCtu    = kMaxBinsPerCtu - kSaoHeaderHeadroomBins;
+
+  void setMaxIntraBinsPerCtuForTesting(uint32_t limit)
+  {
+    m_maxIntraBinsPerCtu = std::min<uint32_t>(limit, kMaxIntraBinsPerCtu);
+  }
 
   FlatEncCu(TrQuant&               trQuant,
             const StaticRateTable& rateTable,
@@ -205,6 +209,7 @@ private:
 
   CodingUnit m_metaCu{};
   CodingUnit m_publishCu{};
+  uint32_t   m_maxIntraBinsPerCtu = kMaxIntraBinsPerCtu;
 };
 
 #endif // EDABK_HEVC_ENCODERLIB_FLATENCCU_H

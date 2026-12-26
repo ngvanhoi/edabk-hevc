@@ -129,9 +129,6 @@ void TrQuant::forwardBlockFixedPoint(const TuQuantParams& params, const StaticRa
 
   switch (quantOp)
   {
-    case FixedPointQuantOp::Dzq:
-      quantIntDzq(params, transformed, coefficients, uiAbsSum, cQP);
-      break;
     case FixedPointQuantOp::ParallelRdoq:
       quantIntParallelRdoq(params, rateTable, transformed, coefficients, uiAbsSum, cQP);
       break;

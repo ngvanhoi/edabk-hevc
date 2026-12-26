@@ -210,7 +210,6 @@ private:
                           TCoeff*      coeffOut,
                           bool&        cbfOut,
                           Distortion&       distOut,
-                          Int               default0Save1Load2,
                           FixedPointQuantOp quantOp);
 
   void initIntraPattern(const Picture&    pic,
@@ -241,7 +240,6 @@ private:
   IntraPredictionScratch& m_scratch;
 
   // Single-TU scratch buffers (max TU in HEVC is MAX_TU_SIZE = 32 -> 1,024 samples).
-  std::array<Pel, kMaxTuPels>                         m_sharedPredTs{};
   std::array<Pel, kMaxTuPels>                         m_scratchResi{};
   std::array<Pel, kMaxTuPels>                         m_scratchReco{};
   std::array<Pel, kMaxTuPels>                         m_bestTuReco{};

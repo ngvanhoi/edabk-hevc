@@ -22,6 +22,7 @@ set( SRC_FILES
 
 set( INC_FILES
   Area.h
+  BenchCounters.h
   BitStream.h
   Buffer.h
   ChromaFormat.h
