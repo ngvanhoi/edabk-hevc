@@ -42,17 +42,7 @@ BENCH_STATS_RE = re.compile(
 )
 
 
-def find_default_hm_decoder() -> str:
-    env_val = os.environ.get("HM_DECODER", "")
-    if env_val and os.path.isfile(env_val):
-        return env_val
-    for cand in (
-        EDABK_ROOT.parent / "HM/bin/TAppDecoderStatic",
-        EDABK_ROOT.parent / "HEVC_reference_software/bin/TAppDecoderStatic",
-    ):
-        if cand.is_file():
-            return str(cand)
-    return ""
+from hm_utils import find_default_hm_decoder
 
 
 def get_git_commit() -> str:

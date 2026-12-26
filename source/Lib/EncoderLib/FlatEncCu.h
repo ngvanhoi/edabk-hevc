@@ -207,6 +207,9 @@ private:
   std::array<RQTNode, kPackedBestRqtNodes>   m_bestRqtStorage{};
   std::array<RQTNode, kPackedSplitRqtNodes>  m_splitRqtStorage{};
 
+  std::array<TCoeff, MAX_TU_SIZE * MAX_TU_SIZE> m_tier2WorkCoeff{};
+  std::array<TCoeff, MAX_TU_SIZE * MAX_TU_SIZE> m_tier2BestCoeff{};
+
   CodingUnit m_metaCu{};
   CodingUnit m_publishCu{};
   uint32_t   m_maxIntraBinsPerCtu = kMaxIntraBinsPerCtu;

@@ -18,19 +18,9 @@ import sys
 import tempfile
 
 
-EDABK_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-def find_default_hm_bin(name: str, env_var: str) -> str:
-    env_val = os.environ.get(env_var, "")
-    if env_val and os.path.isfile(env_val):
-        return env_val
-    parent = os.path.dirname(EDABK_ROOT)
-    for cand in (
-        os.path.join(parent, "HM", "bin", f"{name}Static"),
-        os.path.join(parent, "HEVC_reference_software", "bin", f"{name}Static"),
-    ):
-        if os.path.isfile(cand):
-            return cand
-    return ""
+from hm_utils import EDABK_ROOT as _EDABK_ROOT_PATH, find_default_hm_bin
+
+EDABK_ROOT = str(_EDABK_ROOT_PATH)
 
 
 DEFAULT_CFG = os.path.join(EDABK_ROOT, "cfg", "encoder_intra_main.cfg")
