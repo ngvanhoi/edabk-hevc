@@ -83,6 +83,26 @@ uint32_t estimateSaoBlkParamFracBits(const StaticRateTable& rt,
                                      bool                   leftMergeAvail,
                                      bool                   aboveMergeAvail,
                                      bool                   onlyEstMergeInfo);
+
+/// Exact zero-CABAC bin count mirroring CABACWriter::xWriteCoefRemainExGolomb (Issue #47).
+uint32_t countCoefRemainExGolombBins(UInt symbol,
+                                     UInt rParam,
+                                     bool useLimitedPrefixLength,
+                                     Int  maxLog2TrDynamicRange);
+
+/// Exact zero-CABAC bin count mirroring CABACWriter::codeCoeffLevels (Issue #47).
+/// Returns a conservative upper bound when cabacBypassAlignment is enabled (+1 bin per aligned CG).
+uint32_t countCoeffLevelsBins(const TCoeff*                    coeff,
+                              UInt                             width,
+                              UInt                             height,
+                              ComponentID                      compID,
+                              const Slice&                     slice,
+                              const TUEntropyCodingParameters& codingParameters,
+                              bool                             beValid);
+
+/// Exact zero-CABAC RQT header bin count (subdiv, cbf_cb, cbf_cr, cbf_luma) mirroring CABACWriter::codeTransformTree.
+/// transform_skip_flag bins are counted per active (cbf == true) TB separately so truncation stays exact.
+uint32_t countTransformTreeHeaderBins(const RQTNode* nodes, uint16_t numNodes);
 } // namespace StaticRateEstimator
 
 #endif // EDABK_HEVC_ENCODERLIB_STATICRATEESTIMATOR_H

@@ -93,4 +93,13 @@ void quantIntParallelRdoq(const TuQuantParams&   params,
                           TCoeff&                uiAbsSum,
                           const QpParam&         cQP);
 
+/// 1-step monotonic Sign-Data-Hiding parity repair after high-frequency coefficient truncation (Issue #47).
+/// For each 4x4 CG with lastNZ - firstNZ >= SBH_THRESHOLD whose parity mismatches firstNZ's sign bit,
+/// decrements the last |c| >= 2 in (firstNZ, lastNZ] by 1, or zeroes lastNZ if all are |c| == 1.
+/// Preserves firstNZ and never increases the total coded level count. Returns updated TU absSum.
+TCoeff repairSdhParityMonotonic(TCoeff*                          coeff,
+                                UInt                             width,
+                                UInt                             height,
+                                const TUEntropyCodingParameters& codingParameters);
+
 #endif // EDABK_HEVC_COMMONLIB_FIXEDPOINTQUANT_H

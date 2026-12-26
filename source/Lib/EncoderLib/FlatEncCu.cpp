@@ -8,9 +8,11 @@
 
 #include "CommonLib/BenchCounters.h"
 #include "CommonLib/ChromaFormat.h"
+#include "CommonLib/ContextModelling.h"
 #include "CommonLib/Picture.h"
 #include "CommonLib/PictureCodingStructure.h"
 #include "CommonLib/RdCost.h"
+#include "CommonLib/Rom.h"
 #include "CommonLib/Slice.h"
 #include "CommonLib/UnitTools.h"
 #include "StaticRateEstimator.h"
@@ -306,6 +308,437 @@ void FlatEncCu::publishFinalCtuToPcs(Picture&            pic,
   }
 }
 
+namespace
+{
+
+template <typename LeafT>
+void populateMetaCuFromLeaf(CodingUnit& dst, const PictureCodingStructure& pcs, uint32_t ctuRsAddr,
+                            const LeafT& leaf)
+{
+  dst.cuId                = pcs.computeCuId(ctuRsAddr, leaf.lumaArea.pos());
+  dst.ctuRsAddr           = leaf.ctuRsAddr;
+  dst.sliceStartCtuTsAddr = leaf.sliceStartCtuTsAddr;
+  dst.tileIdx             = leaf.tileIdx;
+  dst.lumaArea            = leaf.lumaArea;
+  dst.cuDepth             = leaf.cuDepth;
+  dst.partSize            = leaf.partSize;
+  dst.qp                  = leaf.qp;
+  dst.chromaIntraMode     = leaf.chromaIntraMode;
+  dst.numPUs              = leaf.numPUs;
+  dst.pus                 = leaf.pus;
+  dst.rqt.nodes.clear();
+}
+
+uint32_t countActiveTbBins(const Slice&              slice,
+                           const CodingUnit&         leafCu,
+                           const Area&               tuLumaArea,
+                           ComponentID               comp,
+                           const TransformBlockSlot& slot,
+                           const TCoeff*             coeffBuf,
+                           TUEntropyCodingParameters& outParams)
+{
+  const UInt mode = isLuma(comp) ? leafCu.puAtLuma(tuLumaArea.pos()).lumaIntraMode
+                                 : leafCu.resolvedChromaDir();
+  getTUEntropyCodingParameters(outParams, slot.tbSize.width, slot.tbSize.height, comp,
+                               deriveIntraScanType(slot.tbSize.width, comp, static_cast<Int>(mode)),
+                               slice.sps.transformSkipContext && slot.transformSkip);
+  const bool tsEligible = slice.pps.useTransformSkip &&
+                          (slot.tbSize.width <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
+  const uint32_t tsBins = tsEligible ? 1u : 0u;
+  return tsBins + StaticRateEstimator::countCoeffLevelsBins(coeffBuf,
+                                                            slot.tbSize.width,
+                                                            slot.tbSize.height,
+                                                            comp,
+                                                            slice,
+                                                            outParams,
+                                                            slice.pps.signDataHidingEnabled);
+}
+
+uint32_t truncateTuCoeffsToBudget(TCoeff*                          coeffBuf,
+                                  UInt                             width,
+                                  UInt                             height,
+                                  ComponentID                      comp,
+                                  const Slice&                     slice,
+                                  const TUEntropyCodingParameters& codingParams,
+                                  bool                             tsEligible,
+                                  uint32_t                         tuBudget,
+                                  bool&                            outNonZero)
+{
+  const UInt totalCoeffs = width * height;
+  const bool sdhEnabled  = slice.pps.signDataHidingEnabled;
+  const uint32_t tsBins  = tsEligible ? 1u : 0u;
+
+  Int lastScanPos = -1;
+  for (Int pos = static_cast<Int>(totalCoeffs) - 1; pos >= 0; --pos)
+  {
+    if (coeffBuf[codingParams.scan[pos]] != 0)
+    {
+      lastScanPos = pos;
+      break;
+    }
+  }
+
+  if (lastScanPos < 0 || tuBudget <= tsBins)
+  {
+    std::memset(coeffBuf, 0, sizeof(TCoeff) * totalCoeffs);
+    outNonZero = false;
+    return 0u;
+  }
+
+  std::array<TCoeff, MAX_TU_SIZE * MAX_TU_SIZE> workCoeff{};
+  std::array<TCoeff, MAX_TU_SIZE * MAX_TU_SIZE> bestCoeff{};
+  uint32_t                                      bestBins = 0u;
+  bool                                          bestNz   = false;
+
+  Int lo = 1;
+  Int hi = lastScanPos + 1;
+  while (lo <= hi)
+  {
+    const Int mid = lo + ((hi - lo) >> 1);
+    std::memcpy(workCoeff.data(), coeffBuf, sizeof(TCoeff) * totalCoeffs);
+    for (Int pos = mid; pos <= lastScanPos; ++pos)
+    {
+      workCoeff[codingParams.scan[pos]] = 0;
+    }
+
+    TCoeff absSum = 0;
+    if (sdhEnabled)
+    {
+      absSum = repairSdhParityMonotonic(workCoeff.data(), width, height, codingParams);
+    }
+    else
+    {
+      for (UInt i = 0u; i < totalCoeffs; ++i)
+      {
+        const TCoeff v = workCoeff[i];
+        absSum += (v < 0) ? -v : v;
+      }
+    }
+
+    const uint32_t bins = (absSum > 0)
+                            ? (tsBins + StaticRateEstimator::countCoeffLevelsBins(
+                                          workCoeff.data(), width, height, comp, slice, codingParams, sdhEnabled))
+                            : 0u;
+    if (bins <= tuBudget)
+    {
+      bestBins = bins;
+      bestNz   = (absSum > 0);
+      if (bestNz)
+      {
+        std::memcpy(bestCoeff.data(), workCoeff.data(), sizeof(TCoeff) * totalCoeffs);
+      }
+      lo = mid + 1;
+    }
+    else
+    {
+      hi = mid - 1;
+    }
+  }
+
+  if (bestNz)
+  {
+    std::memcpy(coeffBuf, bestCoeff.data(), sizeof(TCoeff) * totalCoeffs);
+    outNonZero = true;
+    return bestBins;
+  }
+
+  std::memset(coeffBuf, 0, sizeof(TCoeff) * totalCoeffs);
+  outNonZero = false;
+  return 0u;
+}
+
+} // namespace
+
+uint32_t FlatEncCu::countIntraCtuBinsUpperBound(const Slice&        slice,
+                                                ChromaFormat        chromaFmt,
+                                                const Position&     ctuOrig,
+                                                const CuStackFrame& rootFrame,
+                                                CoeffView           ctuCoeffs,
+                                                uint32_t&           outHeaderBins) const
+{
+  const UInt maxDiff    = slice.sps.log2DiffMaxMinCodingBlockSize;
+  const UInt numComps   = getNumberValidComponents(chromaFmt);
+  // 85 is the exact theoretical maximum total CU nodes (1 + 4 + 16 + 64) in a 64x64 CTU.
+  uint32_t   headerBins = 85u;
+  uint32_t   residBins  = 0u;
+
+  CodingUnit leafCu;
+  for (uint16_t i = 0u; i < rootFrame.bestLeafCount; ++i)
+  {
+    const CuLeaf& leaf = rootFrame.bestLeaves[i];
+    headerBins += (leaf.cuDepth == maxDiff) ? 1u : 0u;
+    headerBins += 6u * static_cast<uint32_t>(leaf.numPUs);
+    headerBins += 3u;
+
+    const RQTNode* nodes = rootFrame.bestRqtPool + leaf.rqtStart;
+    headerBins += StaticRateEstimator::countTransformTreeHeaderBins(nodes, leaf.rqtCount);
+
+    leafCu.lumaArea        = leaf.lumaArea;
+    leafCu.cuDepth         = leaf.cuDepth;
+    leafCu.partSize        = leaf.partSize;
+    leafCu.qp              = leaf.qp;
+    leafCu.chromaIntraMode = leaf.chromaIntraMode;
+    leafCu.numPUs          = leaf.numPUs;
+    leafCu.pus             = leaf.pus;
+
+    for (uint16_t nIdx = 0u; nIdx < leaf.rqtCount; ++nIdx)
+    {
+      const RQTNode& node = nodes[nIdx];
+      for (UInt c = 0u; c < numComps; ++c)
+      {
+        const ComponentID         comp = ComponentID(c);
+        const TransformBlockSlot& slot = node.tb[c];
+        if (!slot.present || !slot.cbf)
+        {
+          continue;
+        }
+        const uint32_t relX    = static_cast<uint32_t>(node.lumaArea.x - ctuOrig.x);
+        const uint32_t relY    = static_cast<uint32_t>(node.lumaArea.y - ctuOrig.y);
+        const uint32_t candOff = zOrderInCtu4x4(relX, relY) * (c == COMPONENT_Y ? 16u : 4u);
+        TUEntropyCodingParameters codingParams;
+        residBins += countActiveTbBins(slice, leafCu, node.lumaArea, comp, slot,
+                                       ctuCoeffs.data(comp) + candOff, codingParams);
+      }
+    }
+  }
+
+  outHeaderBins = headerBins;
+  return headerBins + residBins;
+}
+
+void FlatEncCu::buildMinimalZeroFallbackCtu(Picture&      pic,
+                                            UInt          ctuRsAddr,
+                                            const Slice&  slice,
+                                            CuStackFrame& rootFrame)
+{
+  const Position     ctuOrig   = pic.pcs.ctuOrigin(ctuRsAddr);
+  const Area&        ctuArea   = rootFrame.cuArea;
+  const uint32_t     picWidth  = static_cast<uint32_t>(pic.picWidth);
+  const uint32_t     picHeight = static_cast<uint32_t>(pic.picHeight);
+  const UInt         maxDiff   = slice.sps.log2DiffMaxMinCodingBlockSize;
+  const UInt         numComps  = getNumberValidComponents(pic.chromaFormat);
+
+  pic.pcs.clearRegion(ctuRsAddr, ctuArea);
+  std::memset(m_bestCoeff[0].y, 0, sizeof(TCoeff) * (MAX_CU_SIZE * MAX_CU_SIZE));
+  std::memset(m_bestCoeff[0].cb, 0, sizeof(TCoeff) * ((MAX_CU_SIZE >> 1) * (MAX_CU_SIZE >> 1)));
+  std::memset(m_bestCoeff[0].cr, 0, sizeof(TCoeff) * ((MAX_CU_SIZE >> 1) * (MAX_CU_SIZE >> 1)));
+
+  rootFrame.bestLeafCount = 0u;
+  rootFrame.bestRqtCount  = 0u;
+
+  struct SplitItem
+  {
+    Area     area;
+    uint32_t depth;
+  };
+  std::array<SplitItem, 32> stack{};
+  size_t                    sp = 0u;
+  stack[sp++]                  = { ctuArea, 0u };
+
+  while (sp > 0u)
+  {
+    const SplitItem item = stack[--sp];
+    if (static_cast<uint32_t>(item.area.x) >= picWidth || static_cast<uint32_t>(item.area.y) >= picHeight)
+    {
+      continue;
+    }
+
+    const bool isBoundary = (static_cast<uint32_t>(item.area.x) + item.area.width > picWidth) ||
+                            (static_cast<uint32_t>(item.area.y) + item.area.height > picHeight);
+    if (isBoundary && item.depth < maxDiff)
+    {
+      const UInt hw = item.area.width >> 1;
+      const UInt hh = item.area.height >> 1;
+      assert(sp + 4u <= stack.size());
+      for (int q = 3; q >= 0; --q)
+      {
+        const Area subArea(item.area.x + static_cast<Int>((q & 1) * hw),
+                           item.area.y + static_cast<Int>((q >> 1) * hh),
+                           hw,
+                           hh);
+        stack[sp++] = { subArea, item.depth + 1u };
+      }
+      continue;
+    }
+
+    assert(rootFrame.bestLeafCount < rootFrame.bestLeafCap);
+    const uint16_t rqtStart = rootFrame.bestRqtCount;
+    const uint16_t rqtCap   = static_cast<uint16_t>(rootFrame.bestRqtCap - rqtStart);
+    const uint16_t rqtCount = IntraRdoSearch::buildMinimalZeroRqt(
+      item.area, slice.sps.quadtreeTULog2MaxSize, rootFrame.bestRqtPool + rqtStart, rqtCap);
+    rootFrame.bestRqtCount = static_cast<uint16_t>(rqtStart + rqtCount);
+
+    CuLeaf& leaf             = rootFrame.bestLeaves[rootFrame.bestLeafCount++];
+    leaf.ctuRsAddr           = ctuRsAddr;
+    leaf.sliceStartCtuTsAddr = slice.sliceCurStartCtuTsAddr;
+    leaf.tileIdx             = pic.tileIdxMap[ctuRsAddr];
+    leaf.lumaArea            = item.area;
+    leaf.cuDepth             = static_cast<uint8_t>(item.depth);
+    leaf.partSize            = SIZE_2Nx2N;
+    leaf.qp                  = static_cast<int8_t>(slice.sliceQp);
+    leaf.chromaIntraMode     = static_cast<uint8_t>(DM_CHROMA_IDX);
+    leaf.numPUs              = 1u;
+    leaf.pus[0].lumaArea     = item.area;
+    leaf.pus[0].lumaIntraMode = static_cast<uint8_t>(DC_IDX);
+    leaf.rqtStart            = rqtStart;
+    leaf.rqtCount            = rqtCount;
+
+    populateMetaCuFromLeaf(m_metaCu, pic.pcs, ctuRsAddr, leaf);
+
+    const RQTNode* nodes = rootFrame.bestRqtPool + rqtStart;
+    for (UInt c = 0u; c < numComps; ++c)
+    {
+      const ComponentID comp = ComponentID(c);
+      for (uint16_t nIdx = 0u; nIdx < rqtCount; ++nIdx)
+      {
+        const TransformBlockSlot& slot = nodes[nIdx].tb[c];
+        if (!slot.present)
+        {
+          continue;
+        }
+        m_rdo.reconstructTuFromCoeffs(pic, slice, m_metaCu, nodes[nIdx].lumaArea, comp, slot,
+                                      nullptr, m_bestRec[0], ctuOrig);
+      }
+    }
+    pic.pcs.publishCuLeaf(m_metaCu);
+  }
+}
+
+void FlatEncCu::enforceCtuBinBudget(Picture&      pic,
+                                    UInt          ctuRsAddr,
+                                    const Slice&  slice,
+                                    CuStackFrame& rootFrame)
+{
+  const Position ctuOrig    = pic.pcs.ctuOrigin(ctuRsAddr);
+  uint32_t       headerBins = 0u;
+  uint32_t       estBins    = countIntraCtuBinsUpperBound(slice, pic.chromaFormat, ctuOrig, rootFrame,
+                                                          m_bestCoeff[0], headerBins);
+  if (estBins <= kMaxIntraBinsPerCtu)
+  {
+    return;
+  }
+
+  // Tier 2: Causal high-frequency truncation + monotonic SDH repair + inverseBlock re-reconstruction.
+  if (headerBins >= kMaxIntraBinsPerCtu)
+  {
+    buildMinimalZeroFallbackCtu(pic, ctuRsAddr, slice, rootFrame);
+    return;
+  }
+
+  const UInt     numComps              = getNumberValidComponents(pic.chromaFormat);
+  uint32_t       remainingResidualBins = kMaxIntraBinsPerCtu - headerBins;
+  uint64_t       remainingPels         = 0u;
+  for (uint16_t i = 0u; i < rootFrame.bestLeafCount; ++i)
+  {
+    const CuLeaf&  leaf  = rootFrame.bestLeaves[i];
+    const RQTNode* nodes = rootFrame.bestRqtPool + leaf.rqtStart;
+    for (uint16_t nIdx = 0u; nIdx < leaf.rqtCount; ++nIdx)
+    {
+      for (UInt c = 0u; c < numComps; ++c)
+      {
+        const TransformBlockSlot& slot = nodes[nIdx].tb[c];
+        if (slot.present && slot.cbf)
+        {
+          remainingPels += slot.tbSize.area();
+        }
+      }
+    }
+  }
+
+  if (remainingPels == 0u)
+  {
+    buildMinimalZeroFallbackCtu(pic, ctuRsAddr, slice, rootFrame);
+    return;
+  }
+
+  pic.pcs.clearRegion(ctuRsAddr, rootFrame.cuArea);
+
+  struct RqtFrame
+  {
+    int     nodeIdx;
+    uint8_t phase;
+  };
+  std::array<RqtFrame, 32> rqtStack{};
+
+  for (uint16_t i = 0u; i < rootFrame.bestLeafCount; ++i)
+  {
+    const CuLeaf& leaf  = rootFrame.bestLeaves[i];
+    RQTNode*      nodes = rootFrame.bestRqtPool + leaf.rqtStart;
+    populateMetaCuFromLeaf(m_metaCu, pic.pcs, ctuRsAddr, leaf);
+
+    size_t sp      = 0u;
+    rqtStack[sp++] = { 0, 0u };
+    while (sp > 0u)
+    {
+      const RqtFrame rf   = rqtStack[--sp];
+      RQTNode&       node = nodes[static_cast<size_t>(rf.nodeIdx)];
+      if (rf.phase == 0u && node.isSplit)
+      {
+        assert(sp + 5u <= rqtStack.size());
+        rqtStack[sp++] = { rf.nodeIdx, 1u };
+        for (int q = 3; q >= 0; --q)
+        {
+          rqtStack[sp++] = { node.childIdx[static_cast<size_t>(q)], 0u };
+        }
+        continue;
+      }
+
+      for (UInt c = 0u; c < numComps; ++c)
+      {
+        TransformBlockSlot& slot = node.tb[c];
+        if (!slot.present)
+        {
+          continue;
+        }
+        const ComponentID comp     = ComponentID(c);
+        const uint32_t    relX     = static_cast<uint32_t>(node.lumaArea.x - ctuOrig.x);
+        const uint32_t    relY     = static_cast<uint32_t>(node.lumaArea.y - ctuOrig.y);
+        const uint32_t    candOff  = zOrderInCtu4x4(relX, relY) * (c == COMPONENT_Y ? 16u : 4u);
+        TCoeff* const     coeffPtr = m_bestCoeff[0].data(comp) + candOff;
+
+        if (slot.cbf)
+        {
+          const uint64_t tuPels   = slot.tbSize.area();
+          const uint32_t tuBudget = (remainingPels > 0u)
+                                      ? static_cast<uint32_t>((static_cast<uint64_t>(remainingResidualBins) * tuPels) /
+                                                              remainingPels)
+                                      : 0u;
+          remainingPels = (remainingPels >= tuPels) ? (remainingPels - tuPels) : 0u;
+
+          TUEntropyCodingParameters codingParams;
+          uint32_t curBins = countActiveTbBins(slice, m_metaCu, node.lumaArea, comp, slot, coeffPtr, codingParams);
+          if (curBins > tuBudget)
+          {
+            const bool tsEligible = slice.pps.useTransformSkip &&
+                                    (slot.tbSize.width <= (1u << slice.pps.log2MaxTransformSkipBlockSize));
+            bool nonZero = false;
+            curBins = truncateTuCoeffsToBudget(coeffPtr, slot.tbSize.width, slot.tbSize.height, comp, slice,
+                                               codingParams, tsEligible, tuBudget, nonZero);
+            if (!nonZero)
+            {
+              slot.cbf           = false;
+              slot.transformSkip = false;
+            }
+          }
+          remainingResidualBins = (remainingResidualBins >= curBins) ? (remainingResidualBins - curBins) : 0u;
+        }
+
+        m_rdo.reconstructTuFromCoeffs(pic, slice, m_metaCu, node.lumaArea, comp, slot,
+                                      coeffPtr, m_bestRec[0], ctuOrig);
+      }
+    }
+
+    pic.pcs.publishCuLeaf(m_metaCu);
+  }
+
+  // Tier 3 backstop: guarantee strict compliance even in pathological cases.
+  estBins = countIntraCtuBinsUpperBound(slice, pic.chromaFormat, ctuOrig, rootFrame, m_bestCoeff[0], headerBins);
+  if (estBins > kMaxIntraBinsPerCtu)
+  {
+    buildMinimalZeroFallbackCtu(pic, ctuRsAddr, slice, rootFrame);
+  }
+}
+
 void FlatEncCu::compressCtuStreaming(Picture&                                      pic,
                                      UInt                                          ctuRsAddr,
                                      const Slice&                                  slice,
@@ -493,6 +926,7 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
 
     if (d == 0u)
     {
+      enforceCtuBinBudget(pic, ctuRsAddr, slice, f);
       publishFinalCtuToPcs(pic, ctuRsAddr, f.cuArea, f, m_bestCoeff[0]);
     }
     else

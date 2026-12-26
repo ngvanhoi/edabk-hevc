@@ -13,9 +13,15 @@
 class FlatEncCu
 {
 public:
-  static constexpr uint32_t kMaxCuDepth        = IntraPreAnalysis::kMaxCuDepth;
-  static constexpr uint32_t kMaxLeavesPerCtu   = 64u;
-  static constexpr uint32_t kMaxRqtNodesPerCtu = IntraRdoSearch::kMaxRqtNodesPerCtu;
+  static constexpr uint32_t kMaxCuDepth            = IntraPreAnalysis::kMaxCuDepth;
+  static constexpr uint32_t kMaxLeavesPerCtu       = 64u;
+  static constexpr uint32_t kMaxRqtNodesPerCtu     = IntraRdoSearch::kMaxRqtNodesPerCtu;
+  // Worst-case CABAC bin budget per CTU (Issue #47):
+  // Above full_90f max (11,194) and Class F max (17,246) for 0% SHA256 change on standard video,
+  // while capping extreme QP=0..10 white noise well inside 16 KiB/CTU.
+  static constexpr uint32_t kMaxBinsPerCtu         = 24576u;
+  static constexpr uint32_t kSaoHeaderHeadroomBins = 128u;
+  static constexpr uint32_t kMaxIntraBinsPerCtu    = kMaxBinsPerCtu - kSaoHeaderHeadroomBins;
 
   FlatEncCu(TrQuant&               trQuant,
             const StaticRateTable& rateTable,
@@ -144,6 +150,23 @@ private:
                             const Area&         ctuArea,
                             const CuStackFrame& rootFrame,
                             CoeffView           ctuCoeffs);
+
+  uint32_t countIntraCtuBinsUpperBound(const Slice&        slice,
+                                       ChromaFormat        chromaFmt,
+                                       const Position&     ctuOrig,
+                                       const CuStackFrame& rootFrame,
+                                       CoeffView           ctuCoeffs,
+                                       uint32_t&           outHeaderBins) const;
+
+  void enforceCtuBinBudget(Picture&      pic,
+                           UInt          ctuRsAddr,
+                           const Slice&  slice,
+                           CuStackFrame& rootFrame);
+
+  void buildMinimalZeroFallbackCtu(Picture&      pic,
+                                   UInt          ctuRsAddr,
+                                   const Slice&  slice,
+                                   CuStackFrame& rootFrame);
 
   const StaticRateTable& m_rateTable;
   bool                   m_enableAllZeroEarlyStop = true;
