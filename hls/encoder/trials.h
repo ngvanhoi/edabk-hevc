@@ -3,11 +3,20 @@
 #include <fstream>
 #include <stdexcept>
 
+inline bool& pairNextTrial() {
+    static bool pair=false;
+    return pair;
+}
+
 inline void recordTrial(const TuQuantParams& p,const StaticRateTable& rt,int qp,int effective,
                         unsigned mode,const Pel* edge,CPelBuf original,CCoeffBuf levels,
                         CPelBuf reconstructed,int sum) {
     if (!std::getenv("EDABK_HW_CAPTURE")) return;
     static std::ofstream out("tu.vec");
+    static std::ofstream pairs("tu.pairs");
+    pairs<<pairNextTrial()<<'\n';
+    pairNextTrial()=false;
+    if (!pairs) throw std::runtime_error("Failed to record TU pairing");
     auto& c=p.codingParameters;
     int n=original.width,prices[512]={};
     packRates(rt,prices);

@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-module tb_transform;
+module tb_transform #(parameter bit WIDE = 0);
     logic clk = 0, rst_n = 0;
     always #5 clk = !clk;
     `include "ready_pattern.svh"
@@ -23,7 +23,7 @@ module tb_transform;
     longint transform_samples = 0, dequant_samples = 0;
     int first_output, last_input, previous_config [2:5], period [2:5], latency [2:5];
 
-    hevc_transform transform (
+    hevc_transform #(.WIDE(WIDE)) transform (
         .clk, .rst_n, .cfg_valid, .cfg_ready,
         .cfg_log2_size(log2_size[2:0]), .cfg_inverse(inverse[0]), .cfg_dst(dst[0]),
         .cfg_skip(skip[0]), .cfg_rotate(rotate[0]),
@@ -62,7 +62,7 @@ module tb_transform;
     end
 
     task automatic run_block(input int fd);
-        int cfg_cycle;
+        int cfg_cycle, groups;
         bit nonzero;
         nonzero = 0;
         count = 1 << (2 * log2_size);
@@ -103,10 +103,11 @@ module tb_transform;
             transform_cases++;
             transform_samples += longint'(count);
             if (seed == 0) begin
-                // Each pass evaluates sixteen products per cycle and drains
-                // six pipeline stages. Bypassed blocks only need prefetch.
+                // N lines per pass, one issue per pair of input/output groups.
+                groups = (1 << log2_size) / (WIDE ? 8 : 4);
+                if (groups == 0) groups = 1;
                 if (first_output-last_input !=
-                    (skip!=0 || !nonzero ? 2 : (1 << (3*log2_size-3))+14))
+                    (skip!=0 || !nonzero ? 2 : 2*(1<<log2_size)*groups*groups+14))
                     $fatal(1, "Unexpected transform latency at log2N=%0d", log2_size);
                 if (skip == 0 && dst == 0 && inverse == 0 && nonzero)
                     latency[log2_size] = first_output - last_input;

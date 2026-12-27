@@ -152,6 +152,33 @@ q=edit_once(q,'const UInt   blkPos = codingParameters.scan[scanPos];',
             '#pragma HLS PIPELINE II=2\n    const UInt   blkPos = codingParameters.scan[scanPos];')
 q=edit_once(q,'const Int   iScanPos = (iCGScanPos << MLS_CG_SIZE) + iScanPosinCG;',
             '#pragma HLS PIPELINE II=1\n      const Int   iScanPos = (iCGScanPos << MLS_CG_SIZE) + iScanPosinCG;')
+# Main 8-bit uses unrestricted Rice codes. After removing the short prefix,
+# k increments consume (2**k - 1) << rice. Count those thresholds in parallel.
+# The largest input level is 32767. The hardware wrapper always selects Main.
+start=q.index('    else if (useLimitedPrefixLength)')
+end=q.index('    if (c1Idx < C1FLAG_NUMBER)',start)
+q=q[:start]+'''    else
+    {
+      assert(!useLimitedPrefixLength && maxLog2TrDynamicRange == 15);
+      const UInt scaled = (symbol >> uiAbsGoRice) - COEF_REMAIN_BIN_REDUCTION + 1u;
+      UInt extra = 0;
+      for (unsigned k=1; k<15; ++k) {
+#pragma HLS UNROLL
+        extra += scaled >= (1u << k);
+      }
+      iRate += static_cast<int32_t>(COEF_REMAIN_BIN_REDUCTION + uiAbsGoRice + 2*extra + 1u) << 15;
+    }
+
+'''+q[end:]
+# Evaluate max and max-1 concurrently, keeping the model's strict tie order.
+q=edit_once(q,'''  for (Int absLevel = static_cast<Int>(maxAbsLevel); absLevel >= static_cast<Int>(minAbsLevel); --absLevel)
+  {''','''  for (Int candidate = 0; candidate < 2; ++candidate)
+  {
+#pragma HLS UNROLL
+    const Int absLevel = static_cast<Int>(maxAbsLevel) - candidate;
+    if (absLevel < static_cast<Int>(minAbsLevel)) continue;''')
+q=edit_once(q,'const Int     iScanPos      = (iCGScanPos << MLS_CG_SIZE) + iScanPosinCG;',
+            '#pragma HLS PIPELINE II=6\n      const Int iScanPos = (iCGScanPos << MLS_CG_SIZE) + iScanPosinCG;')
 (out/'parallel.inc').write_text(q[:q.index('namespace\n{')]+
     block(rom,'const Int g_quantScales',';')+'\n'+block(rom,'const UInt ctxIndMap4x4','\n};')+'\n'+
     block(rom,'const UInt g_uiGroupIdx','\n};')+'\n'+ctx+'\n'+q[q.index('namespace\n{'):])

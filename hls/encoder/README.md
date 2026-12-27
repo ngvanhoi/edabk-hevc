@@ -127,3 +127,24 @@ The RDOQ core reads the packed prices RAM on demand. Keep prices, scan,
 groups and configuration stable from start through done. The prediction
 and SATD implementation in satd.h supports only the Main 8-bit square
 luma PUs supplied by the pinned model, including 64x64 preanalysis.
+
+## Transform width and concurrent TU trials
+
+See [the four configurations](../../docs/reports/issue-18-tu.md). From an
+existing build with Intra synthesized, clear HEVC_RACE, set HEVC_HM and run
+
+    python verify.py
+    $env:HEVC_TOP = 'parallel_quant'
+    vitis-run --mode hls --tcl run.tcl
+    python quant_rtl.py
+    python sweep_tu.py
+    vivado -mode batch -nolog -nojournal -source tu.tcl -tclargs route
+    vivado -mode batch -nolog -nojournal -source tu.tcl -tclargs route wide
+
+The sweep rebuilds the trace host and XSim snapshots. It writes
+build/tu_sweep.csv and leaves the four-lane snapshots active. For a
+single eight-lane run use python rtl.py --wide --paired followed by
+python cabac.py --joint --paired. Omit --paired on the second command
+for one TU engine. Each route command targets one intra_tq, writing
+reports in build/ and build/wide/ respectively. Only the internal matrix
+width changes. Each stream still transfers at most one sample per clock.

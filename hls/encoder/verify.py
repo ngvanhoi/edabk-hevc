@@ -20,6 +20,9 @@ py=sys.executable
 if not Path('../../../model-gen2.2').exists():
     run('git','-C','../../../model','worktree','add','--detach','../model-gen2.2','7400f1b9630764537bb9052fdecd59f617ce21b7')
 run(py,'stage.py')
+run('g++','-std=c++17','-O2','-Ibuild/lib','-Ibuild/lib/CommonLib',
+    'test_rice.cpp','-o','build/test_rice.exe')
+run('build/test_rice.exe')
 run('cmake','-S','../../../model-gen2.2','-B','build/ref22','-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DBUILD_TESTING=OFF')
 run('cmake','--build','build/ref22','-j4')
 for name,units in [('test',['sao.cpp']),('test_pre',['gradient.cpp','score.cpp'])]:

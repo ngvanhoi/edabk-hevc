@@ -1,6 +1,9 @@
 """Replay the hybrid encoder's final CTU commands through cabac_tile_top in XSim."""
 import os,shutil,sys
 joint="--joint" in sys.argv
+paired="--paired" in sys.argv
+if paired and not joint:
+    raise SystemExit('--paired requires --joint')
 from pathlib import Path
 from subprocess import run
 from hmcheck import decode
@@ -45,9 +48,12 @@ for w,h in cases:
         if count==0: raise RuntimeError('Missing trials')
         print('Captured',count,'TU trials',flush=True)
         Path('build/tu.vec').write_text(str(count)+'\n'+(base/'tu.vec').read_text())
-        run([shutil.which('xsim.bat') or 'xsim','pipeline','-runall','-testplusarg','TRIALS',
-             '-log','trials.log'],cwd='build',check=True)
-        if f'PASS {count} Intra' not in Path('build/trials.log').read_text():
+        if paired:
+            shutil.copy(base/'tu.pairs','build/tu.pairs')
+        snapshot,log=('paired','paired.log') if paired else ('pipeline','trials.log')
+        run([shutil.which('xsim.bat') or 'xsim',snapshot,'-runall','-testplusarg','TRIALS',
+             '-log',log],cwd='build',check=True)
+        if f'PASS {count} Intra' not in (Path('build')/log).read_text():
             raise RuntimeError('TU mismatch')
         shutil.copy('build/trial.out',base/'trial.out')
     tool('xsim','entropy' ,'-runall','-testplusarg','REPLAY','-log','cabac.log')

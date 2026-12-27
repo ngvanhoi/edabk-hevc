@@ -73,7 +73,12 @@ module intra_tq (
         .residual_TDATA(residual),.residual_TVALID(v),.residual_TREADY(r),.residual_TLAST(last));
 
 `ifdef DIRECT_PARALLEL
-    tq_parallel tq(.scan_en,.group_en,.price_en,.first_ctx,.scan_data,.group_data,.price_data,.scan_addr,.group_addr,.price_addr,
+`ifdef WIDE_TRANSFORM
+    localparam bit USE_WIDE = 1;
+`else
+    localparam bit USE_WIDE = 0;
+`endif
+    tq_parallel #(.WIDE(USE_WIDE)) tq(.scan_en,.group_en,.price_en,.first_ctx,.scan_data,.group_data,.price_data,.scan_addr,.group_addr,.price_addr,
 `else
     hevc_tq_top tq(
 `endif

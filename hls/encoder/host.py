@@ -69,6 +69,16 @@ import sys
 if '--trace' in sys.argv:
     search=build/'IntraRdoSearch.cpp'
     text=search.read_text()
+    # Pair only adjacent independent work in the mode search. A multi-leaf
+    # luma candidate may use its preceding leaf's reconstructed reference.
+    for site,condition in [
+        ('intraCodingTuBlock(pic, slice, COMPONENT_Y, nodeArea, node.trDepth, false,',
+         'numPuLeaves == 1 && modeIdx % 2 == 0 && modeIdx + 1 < numModes'),
+        ('intraCodingTuBlock(pic, slice, compID, node.lumaArea, trDepthCbfCtx, false,\n                           origBlk, recoBlk, candCoeff, leafCbfTmp,',
+         'ch == COMPONENT_Cb && numComps > COMPONENT_Cr')]:
+        if text.count(site)!=1:
+            raise RuntimeError('Missing candidate loop: '+site)
+        text=text.replace(site,'pairNextTrial() = '+condition+';\n        '+site)
     start=text.index('  m_trQuant.forwardBlockFixedPoint(')
     end=text.index('  const Int qpOff =',start)
     trial=text[start:end]

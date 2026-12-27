@@ -1,6 +1,6 @@
 // One Main 8-bit TU at a time. Outputs are independent streams in raster order.
 // Each quantized level goes both to the mode decision buffer and to dequant.
-module hevc_tq_top (
+module hevc_tq_top #(parameter bit WIDE = 0) (
     input  logic               clk,
     input  logic               rst_n,
     input  logic               cfg_valid,
@@ -62,7 +62,7 @@ module hevc_tq_top (
         end
     end
 
-    hevc_transform forward_path (
+    hevc_transform #(.WIDE(WIDE)) forward_path (
         .clk, .rst_n, .cfg_valid(start), .cfg_ready(fwd_cfg_ready), .cfg_inverse(1'b0),
         .cfg_log2_size, .cfg_dst, .cfg_skip, .cfg_rotate,
         .s_axis_tdata, .s_axis_tvalid, .s_axis_tready, .s_axis_tlast,
@@ -106,7 +106,7 @@ module hevc_tq_top (
         .m_axis_tready(dq_ready), .m_axis_tlast(dq_last)
     );
 
-    hevc_transform inverse_path (
+    hevc_transform #(.WIDE(WIDE)) inverse_path (
         .clk, .rst_n, .cfg_valid(start), .cfg_ready(inv_cfg_ready), .cfg_inverse(1'b1),
         .cfg_log2_size, .cfg_dst, .cfg_skip, .cfg_rotate,
         .s_axis_tdata(dq_data), .s_axis_tvalid(dq_valid), .s_axis_tready(dq_ready), .s_axis_tlast(dq_last),

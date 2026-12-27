@@ -1,5 +1,7 @@
-// Main 8-bit, square TU. Four outputs x four terms per step, two rounded passes.
-module hevc_transform (
+// Main 8-bit, square TU. LANES outputs x LANES terms, two rounded passes.
+module hevc_transform #(
+    parameter bit WIDE = 0
+) (
     input  logic               clk,
     input  logic               rst_n,
     input  logic               cfg_valid,
@@ -19,6 +21,11 @@ module hevc_transform (
     output logic               m_axis_tlast,
     output logic               protocol_error
 );
+    localparam int B = WIDE ? 3 : 2;
+    localparam int LANES = 1 << B;
+    localparam int AW = 10 - B;
+    localparam int GROUPS = 32 / LANES;
+    localparam int ROM_BITS = 8 * 4 * GROUPS * GROUPS;
     typedef enum logic [2:0] { CONFIG, LOAD, ISSUE, DRAIN, READ_RESULT, SEND } state_t;
     state_t state;
     logic [2:0] log2_size;
@@ -26,16 +33,16 @@ module hevc_transform (
     logic [4:0] size_mask, line, frequency, term;
     logic [9:0] last_address, index;
     logic nonzero;
-    logic [7:0] destinations [0:5];
+    logic [AW-1:0] destinations [0:5];
     logic [3:0] valid_pipe, first_pipe;
     logic [5:0] last_pipe;
-    logic [1:0] result_bank, read_row;
+    logic [B-1:0] result_bank, read_row;
     logic [4:0] shift;
     logic signed [31:0] skip_result;
     logic signed [15:0] selected;
-    logic signed [15:0] io_read [0:3], pass_read [0:3];
-    logic signed [15:0] samples [0:3], stored [0:3];
-    logic signed [7:0] weights [0:3][0:3];
+    logic signed [15:0] io_read [0:LANES-1], pass_read [0:LANES-1];
+    logic signed [15:0] samples [0:LANES-1], stored [0:LANES-1];
+    logic signed [7:0] weights [0:LANES-1][0:LANES-1];
 
     // T32 contains the coefficients of the smaller DCT-II matrices in rows
     // spaced by 32/N. Folding the phase yields 32 magnitudes for all four sizes.
@@ -94,19 +101,20 @@ module hevc_transform (
         endcase
     endfunction
 
-    // Each lane pair needs one constant per 4x4 submatrix. Generate the
+    // Each lane pair needs one constant per submatrix. Generate the
     // ROM at elaboration so there is no cosine phase arithmetic on the clock.
-    function automatic logic [2047:0] weight_rom(input logic [1:0] row, col);
-        logic [2047:0] rom;
+    function automatic logic [ROM_BITS-1:0] weight_rom(input int row, col);
+        logic [ROM_BITS-1:0] rom;
         int blocks, address;
         rom = '0;
         for (int size_log = 2; size_log <= 5; size_log++) begin
-            blocks = 1 << (size_log - 2);
+            blocks = ((1 << size_log) + LANES - 1) / LANES;
             for (int k = 0; k < blocks; k++) begin
                 for (int n = 0; n < blocks; n++) begin
-                    address = (size_log - 2) * 64 + k * 8 + n;
-                    rom[8 * address +: 8] = dct_weight({3'(k), row} << (5 - size_log),
-                                                       {3'(n), col});
+                    address = ((size_log - 2) * GROUPS + k) * GROUPS + n;
+                    if (row < (1 << size_log) && col < (1 << size_log))
+                        rom[8 * address +: 8] = dct_weight(5'((k * LANES + row) << (5 - size_log)),
+                                                           5'(n * LANES + col));
                 end
             end
         end
@@ -133,33 +141,33 @@ module hevc_transform (
     assign m_axis_tvalid = state == SEND;
     assign m_axis_tlast = m_axis_tvalid && index == last_address;
 
-    logic [7:0] store;
+    logic [AW-1:0] store;
     logic last_term, last_frequency, last_write;
     assign store = destinations[5];
 
-    // Each issue covers four terms for each of four output frequencies.
-    assign last_term = term[4:2] == size_mask[4:2];
-    assign last_frequency = frequency[4:2] == size_mask[4:2];
-    assign last_write = last_pipe[5] && store == {size_mask[4:2], size_mask};
+    assign last_term = term[4:B] == size_mask[4:B];
+    assign last_frequency = frequency[4:B] == size_mask[4:B];
+    assign last_write = last_pipe[5] && store == {size_mask[4:B], size_mask};
 
     logic [9:0] load_xy;
-    logic [1:0] load_bank;
+    logic [B-1:0] load_bank;
     assign load_xy = coordinates(skip && rotate ? index ^ last_address : index);
-    assign load_bank = load_xy[6:5] ^ load_xy[1:0];
+    assign load_bank = load_xy[5+:B] ^ load_xy[B-1:0];
 
     // Prefetch the next sample only on a transfer. Under backpressure the
     // bank outputs and result_bank stay unchanged, including on TLAST.
     logic fetch;
     logic [9:0] fetch_index, fetch_xy;
-    logic [7:0] read_address, matrix_block;
+    logic [AW-1:0] read_address;
+    logic [2*(5-B)+1:0] matrix_block;
     logic [1:0] size_index;
     assign fetch = state == READ_RESULT || (state == SEND && m_axis_tready && !m_axis_tlast);
     assign fetch_index = state == SEND ? index + 1'b1 : index;
     assign fetch_xy = coordinates(fetch_index);
-    assign read_address = state == ISSUE ? {line, term[4:2]} : fetch_xy[9:2];
+    assign read_address = state == ISSUE ? {line, term[4:B]} : fetch_xy[9:B];
     assign size_index = log2_size[1:0] - 2'd2;
-    assign matrix_block = inverse ? {size_index, term[4:2], frequency[4:2]} :
-                                    {size_index, frequency[4:2], term[4:2]};
+    assign matrix_block = inverse ? {size_index, term[4:B], frequency[4:B]} :
+                                    {size_index, frequency[4:B], term[4:B]};
 
     // Forward shifts depend on N. The inverse shifts are fixed for 8-bit video.
     always_comb begin
@@ -179,39 +187,39 @@ module hevc_transform (
 
     // Pass 1 reads io_ram and writes pass_ram. Pass 2 reads pass_ram
     // and writes the final result back to io_ram.
-    // Bank = row[1:0] XOR col[1:0]. Four adjacent reads along a row and
-    // four transposed writes down a column both hit four distinct banks.
-    // The other address bits in each bank are {row[4:0],col[4:2]}.
-    for (genvar lane = 0; lane < 4; lane++) begin : banks
-        logic signed [15:0] io_ram [0:255], pass_ram [0:255];
-        logic [1:0] read_bank, output_lane;
-        logic [7:0] store_address;
-        assign read_bank = read_row ^ 2'(lane);
-        assign output_lane = store[1:0] ^ 2'(lane);
-        assign store_address = {store[7:5], output_lane, store[4:2]};
+    // XOR banking supports both row reads and transposed column writes.
+    // For 4x4 on eight banks, ignore the four uninitialized upper samples.
+    for (genvar lane = 0; lane < LANES; lane++) begin : banks
+        logic signed [15:0] io_ram [0:(1<<AW)-1], pass_ram [0:(1<<AW)-1];
+        logic [B-1:0] read_bank, output_lane;
+        logic [AW-1:0] store_address;
+        assign read_bank = read_row ^ B'(lane);
+        assign output_lane = store[B-1:0] ^ B'(lane);
+        assign store_address = {store[AW-1:5], output_lane, store[4:B]};
         always_ff @(posedge clk) begin
             if ((state == ISSUE && !second_pass) || fetch)
                 io_read[lane] <= io_ram[read_address];
             if (state == ISSUE && second_pass)
                 pass_read[lane] <= pass_ram[read_address];
-            if (state == LOAD && s_axis_tvalid && load_bank == 2'(lane))
-                io_ram[load_xy[9:2]] <= s_axis_tdata;
+            if (state == LOAD && s_axis_tvalid && load_bank == B'(lane))
+                io_ram[load_xy[9:B]] <= s_axis_tdata;
             else if (last_pipe[5] && second_pass)
                 io_ram[store_address] <= stored[output_lane];
             if (last_pipe[5] && !second_pass)
                 pass_ram[store_address] <= stored[output_lane];
             if (valid_pipe[0])
-                samples[lane] <= second_pass ? pass_read[read_bank] : io_read[read_bank];
+                samples[lane] <= lane >= 4 && log2_size == 2 ? 16'sd0 :
+                                 second_pass ? pass_read[read_bank] : io_read[read_bank];
         end
     end
 
-    // The four products of each output share the same input samples. Both
+    // All output frequencies share the same input samples. Both
     // transforms use one physical matrix, transposed for the inverse path.
-    for (genvar out_idx = 0; out_idx < 4; out_idx++) begin : outputs
-        logic signed [23:0] products [0:3];
+    for (genvar out_idx = 0; out_idx < LANES; out_idx++) begin : outputs
+        logic signed [23:0] products [0:LANES-1];
         logic signed [31:0] partial, sum, term_sum, rounded;
-        for (genvar tap = 0; tap < 4; tap++) begin : terms
-            localparam logic [2047:0] DCT = weight_rom(2'(out_idx), 2'(tap));
+        for (genvar tap = 0; tap < LANES; tap++) begin : terms
+            localparam logic [ROM_BITS-1:0] DCT = weight_rom(out_idx, tap);
             logic signed [7:0] weight;
             always_ff @(posedge clk) begin
                 if (state == ISSUE)
@@ -225,7 +233,7 @@ module hevc_transform (
         end
         always_comb begin
             term_sum = 0;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < LANES; i++)
                 term_sum += {{8{products[i][23]}}, products[i]};
             rounded = (sum + (32'sd1 <<< (shift - 1'b1))) >>> shift;
         end
@@ -248,11 +256,11 @@ module hevc_transform (
             valid_pipe <= {valid_pipe[2:0], state == ISSUE};
             first_pipe <= {first_pipe[2:0], term == 0};
             last_pipe <= {last_pipe[4:0], state == ISSUE && last_term};
-            destinations[0] <= {frequency[4:2], line};
+            destinations[0] <= {frequency[4:B], line};
             for (int stage = 1; stage < 6; stage++)
                 destinations[stage] <= destinations[stage - 1];
-            read_row <= line[1:0];
-            if (fetch) result_bank <= fetch_xy[6:5] ^ fetch_xy[1:0];
+            read_row <= line[B-1:0];
+            if (fetch) result_bank <= fetch_xy[5+:B] ^ fetch_xy[B-1:0];
         end
     end
 
@@ -316,8 +324,8 @@ module hevc_transform (
                             line <= 0;
                             state <= DRAIN;
                         end else line <= line + 1'b1;
-                    end else frequency <= frequency + 5'd4;
-                end else term <= term + 5'd4;
+                    end else frequency <= frequency + 5'(LANES);
+                end else term <= term + 5'(LANES);
                 DRAIN: if (last_write) begin
                     if (second_pass) state <= READ_RESULT;
                     else begin

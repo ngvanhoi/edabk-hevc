@@ -28,6 +28,14 @@ Chế độ đo độ trễ có 1 slice/tile, SliceMode 3, SliceArgument 1, lọ
 
 Khởi tạo session bằng 0. IDLE hoặc DONE → RUNNING qua edabk_begin. Mỗi lần thử tăng attempt để loại phản hồi cũ. Đủ đoạn cuối của mọi tile mới chuyển DONE và phát hành AU. Tràn tile, tràn AU, lỗi AXI hoặc timeout đưa về DRAIN, hủy kích thước công bố, giữ mapping. Chỉ gọi edabk_quiesced khi phần cứng đã hết giao dịch, sau đó RETRY với cùng frame_id, buffer đủ lớn và khởi tạo lại context. Khi phát sớm cần đánh dấu hủy frame ở bên nhận nếu phát sinh lỗi. Kiểm thử CPU ở [test_frame.c](test_frame.c). Chưa xác minh cache, reset hay ngắt trên ZCU104.
 
+## Hai lượt thử TU song song
+
+[tu_dispatch.sv](tu_dispatch.sv) điều khiển hai bộ intra_tq độc lập. Bên cấp lệnh đặt `request_valid` và `paired`, giữ đến cạnh clock có `request_ready`. Khi nhận lệnh, `lane_start` bằng 01 cho một TU hoặc 11 cho hai TU. Mỗi bộ có cổng riêng đọc ảnh gốc, biên, bảng giá và scan. Giữ các vùng nhớ và cấu hình ổn định đến khi nhận kết quả. Mỗi bộ ghi level và pixel vào vùng riêng, cho phép dừng từng luồng độc lập.
+
+Bộ điều khiển ghi nhận từng xung `lane_done`, giữ `result_valid` đến khi `result_ready` và không nhận lệnh mới trong thời gian chờ. Khi `error` lên cao, hủy cả nhóm và reset đồng bộ cả hai bộ cùng bộ điều khiển. Đọc kết quả bộ 0 trước bộ 1 để giữ thứ tự thử khi bằng chi phí.
+
+Trong replay, host ghi một cờ vào `tu.pairs` cho mỗi bản ghi của `tu.vec`. Cờ 1 ghép bản ghi đó với bản ghi kế tiếp có cờ 0. Chỉ ghép hai mode luma cùng PU một lá hoặc Cb và Cr cùng node trong vòng chọn mode. TU thuộc PU luma nhiều lá, phần dư khi lẻ mode và thử Transform Skip chạy riêng. [pair_tb.sv](pair_tb.sv) kiểm tra ảnh gốc và biên của hai mode luma trước khi phát lệnh. Dữ liệu đã nạp sẵn, chưa tính thời gian cấp phát vùng nhớ, nạp dữ liệu hay ghi kết quả thắng vào ảnh tham chiếu của CTU.
+
 ## Vector EV01
 
 [golden.py](golden.py) dùng bản sao C++ có điểm ghi dữ liệu. Mỗi ca so sánh bitstream và reconstruction với bản gốc, chạy lại hai lần và so SHA-256 của từng file. manifest.json ghi tag, commit, kích thước, QP, số tile, hash và số bản ghi. Gen 2.1 lấy từ 8ccc66e, Gen 2.2 lấy từ 7400f1b. Không dùng lẫn vector giữa hai bản.
