@@ -148,3 +148,31 @@ python cabac.py --joint --paired. Omit --paired on the second command
 for one TU engine. Each route command targets one intra_tq, writing
 reports in build/ and build/wide/ respectively. Only the internal matrix
 width changes. Each stream still transfers at most one sample per clock.
+
+## Banked RDOQ, TU pipeline and two-pixel SATD
+
+See [issue #18 P0 results](../../docs/reports/issue-18-p0.md) and the
+[slot and RAM interface](INTERFACE.md). Start with the existing synthesized
+Intra predictor, clear HEVC_RACE and set HEVC_HM as above. Rebuild the
+changed HLS kernels before running the RTL tests. The new quantizer needs
+the extra gt and mag ports wired by parallel_axis.sv.
+
+    python verify.py
+    foreach ($name in 'parallel_quant','preanalysis','gradient','score') {
+        $env:HEVC_TOP = $name
+        vitis-run --mode hls --tcl run.tcl
+    }
+    python host.py --trace
+    python quant_rtl.py
+    python rtl.py --paired --pipe
+    python pre_rtl.py
+    python profile_p0.py
+    vivado -mode batch -nolog -nojournal -source tu.tcl -tclargs route
+    vivado -mode batch -nolog -nojournal -source tu.tcl -tclargs route pipe
+
+The pipeline snapshot uses four lanes. rtl.py --paired --pipe builds the
+serial, two-engine and pipelined snapshots and tests 56 synthetic TUs
+with long stalls. profile_p0.py runs joint replay on all three snapshots,
+checks both hashes after each run and writes build/p0_cycles.csv.
+The route commands write single-engine reports in build/ and build/pipe/.
+Do not regenerate the snapshots between the three replays.

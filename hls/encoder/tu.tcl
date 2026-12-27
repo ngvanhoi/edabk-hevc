@@ -2,6 +2,14 @@
 set root [file dirname [file normalize [info script]]]
 cd $root/build
 set defines [list DIRECT_PARALLEL]
+set top intra_tq
+if {[lsearch -exact $argv pipe] >= 0} {
+    if {[lsearch -exact $argv wide] >= 0} {error "tu_pipe uses four lanes"}
+    set top tu_pipe
+    file mkdir pipe
+    foreach rom [glob *.dat] {file copy -force $rom pipe}
+    cd pipe
+}
 if {[lsearch -exact $argv wide] >= 0} {
     lappend defines WIDE_TRANSFORM
     file mkdir wide
@@ -12,15 +20,16 @@ set rtl [file normalize $root/../../rtl]
 read_verilog [glob $root/../intra/work/solution/syn/verilog/hevc_intra*.v]
 read_verilog [glob $root/hls_parallel_quant/solution/syn/verilog/*.v]
 set_property include_dirs [list $rtl/common $rtl/cabac] [current_fileset]
-read_verilog -sv [list $rtl/transform/hevc_transform.sv $rtl/transform/hevc_dequant.sv $root/parallel_axis.sv $root/build/tq_parallel.sv]
-read_verilog -sv $root/intra_tq.sv
+read_verilog -sv [list $rtl/transform/hevc_transform.sv $rtl/transform/hevc_dequant.sv $root/parallel_axis.sv]
+if {$top eq "intra_tq"} {read_verilog -sv $root/build/tq_parallel.sv}
+read_verilog -sv $root/$top.sv
 set f [open tu.xdc w]
 puts $f {create_clock -period 4.000 [get_ports clk]}
 puts $f {set_input_delay 0 -clock clk [get_ports -filter {DIRECTION == IN && NAME != clk} *]}
 puts $f {set_output_delay 0 -clock clk [all_outputs]}
 close $f
 read_xdc tu.xdc
-synth_design -verilog_define $defines -top intra_tq -part xczu7ev-ffvc1156-2-e -mode out_of_context
+synth_design -verilog_define $defines -top $top -part xczu7ev-ffvc1156-2-e -mode out_of_context
 report_utilization -file tu_utilization.rpt
 report_timing_summary -file tu_synth_timing.rpt
 if {[lsearch -exact $argv route] >= 0} {

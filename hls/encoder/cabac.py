@@ -2,8 +2,9 @@
 import os,shutil,sys
 joint="--joint" in sys.argv
 paired="--paired" in sys.argv
-if paired and not joint:
-    raise SystemExit('--paired requires --joint')
+pipe="--pipe" in sys.argv
+if (pipe or paired) and (not joint or (paired and pipe)):
+    raise SystemExit('Use --joint with either --paired or --pipe')
 from pathlib import Path
 from subprocess import run
 from hmcheck import decode
@@ -48,9 +49,11 @@ for w,h in cases:
         if count==0: raise RuntimeError('Missing trials')
         print('Captured',count,'TU trials',flush=True)
         Path('build/tu.vec').write_text(str(count)+'\n'+(base/'tu.vec').read_text())
-        if paired:
+        if paired or pipe:
             shutil.copy(base/'tu.pairs','build/tu.pairs')
         snapshot,log=('paired','paired.log') if paired else ('pipeline','trials.log')
+        if pipe:
+            snapshot,log='pipetu','pipetu.log'
         run([shutil.which('xsim.bat') or 'xsim',snapshot,'-runall','-testplusarg','TRIALS',
              '-log',log],cwd='build',check=True)
         if f'PASS {count} Intra' not in (Path('build')/log).read_text():

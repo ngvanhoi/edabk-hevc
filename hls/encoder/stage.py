@@ -178,7 +178,27 @@ q=edit_once(q,'''  for (Int absLevel = static_cast<Int>(maxAbsLevel); absLevel >
     const Int absLevel = static_cast<Int>(maxAbsLevel) - candidate;
     if (absLevel < static_cast<Int>(minAbsLevel)) continue;''')
 q=edit_once(q,'const Int     iScanPos      = (iCGScanPos << MLS_CG_SIZE) + iScanPosinCG;',
-            '#pragma HLS PIPELINE II=6\n      const Int iScanPos = (iCGScanPos << MLS_CG_SIZE) + iScanPosinCG;')
+            '#pragma HLS PIPELINE II=2\n      const Int iScanPos = (iCGScanPos << MLS_CG_SIZE) + iScanPosinCG;')
+# The AXI adapter prefetches these two contiguous slices during forward
+# transform. Each bank can now supply one price per cycle independently.
+banks='const int gt[48], const int mag[12], '
+for function in ['getICRateInt','getCodedLevelInt']:
+    q=edit_once(q,function+'(const int rateTable[512],',function+'('+banks+'const int rateTable[512],')
+    q=edit_once(q,function+'(rateTable,',function+'(gt, mag, rateTable,')
+q=edit_once(q,'const int rateTable[512],\n                          CCoeffBuf',
+            banks+'const int rateTable[512],\n                          CCoeffBuf')
+q=q.replace('rateTable[base_greaterOneBits + ', 'gt[').replace('rateTable[base_levelAbsBits + ', 'mag[')
+# Keep both trial costs in registers. Each cost RAM gets exactly one
+# write per coefficient even when both level candidates improve the cost.
+a=q.index('      costCoeff0[iScanPos] = errToDistCost')
+b=q.index('    if (iCGScanPos != 0)',a)
+body=q[a:b].replace('costCoeff0[iScanPos]', 'uncoded').replace('costCoeff[iScanPos]', 'coded').replace('costSig[iScanPos]', 'sig')
+body=edit_once(body, 'uncoded = errToDistCost', 'int64_t coded, sig;\n      const int64_t uncoded = errToDistCost')
+body=edit_once(body, 'deltaU[uiBlkPos]     =', '''costCoeff0[iScanPos] = uncoded;
+      costCoeff[iScanPos] = coded;
+      costSig[iScanPos] = sig;
+      deltaU[uiBlkPos]     =''')
+q=q[:a]+body+q[b:]
 (out/'parallel.inc').write_text(q[:q.index('namespace\n{')]+
     block(rom,'const Int g_quantScales',';')+'\n'+block(rom,'const UInt ctxIndMap4x4','\n};')+'\n'+
     block(rom,'const UInt g_uiGroupIdx','\n};')+'\n'+ctx+'\n'+q[q.index('namespace\n{'):])
@@ -208,9 +228,58 @@ s=s[:a]+'''  const uint32_t scaled = minor << 6;
   }
   return count;'''+s[b:]
 # Permit true histogram and strip dependencies. No false-dependence overrides.
-for first,ii in [('const int32_t  e0  =',2), ('sumY += yRow[rx];',2),
-                 ('const int32_t devY =',2), ('const uint32_t xm  =',4),
-                 ('if (!skip[b] && hist[b] > bestVal)',1)]:
+for first,ii in [('const int32_t  e0  =',1), ('sumY += yRow[rx];',1),
+                 ('const int32_t devY =',1), ('const uint32_t xm  =',4)]:
     s=edit_once(s,first,f'#pragma HLS PIPELINE II={ii}\n      '+first)
-s=edit_once(s,'std::array<uint32_t, 32> hist{};', 'std::array<uint32_t, 32> hist;')
+s=edit_once(s,'std::array<uint32_t, 32> rawHist{};', '''uint32_t rawHist[32]{};
+#pragma HLS ARRAY_PARTITION variable=rawHist complete''')
+# The CTU contains at most 4096 gradients with |dx|+|dy| <= 510.
+# The sum in any bin fits 21 bits, and the smoothed peak fits 22.
+s=edit_once(s,'uint64_t                 totalMag = 0u;', 'bool totalMag = false;')
+s=edit_once(s,'totalMag += mag;', 'totalMag = true;')
+s=edit_once(s,'rawHist[modeToRingBin(angMode)] += mag;', '''const UInt bin = modeToRingBin(angMode);
+      for (unsigned i=0; i<32; ++i) {
+#pragma HLS UNROLL
+        if (bin==i) rawHist[i] = (rawHist[i] + mag) & 0x1fffffu;
+      }''')
+s=edit_once(s,'std::array<uint32_t, 32> hist{};', '''uint32_t hist[32];
+#pragma HLS ARRAY_PARTITION variable=hist complete''')
+s=edit_once(s,'hist[b] = rawHist', '#pragma HLS UNROLL\n    hist[b] = rawHist')
+# Four interleaved maxima. When merging the four lanes, restore the
+# original scan's strict first-bin tie rule and ignore empty bins.
+a=s.index('    int      bestIdx = -1;')
+b=s.index('    return bestIdx;',a)
+s=s[:a]+'''    uint32_t best[4] = {};
+    int bins[4] = {-1,-1,-1,-1};
+#pragma HLS ARRAY_PARTITION variable=best complete
+#pragma HLS ARRAY_PARTITION variable=bins complete
+    for (unsigned base=0; base<32; base+=4) {
+#pragma HLS PIPELINE II=1
+      for (unsigned j=0; j<4; ++j) {
+#pragma HLS UNROLL
+        unsigned b=base+j;
+        if (!skip[b] && hist[b]>best[j]) {
+          best[j]=hist[b] & 0x3fffffu;
+          bins[j]=b;
+        }
+      }
+    }
+    int bestIdx=-1;
+    uint32_t bestVal=0;
+    for (int j=0; j<4; ++j) {
+#pragma HLS UNROLL
+      if (best[j]>bestVal || (best[j]==bestVal && bins[j]<bestIdx)) {
+        bestIdx=bins[j];
+        bestVal=best[j];
+      }
+    }
+'''+s[b:]
+for name in ['masked','usedBin']:
+    decl='bool      masked[32]{};' if name=='masked' else 'bool usedBin[32]{};'
+    s=edit_once(s,decl,decl+'\n#pragma HLS ARRAY_PARTITION variable='+name+' complete')
+s=edit_once(s,'usedBin[i] =', '#pragma HLS UNROLL\n      usedBin[i] =')
+s=edit_once(s,'bool used[35]{};', 'bool used[35]{};\n#pragma HLS ARRAY_PARTITION variable=used complete')
+s=edit_once(s,'int32_t stripV[4]{};', '''int32_t stripV[4]{};
+#pragma HLS ARRAY_PARTITION variable=stripH complete
+#pragma HLS ARRAY_PARTITION variable=stripV complete''')
 p.write_text(s)

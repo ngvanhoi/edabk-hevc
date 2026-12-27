@@ -36,6 +36,16 @@ Bộ điều khiển ghi nhận từng xung `lane_done`, giữ `result_valid` đ
 
 Trong replay, host ghi một cờ vào `tu.pairs` cho mỗi bản ghi của `tu.vec`. Cờ 1 ghép bản ghi đó với bản ghi kế tiếp có cờ 0. Chỉ ghép hai mode luma cùng PU một lá hoặc Cb và Cr cùng node trong vòng chọn mode. TU thuộc PU luma nhiều lá, phần dư khi lẻ mode và thử Transform Skip chạy riêng. [pair_tb.sv](pair_tb.sv) kiểm tra ảnh gốc và biên của hai mode luma trước khi phát lệnh. Dữ liệu đã nạp sẵn, chưa tính thời gian cấp phát vùng nhớ, nạp dữ liệu hay ghi kết quả thắng vào ảnh tham chiếu của CTU.
 
+## Pipeline hai TU dùng chung một bộ tính
+
+[tu_pipe.sv](tu_pipe.sv) nhận cùng loại nhóm một hoặc hai TU độc lập qua `request_valid`, `request_ready` và `paired`. Giữ hai mô tả và vùng nhớ ổn định từ khi nhận lệnh tới khi `result_valid && result_ready`. Với một TU chỉ dùng slot 0. Mỗi mô tả chứa QP hiệu dụng đã ánh xạ chroma cùng các tham số dự đoán, biến đổi, scan, CBF và context đầu. Reset đồng bộ mức thấp sẽ hủy nhóm. Khi `error` lên cao, bỏ kết quả dở và reset trước khi phát lệnh mới.
+
+- `front_slot` chọn ảnh gốc và biên dự đoán. Hai nửa RAM prediction tách theo bit này. Sau khi gửi hệ số cuối của TU đầu và ghi nhận ap_done, có thể dự đoán và biến đổi TU sau.
+- `quant_slot` chọn bảng scan, nhóm và giá của TU đang lượng tử hóa. RAM đồng bộ trả dữ liệu sau một clock. Adapter nạp trước word 276–323 vào gt và 324–335 vào mag, kể cả khi hai QP liên tiếp giống nhau. Nạp xong cả hai bank và đủ hệ số mới khởi động HLS. Giao diện RAM giá bên ngoài vẫn dùng một cổng 32 bit.
+- `out_slot` chọn đích của cả hai luồng level và pixel. Lưu abs_sum cùng level hợp lệ vào đúng slot. Mỗi luồng có ready và TLAST riêng. Khi level cuối bị chặn, bộ điều khiển giữ pixel trong đường nghịch đến khi đã giao level. Kết quả ra theo thứ tự 0 rồi 1. Chỉ nhận nhóm mới sau khi đã trả kết quả của toàn nhóm.
+
+Phép đo pipeline dùng một bộ dự đoán, một Transform thuận, một RDOQ và một đường nghịch. Host vẫn xác định các cặp hợp lệ theo cùng quy tắc của tu_dispatch.
+
 ## Vector EV01
 
 [golden.py](golden.py) dùng bản sao C++ có điểm ghi dữ liệu. Mỗi ca so sánh bitstream và reconstruction với bản gốc, chạy lại hai lần và so SHA-256 của từng file. manifest.json ghi tag, commit, kích thước, QP, số tile, hash và số bản ghi. Gen 2.1 lấy từ 8ccc66e, Gen 2.2 lấy từ 7400f1b. Không dùng lẫn vector giữa hai bản.

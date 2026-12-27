@@ -2,7 +2,8 @@
 #include "CommonLib/FixedPointQuant.h"
 #include <cstdlib>
 
-int parallel_quant(int,int,int,unsigned,unsigned,unsigned,bool,bool,const unsigned*,const unsigned*,const int*,const int*,int*);
+int parallel_quant(int,int,int,unsigned,unsigned,unsigned,bool,bool,const unsigned*,const unsigned*,
+                   const int*,const int*,int*,const int*,const int*);
 
 inline void packRates(const StaticRateTable& rt,int prices[512]) {
     unsigned i=0;
@@ -23,6 +24,7 @@ inline void hwParallel(const TuQuantParams& p,const StaticRateTable& rt,CCoeffBu
     auto& cp=p.codingParameters;
     if(tx.stride!=tx.width || dst.stride!=tx.width) std::abort();
     sum=parallel_quant(p.log2TrSize,p.compID,qp.Qp,cp.scanType,cp.firstSignificanceMapContext,
-                       p.qtCbfCtx,p.signDataHiding,p.useTransformSkip,cp.scan,cp.scanCG,prices,tx.buf,dst.buf);
+                       p.qtCbfCtx,p.signDataHiding,p.useTransformSkip,cp.scan,cp.scanCG,prices,tx.buf,dst.buf,
+                       prices+276,prices+324);
     if(sum<0) std::abort();
 }

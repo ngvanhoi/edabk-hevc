@@ -1,0 +1,5 @@
+top,bram18,dsp,ff,lut,uram,estimated_ns
+parallel_quant,15,38,11203,19387,0,2.900
+gradient,16,8,11464,26894,0,2.908
+score,53,20,9482,15312,0,3.154
+preanalysis,69,24,20879,42904,0,3.602

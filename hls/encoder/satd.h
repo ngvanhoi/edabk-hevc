@@ -1,7 +1,7 @@
 #pragma once
 #include "EncoderLib/IntraPreAnalysis.h"
 
-// Main 8-bit luma. Use one pixel per iteration and keep only a Hadamard
+// Main 8-bit luma. Use two pixels per iteration and keep only a Hadamard
 // tile. Walsh order changes the permutation/sign, preserving the L1 norm.
 namespace satd {
 template<int N>
@@ -60,7 +60,8 @@ inline unsigned evaluate(CPelBuf orig, const IntraPredictionScratch& scratch,
     static const int angles[9]={0,2,5,9,13,17,21,26,32};
     static const int inverse[9]={0,4096,1638,910,630,482,390,315,256};
     const int angle=dir<0?-angles[idx]:angles[idx];
-    Pel top[129],left[129],mainRef[193];
+    Pel top[129],left[129],mainRef[2][193];
+#pragma HLS ARRAY_PARTITION variable=mainRef complete dim=1
     int dcSum=0;
     for (int i=0;i<=2*n;i++) {
 #pragma HLS PIPELINE II=1
@@ -68,13 +69,13 @@ inline unsigned evaluate(CPelBuf orig, const IntraPredictionScratch& scratch,
         Pel b=filter?scratch.filteredRef[i*pitch]:scratch.unfilteredRef[i*pitch];
         top[i]=a;
         left[i]=b;
-        mainRef[64+i]=vertical?a:b;
+        mainRef[0][64+i]=mainRef[1][64+i]=vertical?a:b;
         if (i && i<=n) dcSum+=a+b;
     }
     for (int i=1;i < -((n*angle)>>5);i++) {
 #pragma HLS PIPELINE II=1
         int j=(128+i*inverse[idx])>>8;
-        mainRef[64-i]=vertical?left[j]:top[j];
+        mainRef[0][64-i]=mainRef[1][64-i]=vertical?left[j]:top[j];
     }
     const int dc=(dcSum+n)>>(logSize+1);
     const int tr=top[n+1], bl=left[n+1], corner=top[0];
@@ -84,9 +85,11 @@ inline unsigned evaluate(CPelBuf orig, const IntraPredictionScratch& scratch,
         short small[4][4],large[8][8];
 #pragma HLS ARRAY_PARTITION variable=small complete dim=2
 #pragma HLS ARRAY_PARTITION variable=large complete dim=2
-        for (int p=0;p<size*size;p++) {
+        for (int p=0;p<size*size;p+=2) {
 #pragma HLS PIPELINE II=1
-            const int dx=p&(size-1), dy=p>>(n==4?2:3);
+          for (int lane=0;lane<2;lane++) {
+#pragma HLS UNROLL
+            const int dx=(p&(size-1))+lane, dy=p>>(n==4?2:3);
             const int x=bx+dx,y=by+dy;
             const int a=top[x+1], b=left[y+1];
             int pred;
@@ -100,8 +103,8 @@ inline unsigned evaluate(CPelBuf orig, const IntraPredictionScratch& scratch,
                 const int u=vertical?x:y, v=vertical?y:x;
                 const int delta=(v+1)*angle;
                 const int frac=delta&31, pos=65+u+(delta>>5);
-                int first=mainRef[pos];
-                pred=frac?((32-frac)*first+frac*mainRef[pos+1]+16)>>5:first;
+                int first=mainRef[lane][pos];
+                pred=frac?((32-frac)*first+frac*mainRef[lane][pos+1]+16)>>5:first;
                 if (!angle && !u && n<=16) {
                     pred+=((vertical?b:a)-corner)>>1;
                     pred=pred<0?0:pred>255?255:pred;
@@ -110,6 +113,7 @@ inline unsigned evaluate(CPelBuf orig, const IntraPredictionScratch& scratch,
             short residual=orig.at(x,y)-pred;
             if (n==4) small[dy][dx]=residual;
             else large[dy][dx]=residual;
+          }
         }
         total+=n==4?transform<4>(small):transform<8>(large);
     }

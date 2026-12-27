@@ -27,7 +27,7 @@ int main() {
                         bits += prefix + length + 1 - rice + length;
                     }
                 }
-                const int rate = getICRateInt(prices,level,0,0,rice,c1,c2,false,15);
+                const int rate = getICRateInt(prices+276,prices+324,prices,level,0,0,rice,c1,c2,false,15);
                 if (rate != int(bits << 15)) {
                     std::fprintf(stderr,"Rice mismatch base=%u rice=%u level=%u\n",base,rice,level);
                     return 1;

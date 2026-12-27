@@ -1,0 +1,4 @@
+top,lut,ff,bram36,dsp,uram,period_ns,wns_ns,whs_ns,internal_setup_ns,internal_hold_ns,estimated_setup_only_mhz
+b698e94_4_lanes,16274,9407,11.5,69,0,4.0,0.327,-0.080,0.327,0.019,272.26
+intra_tq,16720,9609,11.5,81,0,4.0,0.385,-0.135,0.385,0.019,276.63
+tu_pipe,16976,9881,11.5,81,0,4.0,0.251,-0.135,0.251,0.020,266.74

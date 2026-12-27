@@ -20,15 +20,21 @@ module trial_lane #(parameter int PHASE=0) (
     wire [15:0] level;
     wire [7:0] reconstructed;
     wire [31:0] abs_sum;
+    logic [31:0] captured_sum;
     logic [7:0] top0,top1,left0,left1,original;
     logic [7:0] above[0:64],side[0:64],src[0:1023],exp_rec[0:1023];
     logic [15:0] exp_level[0:1023];
-    wire rec_ready=(cycles+PHASE)%5!=0;
-    wire level_ready=(cycles+PHASE)%7>1;
+    bit stress;
+    initial stress=$test$plusargs("MIXED");
+    wire rec_ready=(cycles+PHASE)%5!=0 && (!stress || cycles%977>310);
+    wire level_ready=(cycles+PHASE)%7>1 && (!stress || cycles%503>215);
+`ifndef TU_PIPE_TEST
     intra_tq dut(.*,.log_size(s[2:0]),.mode(m[7:0]),.qp(q[5:0]),.effective_qp(eff[5:0]),
         .component_id(comp[1:0]),.scan(order_id[1:0]),.cbf(ctx[2:0]),.sdh(hide[0]),.skip(ts[0]),
         .rotate(rot[0]),.dst(use_dst[0]),.smoothing(1'b1),.strong_filter(1'b1));
+`endif
     always @(posedge clk) begin
+`ifndef TU_PIPE_TEST
 `ifdef DIRECT_PARALLEL
         if(rst_n && !ready && !error) begin
             if(dut.tq.quant.state == dut.tq.quant.RUN)
@@ -38,6 +44,7 @@ module trial_lane #(parameter int PHASE=0) (
                 transform_cycles[s]++;
         end
 `endif
+`endif
         if(scan_en) scan_data<=scans[scan_addr];
         if(group_en) group_data<=groups[group_addr];
         if(price_en) price_data<=prices[price_addr];
@@ -46,6 +53,7 @@ module trial_lane #(parameter int PHASE=0) (
         if(level_valid && level_ready) begin
             if(level!==exp_level[nq] || level_last!==(nq==sz-1) || abs_sum!==total)
                 $fatal(1,"level log2=%d mode=%d idx=%d got=%h expected=%h sum=%d expected=%d",s,m,nq,level,exp_level[nq],abs_sum,total);
+            if(nq==0) captured_sum=abs_sum;
             actual[nq]=level; nq++;
         end
         if(rec_valid && rec_ready) begin
@@ -77,7 +85,8 @@ module trial_lane #(parameter int PHASE=0) (
     endtask
     task automatic check_tu(input integer outfile);
         if(outfile) begin
-            $fdisplay(outfile,"%0d %0d",sz,abs_sum);
+            // A shared pipeline may already expose the second slot's sum.
+            $fdisplay(outfile,"%0d %0d",sz,captured_sum);
             for(int i=0;i<sz;i++) $fdisplay(outfile,"%0d %0d",$signed(actual[i]),pixels[i]);
         end
         if(nq!=sz || nr!=sz) $fatal(1,"wrong count");
