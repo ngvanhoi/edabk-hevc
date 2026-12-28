@@ -176,3 +176,19 @@ with long stalls. profile_p0.py runs joint replay on all three snapshots,
 checks both hashes after each run and writes build/p0_cycles.csv.
 The route commands write single-engine reports in build/ and build/pipe/.
 Do not regenerate the snapshots between the three replays.
+
+## System profiling
+
+See the [Gen 2.2 profile](../../docs/reports/issue-18-system.md) for the
+measurement boundaries, pinned revisions and results. Use the P0 builds
+above, plus the synthesized deblock, sao and transfer kernels. Set HEVC_HM
+for decoder validation and HEVC_RACE to RaceHorses_416x240_30.yuv with
+RaceHorses_832x480_30.yuv in the same directory.
+
+    python system_cpu.py
+    python system_rtl.py
+
+The first script builds separate Release, counter and timed encoders. The
+second runs XSim and accepts any subset of `pre trace io entropy`. Results
+are written to build/system. The per-stage RTL measurements use independent
+testbenches. Only the CPU measurements cover the entire encoding process.
