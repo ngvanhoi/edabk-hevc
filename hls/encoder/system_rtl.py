@@ -173,6 +173,30 @@ def entropy(path):
     write_csv('entropy.csv',rows)
 
 
+def cabac_profile(path):
+    """Use the same captured commands for three deterministic service patterns."""
+    compile_entropy(path)
+    rows=[]
+    for w,h in [(416,240),(832,480)]:
+        clip=Path(os.environ['HEVC_RACE']).with_name(f'RaceHorses_{w}x{h}_30.yuv').resolve()
+        n=((w+63)//64)*((h+63)//64)
+        with replay(path,clip,w,h):
+            for mode,flags in [('open',['CONTINUOUS']),('stall',[]),
+                               ('long',['CONTINUOUS','LONG_STALL'])]:
+                log=simulate(path,'entropy',f'{mode}{w}','REPLAY',*flags)
+                summary,=re.findall(r'PASS CABAC (.*)',log)
+                service=re.findall(r'SERVICE (init=.*)',log)[-1]
+                v={k:int(x) for k,x in re.findall(r'(\w+)=(\d+)',summary+' '+service)}
+                bins,cycles=v['bins'],v['cycles']
+                if (not bins or bins!=v['ctx']+v['ep']+v['trm'] or
+                    cycles!=bins+sum(v[k] for k in ('init','blocked','gap','syntax','drain')) or
+                    (mode=='open' and v['sink']) or (mode=='long' and v['max_wait']<256)):
+                    raise ValueError('Unexpected CABAC service breakdown')
+                rows.append(dict(width=w,height=h,mode=mode,ctus=n,**v,
+                                 bins_per_cycle=round(bins/cycles,4),cycles_per_ctu=round(cycles/n,2)))
+    write_csv('cabac_profile.csv',rows)
+
+
 def trace(path):
     compile_trace(path)
     rows,sizes=[],[]
@@ -267,4 +291,4 @@ if __name__=='__main__':
     for test in sys.argv[1:] or ['pre','trace','io','entropy']:
         folder=BASE/test
         folder.mkdir(parents=True,exist_ok=True)
-        {'pre':pre,'trace':trace,'io':io,'entropy':entropy}[test](folder)
+        {'pre':pre,'trace':trace,'io':io,'entropy':entropy,'cabac_profile':cabac_profile}[test](folder)

@@ -16,10 +16,15 @@ module tb_cabac;
     int first_cycle = 0, last_cycle = 0, bin_count = 0;
     int ctx_count = 0, ep_count = 0, trm_count = 0;
     bit replay;
+    bit long_stall, continuous;
+    wire sink_ready = long_stall ? (cycle%1024 >= 512) : (continuous || ready_pattern);
+    int init_cycles, blocked_core, syntax_cycles, input_gap, drain_cycles;
+    int shift_ctx, sink_wait, burst_wait, max_wait;
+    bit finishing;
 
     cabac_tile_top dut (
         .clk, .rst_n, .s_axis_tdata(command), .s_axis_tvalid(input_valid), .s_axis_tready(input_ready),
-        .m_axis_tdata(result), .m_axis_tvalid(output_valid), .m_axis_tready(ready_pattern),
+        .m_axis_tdata(result), .m_axis_tvalid(output_valid), .m_axis_tready(sink_ready),
         .m_axis_tlast(output_last), .protocol_error
     );
 
@@ -34,8 +39,30 @@ module tb_cabac;
             $fatal(1, "CABAC coefficient bank overwritten while being read");
         if (stalled && (!output_valid || {output_last, result} !== stalled_word))
             $fatal(1, "CABAC changed output under backpressure");
-        stalled = output_valid && !ready_pattern;
+        stalled = output_valid && !sink_ready;
         stalled_word = {output_last, result};
+        // Classify each clock once, from the first command to each TLAST.
+        // Output waits and renormalization overlap these categories.
+        if (first_cycle != 0) begin
+            if (stalled) begin
+                sink_wait++;
+                burst_wait++;
+                if (burst_wait>max_wait) max_wait=burst_wait;
+            end else burst_wait=0;
+            if (dut.emitter.core.in_transfer) begin
+                case (dut.emitter.core.opcode)
+                    0: init_cycles++;
+                    1: if (dut.emitter.core.shifted_bits!=dut.emitter.core.bits_left) shift_ctx++;
+                    2,3: ;
+                    5: begin finishing=1; drain_cycles++; end
+                    default: syntax_cycles++;
+                endcase
+            end else if (dut.emitter.core.initializing) init_cycles++;
+            else if (finishing) drain_cycles++;
+            else if (!dut.emitter.core.s_axis_tready) blocked_core++;
+            else if (input_ready && !input_valid) input_gap++;
+            else syntax_cycles++;
+        end
         if (dut.emitter.core.in_transfer && dut.emitter.core.opcode >= 1 && dut.emitter.core.opcode <= 3) begin
             case (dut.emitter.core.opcode)
                 1: ctx_count++;
@@ -47,7 +74,7 @@ module tb_cabac;
             consecutive = consecutive + 1;
             if (consecutive > longest_burst) longest_burst = consecutive;
         end else consecutive = 0;
-        if (output_valid && ready_pattern) begin
+        if (output_valid && sink_ready) begin
             if ($fscanf(expected_fd, "%h", expected) != 1 || {output_last, result} !== expected[8:0])
                 $fatal(1, "CABAC byte %0d, packet %0d: got %h expected %h", bytes, packet_count,
                        {output_last, result}, expected);
@@ -58,6 +85,9 @@ module tb_cabac;
                 $fwrite(stream_fd, "%c", result);
             end
             if (output_last) begin
+                finishing=0;
+                $display("SERVICE init=%0d blocked=%0d gap=%0d syntax=%0d drain=%0d shift_ctx=%0d sink=%0d max_wait=%0d",
+                         init_cycles,blocked_core,input_gap,syntax_cycles,drain_cycles,shift_ctx,sink_wait,max_wait);
                 last_cycle = cycle;
                 packet_count = packet_count + 1;
                 if (replay) $fclose(stream_fd);
@@ -70,6 +100,8 @@ module tb_cabac;
         int commands, extra;
         logic [63:0] word;
         replay = $test$plusargs("REPLAY");
+        long_stall = $test$plusargs("LONG_STALL");
+        continuous = $test$plusargs("CONTINUOUS");
         commands = $fopen("cabac.commands", "r");
         expected_fd = $fopen("cabac.bytes", "r");
         if (commands == 0 || expected_fd == 0) $fatal(1, "Missing CABAC vectors");
@@ -77,7 +109,7 @@ module tb_cabac;
         rst_n = 1;
         while ($fscanf(commands, "%h", word) == 1) begin
             // Exercise bubbles in raster input as well as output stalls.
-            if (replay && seed != 0 && random_state[4:0] == 0) begin
+            if (replay && !continuous && seed != 0 && random_state[4:0] == 0) begin
                 @(negedge clk);
                 input_valid = 0;
             end
