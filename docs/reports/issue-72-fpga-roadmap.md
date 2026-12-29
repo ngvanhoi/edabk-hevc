@@ -89,33 +89,67 @@ Vivado 2024.2 định tuyến từng khối độc lập trên `xczu7ev-ffvc1156
 
 **Cùng 1.678 lượt thử trên một CTU hoa văn, một bộ Intra–TQ dùng ít hơn 76,63% số nhịp trong XSim.** Trên hai vùng ảnh thật RaceHorses, riêng lần tối ưu ẩn bit dấu cuối tuần giảm 14,98–16,96% số nhịp của cả đường Intra–TQ (mục 2). Ảnh phẳng không kích hoạt bước này nên không giảm.
 
-Ngày 22/12, [nhánh FPGA](https://github.com/ngvanhoi/edabk-hevc/tree/c69be26d1a2342ddbe54ceb9ac2b70e7227aa382) đã có TQ và CABAC riêng, còn [Golden Model](https://github.com/ngvanhoi/edabk-hevc/tree/82987699981e948cfd56e45cfbe9f036b4865b99) đã có Gradient10. Chưa có phép đo Intra–TQ tích hợp tương ứng ngày 22/12. Bảng dưới đối chiếu mốc tích hợp đầu tiên ngày 27/12 với số đo mới nhất đến ngày 29/12. Ví dụ, hàng cuối giữ nguyên số lượt thử để đo phần tiết kiệm do thay đổi phần cứng.
+Ngày 22/12, [nhánh FPGA](https://github.com/ngvanhoi/edabk-hevc/tree/c69be26d1a2342ddbe54ceb9ac2b70e7227aa382) đã có TQ và CABAC riêng, còn [Golden Model](https://github.com/ngvanhoi/edabk-hevc/tree/82987699981e948cfd56e45cfbe9f036b4865b99) đã có Gradient10. Chưa có phép đo Intra–TQ tích hợp tương ứng ngày 22/12.
 
-| Khối và ảnh thử | Nhịp ban đầu | Nhịp mới nhất | Giảm |
+#### Phần cứng xử lý cùng một ảnh nhanh hơn bao nhiêu?
+
+Bảng dùng số nhịp mô phỏng XSim. Cột cuối cho biết cứ 100 nhịp trước đây thì nay cần bao nhiêu nhịp. Ví dụ, Intra–TQ chỉ còn cần khoảng 23 nhịp để làm cùng lượng việc.
+
+| Khối xử lý | Ảnh thử và QP | Mốc 27/12 | Mới nhất đến 29/12 | Giảm | Còn lại trên 100 nhịp |
+|---|---|---:|---:|---:|---:|
+| **Intra–TQ** | Hoa văn 64×64, QP 32 | 9.388.208 | **2.194.266** | **76,63%** | **23** |
+| Phân tích trước | Nhiễu 64×64, QP 32 | 3.473.438 | 719.396 | 79,29% | 21 |
+| Phân tích trước | Phẳng 64×64, QP 32 | 568.921 | 126.599 | 77,75% | 22 |
+| Phân tích trước | 16×24, QP 51 | 209.128 | 65.321 | 68,77% | 31 |
+| Phân tích trước | 8×8, QP 0 | 44.516 | 22.276 | 49,96% | 50 |
+
+<details>
+<summary>Chi tiết 4 lần tối ưu Intra–TQ trên cùng 1.678 lượt thử</summary>
+
+Mỗi hàng cho biết số nhịp sau một thay đổi. Ví dụ, gộp bước ẩn bit dấu tiết kiệm thêm 433.685 nhịp so với phiên bản ngay trước đó.
+
+| Phiên bản | Tổng nhịp | Nhịp tiết kiệm thêm |
+|---|---:|---:|
+| Ban đầu | 9.388.208 | — |
+| [Tối ưu lượng tử hóa RDOQ](https://github.com/ngvanhoi/edabk-hevc/blob/38a5d7caf2991feec740b7a679ecf51e4774f421/docs/reports/issue-18-fast.md) | 4.852.256 | 4.535.952 |
+| [Tối ưu xử lý khối biến đổi TU](https://github.com/ngvanhoi/edabk-hevc/blob/38a5d7caf2991feec740b7a679ecf51e4774f421/docs/reports/issue-18-tu.md) | 2.950.531 | 1.901.725 |
+| [Chia RAM thành các vùng truy cập độc lập](https://github.com/ngvanhoi/edabk-hevc/blob/38a5d7caf2991feec740b7a679ecf51e4774f421/docs/reports/issue-18-p0.md) | 2.627.951 | 322.580 |
+| Gộp bước ẩn bit dấu SDH | 2.194.266 | 433.685 |
+
+</details>
+
+#### Golden Model giảm được bao nhiêu công việc?
+
+[Thử nghiệm trên quick_9f](https://github.com/ngvanhoi/edabk-hevc/blob/7400f1b9630764537bb9052fdecd59f617ce21b7/docs/reports/issue-46-parallel-rdoq-ts-lut.md) so sánh Full RDOQ với Parallel RDOQ kết hợp thử Transform Skip có điều kiện cho mode thắng. Ví dụ, mỗi CTU giảm trung bình gần 262 lượt thử khối biến đổi.
+
+| Công việc trên một CTU | Trước | Sau | Mức giảm |
 |---|---:|---:|---:|
-| Phân tích trước, 8×8, QP 0 | 44.516 | 22.276 | 49,96% |
-| Phân tích trước, 16×24, QP 51 | 209.128 | 65.321 | 68,77% |
-| Phân tích trước, 64×64 phẳng, QP 32 | 568.921 | 126.599 | 77,75% |
-| Phân tích trước, 64×64 nhiễu, QP 32 | 3.473.438 | 719.396 | 79,29% |
-| Intra–TQ tuần tự, 64×64 hoa văn, QP 32 | 9.388.208 | 2.194.266 | 76,63% |
+| Lượt thử khối biến đổi TU trung bình | 1.233,7 | 971,8 | 21,23% |
+| Lượt lượng tử hóa RDOQ trung bình | 752,8 | 618,6 | 17,83% |
+| Phép chia 64 bit khi [quyết định bộ lọc SAO](https://github.com/ngvanhoi/edabk-hevc/blob/7400f1b9630764537bb9052fdecd59f617ce21b7/docs/reports/issue-45-sao-ram-rdcost.md) | 144 | 0 | Thay bằng vòng lặp cố định |
 
-Trên ảnh hoa văn, số nhịp giảm từ 9.388.208 xuống 4.852.256 sau [tối ưu RDOQ](https://github.com/ngvanhoi/edabk-hevc/blob/38a5d7caf2991feec740b7a679ecf51e4774f421/docs/reports/issue-18-fast.md), còn 2.950.531 sau [tối ưu đường TU](https://github.com/ngvanhoi/edabk-hevc/blob/38a5d7caf2991feec740b7a679ecf51e4774f421/docs/reports/issue-18-tu.md), 2.627.951 sau [phân bank RAM](https://github.com/ngvanhoi/edabk-hevc/blob/38a5d7caf2991feec740b7a679ecf51e4774f421/docs/reports/issue-18-p0.md) và 2.194.266 sau tối ưu SDH. SDH đã nằm trong tổng Intra–TQ.
-
-**Golden Model cũng giảm số lượt thử.** Trong [phép đo A/B trên quick_9f](https://github.com/ngvanhoi/edabk-hevc/blob/7400f1b9630764537bb9052fdecd59f617ce21b7/docs/reports/issue-46-parallel-rdoq-ts-lut.md), chuyển từ Full RDOQ sang Parallel RDOQ và chỉ thử Transform Skip có điều kiện trên mode thắng giúp giảm trung bình từ 1.233,7 xuống 971,8 lượt TU/CTU (−21,23%) và từ 752,8 xuống 618,6 lượt RDOQ/CTU (−17,83%). BD-rate Y tăng 0,1352% so với bản đối chứng. Khối [quyết định SAO](https://github.com/ngvanhoi/edabk-hevc/blob/7400f1b9630764537bb9052fdecd59f617ce21b7/docs/reports/issue-45-sao-ram-rdcost.md) đã thay 144 phép chia 64 bit bằng vòng lặp cố định. Đây là các thử nghiệm thuật toán trong tuần trên dữ liệu riêng, không nhân các tỷ lệ này với mức tăng tốc XSim.
+BD-rate Y tăng 0,1352% so với bản đối chứng trên quick_9f. Không nhân mức giảm lượt thử với mức giảm số nhịp XSim vì hai phép đo dùng dữ liệu khác nhau.
 
 ### 5.2. Còn cách mục tiêu 4K60 bao xa?
 
-Với 2.040 CTU mỗi khung, 60 khung/s và hai nhân Tile cân tải ở 250 MHz, mỗi nhân phải nhận một CTU mới sau tối đa **4.085 nhịp trung bình**. Mốc thiết kế HW-03 chặt hơn, ở 2.500 nhịp. Bảng đối chiếu từng phép đo với 4.085 nhịp. Ví dụ, CABAC cần 1,41 lần ngân sách ngay cả khi đầu ra luôn sẵn sàng.
+**Mục tiêu là mã hóa 60 khung hình 3840×2160 mỗi giây.** Mỗi khung có 2.040 CTU. Nếu hai nhân Tile chia đều tải ở 250 MHz, mỗi nhân cần nhận một CTU mới sau trung bình **4.085 nhịp** (16,34 µs). Mốc nội bộ HW-03 chặt hơn, ở 2.500 nhịp.
 
-| Khối và điều kiện | Nhịp/CTU | So với ngân sách |
-|---|---:|---:|
-| Chọn cây CU, QP 32, khoảng nhận trung bình khi có sẵn chi phí | 3.152 | 0,77× |
-| CABAC, 416×240, đầu ra luôn sẵn sàng | 5.747 | 1,41× |
-| CABAC, 832×480, đầu ra luôn sẵn sàng | 5.898 | 1,44× |
-| Phân tích trước, vùng giữa RaceHorses, QP 32 | 721.478 | 176,62× |
-| Intra–TQ tuần tự, cùng vùng giữa, 1.507 lượt thử | 1.678.109 | 410,80× |
+**Khối nào theo kịp nhịp nhận CTU?** Bảng so sánh với mốc 4.085 nhịp. Ví dụ, ở 416×240, CABAC phải tiết kiệm thêm khoảng 1.662 nhịp mỗi CTU ngay cả khi đầu ra luôn sẵn sàng.
 
-Hai hàng cuối đo thời gian xử lý riêng một vùng 64×64, còn hàng chọn cây đo khoảng nhận CTU với chi phí đã tính sẵn. [Dữ liệu phân tích trước](https://github.com/ngvanhoi/edabk-hevc/blob/38a5d7caf2991feec740b7a679ecf51e4774f421/docs/reports/data/issue-18-system/pre.csv) và kết quả mục 2 cho thấy Intra–TQ tốn 2,33 lần số nhịp phân tích trước trên vùng này. Các tỷ số trên chỉ cho biết quy mô công việc từng khối, chưa xác định FPS toàn hệ thống.
+| Khối | Điều kiện đo | Nhịp/CTU | So với mục tiêu 4K60 |
+|---|---|---:|---|
+| Chọn cây CU | QP 32, đã có sẵn chi phí | 3.152 | **Dư 933 nhịp** |
+| CABAC | 416×240, đầu ra sẵn sàng | 5.747 | **Vượt 1.662 nhịp** |
+| CABAC | 832×480, đầu ra sẵn sàng | 5.898 | **Vượt 1.813 nhịp** |
+
+**Khối nào cần ưu tiên tối ưu?** Trên cùng vùng giữa ảnh RaceHorses 64×64, QP 32, Intra–TQ tốn 2,33 lần số nhịp phân tích trước. Bảng quy đổi thời gian xử lý tuần tự ở 250 MHz để thấy quy mô công việc so với 16,34 µs.
+
+| Khối | Nhịp xử lý một vùng | Thời gian quy đổi | Ưu tiên |
+|---|---:|---:|---|
+| Intra–TQ, 1.507 lượt thử | 1.678.109 | 6,71 ms | 1 · Giảm lượt thử và xử lý song song |
+| [Phân tích trước](https://github.com/ngvanhoi/edabk-hevc/blob/38a5d7caf2991feec740b7a679ecf51e4774f421/docs/reports/data/issue-18-system/pre.csv) | 721.478 | 2,89 ms | 2 · Giảm phép tính SATD lặp lại |
+
+**Chưa xác nhận 4K60 trên bo.** Thời gian xử lý một vùng có thể dài hơn khoảng cách giữa hai lần nhận CTU khi các công đoạn chạy chồng lên nhau. Cần đo luồng liên tục để xác định FPS toàn hệ thống.
 
 **Mốc tiếp theo** là ghép bộ điều phối, RAM và hai bộ Intra–TQ trong một Tile, xử lý lỗi hold, kiểm tra bitstream và ảnh tái tạo với Golden Model. Sau đó đo khoảng nhận CTU liên tục, thời gian chờ và FPS từ DDR đến bitstream trên ZCU104 trước khi nhân bản Tile.
 
