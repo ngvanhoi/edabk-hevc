@@ -1,0 +1,9 @@
+version,case,cycles,interval
+before,synthetic,698219,698220
+before,center,721478,721479
+before,corner,715766,715767
+before,flat,126599,126600
+after,synthetic,699252,699253
+after,center,722511,722512
+after,corner,716799,716800
+after,flat,97407,97408

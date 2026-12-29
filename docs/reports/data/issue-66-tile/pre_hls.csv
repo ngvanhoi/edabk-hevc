@@ -1,0 +1,3 @@
+version,target_ns,estimate_ns,uncertainty_ns,bram18,dsp,ff,lut,uram
+before,4.00,3.602,1.08,69,24,20879,42904,0
+after,4.00,3.602,1.08,69,24,21025,43140,0
