@@ -199,6 +199,30 @@ body=edit_once(body, 'deltaU[uiBlkPos]     =', '''costCoeff0[iScanPos] = uncoded
       costSig[iScanPos] = sig;
       deltaU[uiBlkPos]     =''')
 q=q[:a]+body+q[b:]
+# SDH needs the two nonzero endpoints and only the sum's low bit.
+# Every position outside those endpoints is zero. XOR of signed levels'
+# low bits gives the same parity as adding them, including negatives.
+a=q.index('    Int       cgAbsSum       = 0;', q.index('void signBitHidingHdqInt'))
+b=q.index('    if (lastNZPosInCG >= 0 && lastCG == -1)',a)
+q=q[:a]+'''    UInt parity = 0;
+    sdh_bounds: for (Int n = 0; n < static_cast<Int>(groupSize); ++n)
+    {
+#pragma HLS PIPELINE II=1
+      const TCoeff level = piQCoef[codingParameters.scan[n + subPos]];
+      if (level != 0)
+      {
+        if (firstNZPosInCG == static_cast<Int>(groupSize)) firstNZPosInCG = n;
+        lastNZPosInCG = n;
+      }
+      parity ^= static_cast<UInt>(level) & 1u;
+    }
+
+'''+q[b:]
+q=edit_once(q,'static_cast<UInt>(cgAbsSum & 0x1)', 'parity')
+# Keep the descending order and strict comparison in the model's cost scan.
+q=edit_once(q,'''          const UInt blkPos = codingParameters.scan[n + subPos];''',
+            '''#pragma HLS PIPELINE II=1
+          const UInt blkPos = codingParameters.scan[n + subPos];''')
 (out/'parallel.inc').write_text(q[:q.index('namespace\n{')]+
     block(rom,'const Int g_quantScales',';')+'\n'+block(rom,'const UInt ctxIndMap4x4','\n};')+'\n'+
     block(rom,'const UInt g_uiGroupIdx','\n};')+'\n'+ctx+'\n'+q[q.index('namespace\n{'):])

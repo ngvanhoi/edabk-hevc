@@ -82,7 +82,7 @@ def monitor():
     core,=re.findall(r'parallel_quant_quantIntParallelRdoq\s+(grp_quantIntParallelRdoq_fu_\d+)\(',src)
     body=(QUANT/'parallel_quant_quantIntParallelRdoq.v').read_text()
     names=re.findall(r'wire\s+(grp_\w+_fu_\d+)_ap_start;',body)
-    ids=['512_1','534_2','573_4','596_5','629_6','802_10','signBitHiding']
+    ids=['501_1','523_2','562_4','585_5','618_6','791_10','signBitHiding']
     if len(names)!=7 or not all(k in n for k,n in zip(ids,names)):
         raise ValueError('Check HLS loop mapping')
     sv='integer stalls_l=0,stalls_r=0;\n'
