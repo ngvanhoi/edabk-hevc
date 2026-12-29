@@ -2,6 +2,24 @@
 
 Đề xuất v1 cho [#15](https://github.com/ngvanhoi/edabk-hevc/issues/15), chờ duyệt chung. Đã có IP chuyển hình chữ nhật, hàm điều khiển MMIO và mã C kiểm tra descriptor, quản lý phiên và ghép dữ liệu. Chưa có bộ đọc descriptor trên PL. ARM giữ bảng này và lập trình từng lượt chuyển. Mỗi cổng có một chủ sở hữu.
 
+## Kênh chọn cây CU của một Tile
+
+[partition_axis.sv](partition_axis.sv) dùng một clock, reset đồng bộ mức thấp và nhận dữ liệu ở cạnh lên có cả `TVALID` lẫn `TREADY`. Giữ nguyên dữ liệu và `TLAST` khi chờ. Reset hủy các gói đang xử lý. Sau reset, nguồn gửi lại từ đầu CTU. Đây là giao diện nội bộ PL trước bước kiểm tra giới hạn bin.
+
+Mỗi CTU có 85 từ vào 192 bit, xếp lần lượt theo các mức 64, 32, 16 và 8 pixel. Trong một mức xếp theo hàng, kể cả vị trí nằm ngoài ảnh. Ví dụ, từ số 0 chứa chi phí của CU gốc và kích thước vùng hợp lệ.
+
+| Bit đầu vào | Ý nghĩa |
+|---|---|
+| 63..0 và 127..64 | Chi phí bit dạng phân số và tổng bình phương sai số của phương án giữ CU |
+| 159..128 | Chi phí báo chia CU theo cùng đơn vị bit phân số |
+| 160 và 161 | Bỏ xét chia CU và cờ chia PU NxN |
+| 168..162 và 175..169 | Chiều rộng và chiều cao tại từ 0, bội 8 trong khoảng 8–64 |
+| 181..176 | QP 0–51 tại từ 0. Ghi 0 cho các bit dự phòng |
+
+Nguồn đặt `TLAST` ở từ 84 khi đếm từ 0. Sai kích thước, QP hoặc độ dài làm `packet_error` lên một nhịp, gói lỗi không có kết quả. Nếu thiếu dấu kết thúc thì bộ nhận bỏ dữ liệu cho tới `TLAST` hoặc reset. Các chi phí và cờ phải có cùng ngữ cảnh với model.
+
+Mỗi từ ra 160 bit mang một TU. Các byte thấp lần lượt chứa x, y, cạnh và chỉ số CU. Bit 95..32 và 159..96 lặp lại tổng chi phí bit và sai số của CTU. `TLAST` đánh dấu TU cuối. Bộ nhớ đầu vào cho phép nạp CTU kế trong lúc trả kết quả trước. Mạch chờ nhận hết kết quả cũ mới chạy chọn cây kế tiếp.
+
 ## Thanh ghi AXI4-Lite của transfer
 
 Địa chỉ byte tương đối từ base của từng IP, đọc/ghi 32 bit little-endian. Địa chỉ vật lý khi tích hợp do Address Editor cấp. Dùng polling, tắt ngắt và auto-restart.
@@ -10,11 +28,13 @@
 |---|---|---|
 | 0x00 | RW | bit 0 start, 1 done và 3 ready xóa khi đọc, 2 idle, 7 auto-restart, 9 interrupt |
 | 0x04 / 0x08 / 0x0C | RW | GIE, IER, ISR theo Vitis HLS. Ghi 1 để đảo bit tương ứng trong ISR |
-| 0x10 | R | bit 0 bằng 1 nếu IP chấp nhận vùng nhớ |
+| 0x10 | R | bit 0 bằng 1 nếu IP chấp nhận vùng nhớ. Trạng thái này chưa phản ánh lỗi AXI |
 | 0x18 / 0x1C | RW | địa chỉ byte DDR 64 bit, phần thấp trước |
 | 0x24 / 0x2C | RW | capacity từ byte đầu của hình chữ nhật, stride theo byte |
 | 0x34 / 0x3C | RW | chiều rộng và cao của lượt chuyển, 1–64 |
 | 0x44 | RW | 0 đọc từ DDR, 1 ghi ra DDR |
+
+[dma_status.sv](dma_status.sv) theo dõi phản hồi R/B của bus 32 bit. Xóa bộ đếm khi không còn giao dịch, trước lệnh mới. Đợi truyền xong rồi kiểm tra cả hai cờ lỗi trước khi sử dụng dữ liệu. Nếu có SLVERR hoặc DECERR, bỏ dữ liệu đích. Bộ đếm đọc tính số nhịp nhận từ 32 bit gồm phần căn hàng. Bộ đếm ghi tính byte theo WSTRB kể cả khi phản hồi sau đó báo lỗi. Hiện các tín hiệu này được kiểm tra ở mô phỏng và chưa ánh xạ vào thanh ghi PS.
 
 Kiểm tra idle trước khi ghi. Khi đọc thấy done, đọc kết quả 0x10. Xem [transfer_driver.h](transfer_driver.h) và [dma_tb.sv](dma_tb.sv). Địa chỉ lệnh chuyển là base + y × stride + x, trừ cùng offset khỏi capacity sau khi kiểm tra phạm vi. Vùng cục bộ stride 64 byte. Mapping bao trọn các từ bus 32 bit chạm tới, kể cả từ cuối chưa dùng hết. Clean nguồn và clean/invalidate đích trước DMA. Dùng hàng rào bộ nhớ rồi invalidate đích sau DMA trên cổng không coherent.
 

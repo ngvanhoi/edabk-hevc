@@ -18,6 +18,15 @@ module dma_tb;
     wire [31:0] wd;
     wire [3:0] strobe;
     bit pending,reading,reply;
+    bit clear_status;
+    bit [1:0] fault;
+    wire read_error,write_error;
+    wire [31:0] read_beats,write_bytes,write_wait;
+    wire [1:0] rresp=fault[0] ? 2'b10 : 2'b00;
+    wire [1:0] bresp=fault[1] ? 2'b11 : 2'b00;
+    dma_status monitor(.clk,.rst_n,.clear(clear_status),.rvalid(reading),.rready(mrr),
+        .bvalid(reply),.bready(mbr),.wvalid(mwv),.wready,.rresp,.bresp,.wstrb(strobe),
+        .read_error,.write_error,.read_beats,.write_bytes,.write_wait);
     int wc,rc,wa,ra,cycles,transactions;
     wire accept=!pending && !reply && cycles%3!=0;
     wire racc=!reading && cycles%4!=0;
@@ -34,12 +43,12 @@ module dma_tb;
         .m_axi_mem_AWLEN(len),.m_axi_mem_AWSIZE(wsize),
         .m_axi_mem_WDATA(wd),.m_axi_mem_WSTRB(strobe),.m_axi_mem_WLAST(mlast),
         .m_axi_mem_WVALID(mwv),.m_axi_mem_WREADY(wready),
-        .m_axi_mem_BREADY(mbr),.m_axi_mem_BVALID(reply),.m_axi_mem_BRESP(2'd0),
+        .m_axi_mem_BREADY(mbr),.m_axi_mem_BVALID(reply),.m_axi_mem_BRESP(bresp),
         .m_axi_mem_BID(1'b0),.m_axi_mem_BUSER(1'b0),
         .m_axi_mem_ARVALID(mrv),.m_axi_mem_ARADDR(mra),.m_axi_mem_ARREADY(racc),
         .m_axi_mem_ARLEN(rlen),.m_axi_mem_ARSIZE(rsize),
         .m_axi_mem_RREADY(mrr),.m_axi_mem_RVALID(reading),.m_axi_mem_RLAST(rc==0),
-        .m_axi_mem_RDATA(rd),.m_axi_mem_RRESP(2'd0),.m_axi_mem_RID(1'b0),.m_axi_mem_RUSER(1'b0));
+        .m_axi_mem_RDATA(rd),.m_axi_mem_RRESP(rresp),.m_axi_mem_RID(1'b0),.m_axi_mem_RUSER(1'b0));
     always @(posedge clk) begin
         cycles<=cycles+1;
         if(cycles>1000000) $fatal(1,"timeout");
@@ -80,13 +89,47 @@ module dma_tb;
         do @(posedge clk); while(!rv);
         d=data; @(negedge clk);
     endtask
-    task automatic go(input int base,input int capacity,input int dir,input int valid);
+    task automatic go(input int base,input int capacity,input int dir,input int valid,
+                      input int stride=73,input int width=61,input int height=64);
         int d;
-        put('h18,base); put('h1c,0); put('h24,capacity); put('h2c,73);
-        put('h34,61); put('h3c,64); put('h44,dir); put(0,1);
+        put('h18,base); put('h1c,0); put('h24,capacity); put('h2c,stride);
+        put('h34,width); put('h3c,height); put('h44,dir); put(0,1);
         do get(0,d); while(!(d&2));
         get('h10,d);
         if(d!==valid) $fatal(1,"status");
+    endtask
+    task automatic reset_status;
+        clear_status=1;
+        @(negedge clk);
+        clear_status=0;
+    endtask
+    task automatic plane(input int frame_id,input int component);
+        int w,h,s,nx,ny,off,span;
+        w=component==0 ? 96 : 48;
+        h=component==0 ? 72 : 36;
+        s=w+7;
+        reset_status();
+        for (int i=0;i<8192;i++) begin
+            mem[i]=i*17+frame_id*79+component*51;
+            mem[8192+i]=8'hcc;
+        end
+        for (int y=0;y<h;y+=64) for (int x=0;x<w;x+=64) begin
+            nx=w-x>64 ? 64 : w-x;
+            ny=h-y>64 ? 64 : h-y;
+            off=3+y*s+x;
+            span=(ny-1)*s+nx;
+            go(off,span,0,1,s,nx,ny);
+            for (int j=0;j<ny;j++) for (int i=0;i<nx;i++)
+                if (tile[64*j+i]!==mem[off+j*s+i]) $fatal(1,"read mismatch");
+            go(8192+off,span,1,1,s,nx,ny);
+        end
+        for (int i=0;i<8192;i++)
+            if (mem[8192+i]!==((i>=3 && i<3+h*s && (i-3)%s<w) ? mem[i] : 8'hcc))
+                $fatal(1,"DDR guard or data mismatch %0d",i);
+        if (read_error || write_error || write_bytes!==w*h || !read_beats || !write_wait)
+            $fatal(1,"DMA counters");
+        $display("PLANE frame=%0d component=%0d bytes=%0d read_beats=%0d write_wait=%0d",
+                 frame_id,component,write_bytes,read_beats,write_wait);
     endtask
     initial begin
         int prior;
@@ -102,6 +145,20 @@ module dma_tb;
         prior=transactions;
         go(9216,4659,1,0);
         if(transactions!=prior) $fatal(1,"overflow");
+        if ($test$plusargs("FRAMES")) begin
+            reset_status();
+            fault=1;
+            go(4080,4660,0,1);
+            if (!read_error || write_error) $fatal(1,"RRESP");
+            reset_status();
+            fault=2;
+            go(9216,4660,1,1);
+            if (read_error || !write_error) $fatal(1,"BRESP");
+            fault=0;
+            for(int frame_id=0;frame_id<2;frame_id++)
+                for(int component=0;component<3;component++) plane(frame_id,component);
+            $display("PASS two frames 20736 bytes and both AXI response errors");
+        end
         $display("PASS AXI DDR read write stride overflow");
         $finish;
     end

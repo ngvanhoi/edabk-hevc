@@ -274,6 +274,7 @@ def io(path):
     tb=(ROOT/'dma_tb.sv').read_text().replace("put('h18,base);","int first_cycle; first_cycle=cycles; put('h18,base);")
     tb=tb.replace("get('h10,d);","get('h10,d); "+'$display("CYC dma%0d%0d %0d",dir,valid,cycles-first_cycle);')
     (path/'dma_tb.sv').write_text(tb)
+    tool(path,'xvlog','-sv',ROOT/'dma_status.sv')
     for top,marker,items in [('filter','PASS 156 DBF and 72 SAO',[('db',156),('sa16',24),('sa32',24),('sa64',24)]),
                              ('dma','PASS AXI',[('dma01',1),('dma11',1),('dma10',1)])]:
         tool(path,'xvlog','-sv',top+'_tb.sv')
