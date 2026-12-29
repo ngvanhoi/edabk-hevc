@@ -22,7 +22,11 @@ module tb_cabac;
     int shift_ctx, sink_wait, burst_wait, max_wait;
     bit finishing;
 
+`ifdef CABAC_BUFFER_IO
+    cabac_tile_top #(.BUFFER_IO(1)) dut (
+`else
     cabac_tile_top dut (
+`endif
         .clk, .rst_n, .s_axis_tdata(command), .s_axis_tvalid(input_valid), .s_axis_tready(input_ready),
         .m_axis_tdata(result), .m_axis_tvalid(output_valid), .m_axis_tready(sink_ready),
         .m_axis_tlast(output_last), .protocol_error

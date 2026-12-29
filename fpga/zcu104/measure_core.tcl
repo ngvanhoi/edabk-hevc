@@ -34,6 +34,9 @@ if {[info exists ::env(EDABK_CORE_PORT_TIMING)]} {
 close $constraints
 read_xdc "${top}.xdc"
 set mode {}
+if {$top eq "cabac_tile_top" && [lsearch -exact $argv buffered] >= 0} {
+    lappend args_with_includes -generic BUFFER_IO=1
+}
 if {[info exists ::env(EDABK_CORE_PORT_TIMING)]} { set mode [list -mode out_of_context] }
 synth_design -top $top -part xczu7ev-ffvc1156-2-e {*}$args_with_includes {*}$mode
 report_utilization -file "${top}_synth_util.rpt"
@@ -43,6 +46,7 @@ opt_design
 place_design
 phys_opt_design
 route_design
+report_route_status -file "${top}_route_status.rpt"
 report_timing -from [all_registers] -to [all_registers] -delay_type max -max_paths 10 -file "${top}_internal_max.rpt"
 report_timing -from [all_registers] -to [all_registers] -delay_type min -max_paths 10 -file "${top}_internal_min.rpt"
 report_utilization -file "${top}_route_util.rpt"
