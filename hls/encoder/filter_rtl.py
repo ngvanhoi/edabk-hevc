@@ -12,7 +12,7 @@ for name in ('deblock','sao'):
     for p in v.glob('*.dat'): shutil.copy(p,b/p.name)
     (b/'filters.f').write_text('\n'.join(str(p.resolve().as_posix()) for p in v.glob('*.v'))+'\n')
     tool('xvlog','-f','filters.f')
-tool('xvlog','-sv','../filter_tb.sv')
+tool('xvlog','-sv','../sao_window.sv','../filter_tb.sv')
 tool('xelab','filter_tb','-timescale','1ns/1ps','-s','filters')
 tool('xsim','filters','-runall','-log','filters.log')
 if 'PASS 156 DBF and 24 SAO' not in (b/'filters.log').read_text(): raise SystemExit('Filters mismatch')

@@ -13,7 +13,7 @@ module filter_tb;
     deblock d(.ap_clk(clk),.ap_rst(rst),.ap_start(db),.ap_done(d_done),.ap_return(db_ok),
         .window_address0(wa),.window_ce0(wc),.window_we0(we),.window_q0(wd),.window_d0(value),
         .p(qp),.q(qp),.component_r(comp),.chromaOffset(0),.beta(0),.tc(0),.disableP(1'b0),.disableQ(1'b0));
-    sao s(.ap_clk(clk),.ap_rst(rst),.ap_start(sa),.ap_done(s_done),.ap_return(sa_ok),
+    sao_window s(.ap_clk(clk),.ap_rst(rst),.ap_start(sa),.ap_done(s_done),.ap_return(sa_ok),
         .src_address0(ra),.src_ce0(rc),.src_q0(sd),.dst_address0(da),.dst_ce0(dc),.dst_we0(de),
         .dst_d0(filtered),.w(16),.h(8),.type_r(kind),.offsets_address0(oa),.offsets_ce0(oc),.offsets_q0(od),.mask);
     always @(posedge clk) begin
