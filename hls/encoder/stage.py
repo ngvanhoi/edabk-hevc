@@ -26,14 +26,9 @@ p=out/'EncoderLib/IntraPreAnalysis.cpp'
 s=p.read_text()
 s=s.replace('std::array<int32_t, 52> t{};', 'int32_t t[52]{};').replace('return t;', 'return {'+','.join('t[%d]'%i for i in range(52))+'};')
 p.write_text(s)
-# Keep only the stateless pixel operation. The enclosing model owns picture vectors.
 def block(text, start, end):
     i=text.index(start)
     return text[i:text.index(end,i)+len(end)]
-s=(src/'CommonLib/SampleAdaptiveOffset.cpp').read_text()
-h=(src/'CommonLib/SampleAdaptiveOffset.h').read_text()
-(out/'sao.inc').write_text('#include "CommonLib/Buffer.h"\n'+block(h,'struct SaoBoundaryAvail','\n};')+'\n'+
-    block(s,'inline Int saoSgn','\n}')+'\n'+block(s,'void SampleAdaptiveOffset::offsetSubBlock','\n}').replace('SampleAdaptiveOffset::','')+'\n')
 with (out/'CommonLib/DeblockingFilter.cpp').open('a') as f:
     f.write('\n'+block((src/'CommonLib/Rom.cpp').read_text(),'const UChar g_aucChromaScale','\n};')+'\n')
 # Score directly from the selected reference border in the staged CTU path.
@@ -43,8 +38,30 @@ s='#include "satd.h"\n'+p.read_text()
 start=s.index('      predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf')
 end=s.index('      assert(cfg.bitDepth > 8 || had',start)
 s=s[:start]+'''      EDABK_BENCH_ADD_STAGE1_SATD_SAMPLES(puW, puH);
-      const Distortion had = satd::evaluate(origPu, scratch, uiMode, bUseFilter);
+      if (i==0 || !constantBorder)
+        cachedHad = satd::evaluate(origPu, scratch, uiMode, bUseFilter);
+      const Distortion had = cachedHad;
 '''+s[end:]
+# At the root, a constant top/left reference predicts that same value
+# for all seven modes. Do not assume the interior of the PU is constant.
+# Keep this check off the hundreds of smaller PUs and out of full RDO.
+loop='    for (uint32_t i = 0u; i < kPreAnalysisBaseModes; ++i)'
+if s.count(loop)!=1:
+    raise ValueError('Check preanalysis scoring loop')
+s=s.replace(loop,'''    bool constantBorder = puW==64 && puH==64;
+    if (constantBorder) {
+      const Pel ref = unfilteredBuf.at(0,0);
+      for (unsigned j=0; j<=128; ++j) {
+#pragma HLS PIPELINE II=1
+        if (unfilteredBuf.at(j,0)!=ref || unfilteredBuf.at(0,j)!=ref ||
+            filteredBuf.at(j,0)!=ref || filteredBuf.at(0,j)!=ref) {
+          constantBorder=false;
+          break;
+        }
+      }
+    }
+    Distortion cachedHad=0;
+'''+loop)
 p.write_text(s)
 p=out/'CommonLib/IntraPrediction.cpp'
 s=p.read_text()

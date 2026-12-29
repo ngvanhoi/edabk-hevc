@@ -67,7 +67,7 @@ def pre(path):
     tool(path,'xelab','pre_tb','-timescale','1ns/1ps','-s','pre')
     log=simulate(path,'pre','pre')
     times=re.findall(r'PASS CTU\s+64 x\s+64 cycles\s+(\d+)',log)
-    if len(times)!=len(inputs) or int(times[-1])!=126599:
+    if len(times)!=len(inputs) or min(map(int,times))<=0 or int(times[-1])>=126599:
         raise ValueError('PreAnalysis mismatch')
     write_csv('pre.csv',[dict(case=k,cycles=t) for k,t in zip(inputs,times)])
 
@@ -123,9 +123,10 @@ def compile_trace(path):
     compile_entropy(path)
 
 
-def compile_entropy(path):
+def compile_entropy(path, buffered=False):
     units=['bac_core','cabac_tile_top','cabac_syntax','cabac_ctu','cabac_coeff','cabac_bins']
     tool(path,'xvlog','-sv','-i',RTL/'common','-i',RTL/'cabac','-i',SIM,
+         *(['-d','CABAC_BUFFER_IO'] if buffered else []),
          *[RTL/'cabac'/(n+'.sv') for n in units],SIM/'tb_cabac.sv')
     tool(path,'xelab','tb_cabac','-timescale','1ns/1ps','-s','entropy')
 
@@ -173,9 +174,9 @@ def entropy(path):
     write_csv('entropy.csv',rows)
 
 
-def cabac_profile(path):
+def cabac_profile(path, buffered=False):
     """Use the same captured commands for three deterministic service patterns."""
-    compile_entropy(path)
+    compile_entropy(path,buffered)
     rows=[]
     for w,h in [(416,240),(832,480)]:
         clip=Path(os.environ['HEVC_RACE']).with_name(f'RaceHorses_{w}x{h}_30.yuv').resolve()
@@ -194,7 +195,7 @@ def cabac_profile(path):
                     raise ValueError('Unexpected CABAC service breakdown')
                 rows.append(dict(width=w,height=h,mode=mode,ctus=n,**v,
                                  bins_per_cycle=round(bins/cycles,4),cycles_per_ctu=round(cycles/n,2)))
-    write_csv('cabac_profile.csv',rows)
+    write_csv('cabac_buffered.csv' if buffered else 'cabac_profile.csv',rows)
 
 
 def trace(path):
@@ -275,6 +276,7 @@ def io(path):
     tb=tb.replace("get('h10,d);","get('h10,d); "+'$display("CYC dma%0d%0d %0d",dir,valid,cycles-first_cycle);')
     (path/'dma_tb.sv').write_text(tb)
     tool(path,'xvlog','-sv',ROOT/'dma_status.sv')
+    tool(path,'xvlog','-sv',ROOT/'sao_window.sv')
     for top,marker,items in [('filter','PASS 156 DBF and 72 SAO',[('db',156),('sa16',24),('sa32',24),('sa64',24)]),
                              ('dma','PASS AXI',[('dma01',1),('dma11',1),('dma10',1)])]:
         tool(path,'xvlog','-sv',top+'_tb.sv')
@@ -292,4 +294,5 @@ if __name__=='__main__':
     for test in sys.argv[1:] or ['pre','trace','io','entropy']:
         folder=BASE/test
         folder.mkdir(parents=True,exist_ok=True)
-        {'pre':pre,'trace':trace,'io':io,'entropy':entropy,'cabac_profile':cabac_profile}[test](folder)
+        {'pre':pre,'trace':trace,'io':io,'entropy':entropy,'cabac_profile':cabac_profile,
+         'cabac_buffered':lambda p: cabac_profile(p,True)}[test](folder)

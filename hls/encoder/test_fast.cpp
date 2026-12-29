@@ -18,7 +18,7 @@ static int checkTables(std::mt19937& rng) {
     unsigned char bytes[4096];
     Pel pixels[4096];
     int cases=0;
-    for (int qp=0;qp<=51;qp++) for (int pattern=0;pattern<4;pattern++) {
+    for (int qp=0;qp<=51;qp++) for (int pattern=0;pattern<6;pattern++) {
         IntraPreAnalysis model;
         IntraPredictionScratch scratch;
         IntraPreAnalysis::CtuPreAnalysisCfg cfg;
@@ -31,6 +31,8 @@ static int checkTables(std::mt19937& rng) {
             int x=i%64, y=i/64;
             pixels[i]=bytes[i]=pattern==0?qp*5:pattern==1?((x+y)&1)*255:
                                pattern==2?(x*(qp%9)+y*(qp%13))%256:rng()%256;
+            if (pattern>=4 && (!x || !y))
+                pixels[i]=bytes[i]=(pattern==5 && i==63) ? 73 : 72;
         }
         model.runCtuPreAnalysis(cfg,pixels,64,scratch);
         const auto& t=model.preAnalysisTable();
