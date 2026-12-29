@@ -3,6 +3,15 @@ set root [file dirname [file normalize [info script]]]
 cd $root/build
 set defines [list DIRECT_PARALLEL]
 set top intra_tq
+if {[lsearch -exact $argv dual] >= 0} {
+    if {[lsearch -exact $argv pipe] >= 0 || [lsearch -exact $argv wide] >= 0} {
+        error "dual uses two direct four-lane engines"
+    }
+    set top tu_tile
+    file mkdir dual
+    foreach rom [glob *.dat] {file copy -force $rom dual}
+    cd dual
+}
 if {[lsearch -exact $argv pipe] >= 0} {
     if {[lsearch -exact $argv wide] >= 0} {error "tu_pipe uses four lanes"}
     set top tu_pipe
@@ -21,7 +30,8 @@ read_verilog [glob $root/../intra/work/solution/syn/verilog/hevc_intra*.v]
 read_verilog [glob $root/hls_parallel_quant/solution/syn/verilog/*.v]
 set_property include_dirs [list $rtl/common $rtl/cabac] [current_fileset]
 read_verilog -sv [list $rtl/transform/hevc_transform.sv $rtl/transform/hevc_dequant.sv $root/parallel_axis.sv]
-if {$top eq "intra_tq"} {read_verilog -sv $root/build/tq_parallel.sv}
+if {$top ne "tu_pipe"} {read_verilog -sv $root/build/tq_parallel.sv}
+if {$top eq "tu_tile"} {read_verilog -sv $root/intra_tq.sv}
 read_verilog -sv $root/$top.sv
 set f [open tu.xdc w]
 puts $f {create_clock -period 4.000 [get_ports clk]}

@@ -67,6 +67,17 @@ objects=sorted((ref/'source/App/EncApp/CMakeFiles/EncApp.dir').glob('*.obj'))
 # Reuse the repository's CU syntax trace and replay after byte alignment.
 import sys
 if '--trace' in sys.argv:
+    # Record the offset of each CTU in the ordered TU trial stream. This
+    # sidecar supplies measurement boundaries only, never mode decisions.
+    flat=build/'FlatEncCu.cpp'
+    point='PartitionTrace trace; int sp = 0;'
+    assert flat.read_text().count(point)==1
+    flat.write_text('#include "trials.h"\n'+flat.read_text().replace(point,'''if (std::getenv("EDABK_HW_CAPTURE")) {
+    static std::ofstream starts("ctu.starts");
+    starts << trialOffset() << '\\n';
+    if (!starts) throw std::runtime_error("CTU offset write failed");
+  }
+  '''+point))
     search=build/'IntraRdoSearch.cpp'
     text=search.read_text()
     # Pair only adjacent independent work in the mode search. A multi-leaf

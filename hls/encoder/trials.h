@@ -3,6 +3,11 @@
 #include <fstream>
 #include <stdexcept>
 
+inline unsigned long long& trialOffset() {
+    static unsigned long long offset=0;
+    return offset;
+}
+
 inline bool& pairNextTrial() {
     static bool pair=false;
     return pair;
@@ -14,6 +19,7 @@ inline void recordTrial(const TuQuantParams& p,const StaticRateTable& rt,int qp,
     if (!std::getenv("EDABK_HW_CAPTURE")) return;
     static std::ofstream out("tu.vec");
     static std::ofstream pairs("tu.pairs");
+    ++trialOffset();
     pairs<<pairNextTrial()<<'\n';
     pairNextTrial()=false;
     if (!pairs) throw std::runtime_error("Failed to record TU pairing");

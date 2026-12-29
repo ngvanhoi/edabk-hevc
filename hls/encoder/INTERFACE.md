@@ -84,3 +84,21 @@ Mỗi file .ev bắt đầu bằng ASCII EV01 + 40 byte ASCII SHA commit. Sau đ
 | cabac, 60 / 61 | lệnh bin u64 theo sim/golden/cabac_trace.h, sau đó byte kỳ vọng u32 với bit 8 báo cuối packet |
 
 Kiểm chứng theo tầng gồm kiểm tra hash và cấu trúc, chạy XSim cho pre và CABAC, so từng TU trong replay riêng, kiểm tra host và giải mã HM. Vector ghi MPM và rate từ model, chưa tách mọi trạng thái láng giềng và bộ nhớ của Full RDO thành đầu vào của một DUT độc lập. Cần bổ sung testbench tiêu thụ trực tiếp đủ sáu nhóm khi ghép nhân tile.
+
+## Giao diện tu_tile (#66)
+
+Mỗi TU có một từ cấu hình rồi đến dữ liệu. Chuyển từ tại cạnh lên khi cả VALID và READY bằng 1. Giữ nguyên dữ liệu và TLAST khi bị chặn. Reset đồng bộ mức thấp xóa cả hai yêu cầu đang xử lý và hiệu lực hai bảng giá. Sau reset, nạp từ bank 0 rồi luân phiên 1, 0. Giữ dual_enable ổn định trong suốt phiên.
+
+| Bit đầu vào 80 bit | Từ cấu hình | Từ dữ liệu thứ j, đếm từ 0 |
+|---|---|---|
+| 2..0, 8..3 | log2(N) từ 2 đến 5, mode 0..34 | 7..0 mẫu gốc |
+| 14..9, 20..15 | QP, QP hiệu dụng | 15..8 trên, 23..16 trái |
+| 22..21, 24..23, 27..25 | Y/Cb/Cr, kiểu scan, CBF | 33..24 vị trí scan |
+| 28, 29, 30, 31 | SDH, TransformSkip, xoay, DST | 39..34 vị trí nhóm |
+| 36..32, 37, 38 | first_ctx, độc lập với TU trước, nạp bảng giá | 71..40 giá |
+
+Ghi 0 vào phần không dùng. Số phần tử hợp lệ cho mẫu gốc, mỗi biên, scan, nhóm và giá lần lượt là N², 2N+1, N², N²/16 và 512 nếu nạp giá. Gửi đủ độ dài lớn nhất và chỉ đặt TLAST ở từ cuối. Mỗi bank cần nạp giá lần đầu và mỗi lần bảng của bank đó thay đổi. Sai độ dài, chưa có bảng giá hoặc trường cấu hình ngoài phạm vi kiểm tra sẽ báo error cho tới reset.
+
+Bit 37 do nguồn xác nhận sau khi biết phụ thuộc tham chiếu. Trong phép thử, host chỉ cho phép hai dự đoán Y dùng cùng ảnh gốc và biên, hoặc Cb rồi Cr độc lập, trong cùng CTU. RTL kiểm tra thêm cỡ, QP, thành phần, DST, loại TransformSkip và ngăn ghép chồng ba TU. Đặt bit này bằng 0 khi chưa chứng minh được tính độc lập. Với dual_enable=0, vẫn có thể nạp trước bank còn lại.
+
+Đầu ra theo đúng thứ tự TU, mỗi TU có N² từ 56 bit. Các bit 55..24 là absSum lặp lại, 23..8 là level có dấu và 7..0 là mẫu tái tạo. TLAST đánh dấu mẫu cuối. Hai bank giữ dữ liệu đến khi phía nhận lấy mẫu cuối tương ứng.
