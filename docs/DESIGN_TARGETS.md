@@ -1,69 +1,62 @@
 # EDABK HEVC — Mục tiêu thiết kế và lộ trình phát triển
 
-**Hiện tại, Gen 2 cần chứng minh All-Intra 4K60 trên một ZCU104 với hai nhân RTL.** Gen 3 và Gen 4 sẽ đánh giá Inter theo từng cấu trúc dự đoán. Hai báo cáo MSU 2025 giúp chọn đối thủ cho giai đoạn đó. Chưa có kết quả EDABK trên bộ thử MSU hay số đo xác nhận 4K60 trên bo.
+- **Ưu tiên hiện tại (`Gen 2`):** Chứng minh All-Intra `4K60` trên 1 bo ZCU104 với 2 nhân RTL (chưa có số đo xác nhận trên bo).
+- **Giai đoạn kế tiếp (`Gen 3–4`):** Mở rộng Inter (`LDP → LDB → RA`); hai báo cáo MSU 2025 dùng để chọn đối thủ tham chiếu (chưa có kết quả EDABK trên bộ thử MSU).
+- **Mục tiêu nghiên cứu dài hạn:** **≥ `4K480` đơn luồng**, vượt đối thủ thương mại về nén ở đúng cấu hình đạt thông lượng. Điều kiện nghiệm thu chính thức đặt tại [PROJECT_SPEC.md][spec].
 
-[PROJECT_SPEC.md][spec] quy định điều kiện nghiệm thu. Các mục tiêu nâng cao, tần số dự kiến và mốc cạnh tranh dưới đây cần kiểm chứng thực nghiệm. Mục tiêu nghiên cứu dài hạn là **≥ 4K480 trên một luồng video duy nhất**, đồng thời vượt đối thủ thương mại về hiệu quả nén ở chính cấu hình đạt thông lượng đó.
+## 1. All-Intra hiện tại — Gen 2.1/2.2 và ZCU104
 
-## 1. All-Intra hiện tại — Gen 2.1/2.2 đã chốt và Gen 2 FPGA
+### 1.1. Hiệu quả nén và tải Golden Model
 
-### 1.1. Hiệu quả nén và tải tính toán của Golden Model
+Giao thức đo chuẩn theo [NFR-02][spec]. Kết quả chi tiết `Gen 2.2` tại [issue-46-parallel-rdoq-ts-lut.md](reports/issue-46-parallel-rdoq-ts-lut.md) và [issue-47-worst-case-bin-budget-signoff.md](reports/issue-47-worst-case-bin-budget-signoff.md).
 
-`Gen 2.1` (`gen2.1-rmd-opt`) và `Gen 2.2` (`gen2.2-tq-opt`) đã hoàn tất tối ưu chọn mode sơ bộ (RMD), MPM, ước lượng số bit, `IntraPreAnalysis`, `IntraRdoSearch`, `16-wide Parallel-RDOQ`, tỉa `TransformSkip 4×4` winner-only và van an toàn worst-case CABAC (xem [issue-46-parallel-rdoq-ts-lut.md](reports/issue-46-parallel-rdoq-ts-lut.md) và [issue-47-worst-case-bin-budget-signoff.md](reports/issue-47-worst-case-bin-budget-signoff.md)). Đo `--mode=fast` với Main 8-bit, YUV 4:2:0, CTU 64×64, QP cố định 22, 27, 32 và 37. Các ngưỡng sau trích từ [NFR-02][spec]. Cột nâng cao giữ cùng giao thức đo.
+| Chỉ tiêu | `Gen 2.1` (khóa) | `Gen 2.2` (đạt `full_90f`) | Mục tiêu nâng cao |
+|---|---:|---:|---:|
+| BD-Y vs HM 20.0 (`1x1`) | ≤ +5,0% | +5,06% | ≤ +3,5% |
+| BD-Y vs HM 20.0 (`2x1-lf0`) | ≤ +5,5% | +5,52% | ≤ +4,0% |
+| BD-Y trực tiếp vs `x265-medium (1T)` (`2x1-lf0`) | ≤ 0,0% | −0,09% | ≤ −1,5% |
+| Mẫu SATD tối đa/CTU | ≤ 250.000 | 172.512 | ≤ 204.800 |
+| Lượt thử TU tối đa/CTU (hình học mặc định [#28][tu]) | ≤ 2.272 | 1.557 (cận trên ≤ 2.016) | Giữ cùng giới hạn |
 
-| Chỉ tiêu | Nghiệm thu Gen 2.1 | Mục tiêu nâng cao |
-|---|---:|---:|
-| BD-Y so với HM 20.0, `1x1` | ≤ +5,0% | ≤ +3,5% |
-| BD-Y so với HM 20.0, `2x1-lf0` | ≤ +5,5% | ≤ +4,0% |
-| BD-Y trực tiếp so với x265-medium 1T, EDABK `2x1-lf0` | ≤ 0,0% | ≤ −1,5% |
-| Mẫu SATD tối đa/CTU | ≤ 250.000 | ≤ 204.800 |
-| Lượt thử TU tối đa/CTU, hình học mặc định [#28][tu] | ≤ 2.272 | Giữ cùng giới hạn |
-
-- **BD-Y** lấy trung bình đều trên 4 clip `full_90f`. Dùng x265 1T, `--tune psnr`, `aq-mode=0`, `keyint=1`. Tính trực tiếp từng cặp đường cong trên cùng miền chất lượng. Không lấy hiệu hai BD-rate cùng so với HM.
-- **Cực đại SATD và TU** lấy trên `quick_9f`, `screen_content_9f` và `full_90f` cho cả `1x1`, `2x1-lf0`, `2x2-lf0`, kèm cận trên lý thuyết ở cấu hình mặc định. Mốc 204.800 giảm 71,4% so với 716.800 mẫu của [#28][tu].
-
-**Bằng chứng hiện có.** Ở [baseline CPU `f8df94a`][cpu], Fast hai tile đạt BD-Y −0,80% trực tiếp so với x265-medium trên 4 clip nhưng chạm 716.800 mẫu SATD/CTU. Tại mốc **`Gen 2.2` (`gen2.2-tq-opt`, Cloud CI `full_90f` run `51836554720` trên `ce8047a`, không trigger van an toàn `#47`)**, `--mode=fast` đạt `1x1` **`+5,06%`** so với HM 20.0 (`-0,53%` vs `x265-medium`), `2x1-lf0` **`+5,52%`** (`-0,09%` vs `x265-medium`), `avgTU = 975,8`, `maxTU = 1.557`, `maxSATD = 172.512` và khóa cứng cận worst-case `24.576` bins/CTU (`16.384 B` dự trữ/ngưỡng kiểm chứng).
+- **Mốc `f8df94a` ([CPU baseline][cpu]):** Fast 2 tile đạt BD-Y `−0,80%` trực tiếp vs `x265-medium`, nhưng chạm `716.800` mẫu SATD/CTU (mốc nâng cao `204.800` giảm `71,4%`).
+- **Mốc `Gen 2.2` (`gen2.2-tq-opt`, Cloud CI `51836554720` trên `ce8047a`):** `1x1` đạt `−0,53%` vs `x265-medium`, `avgTU = 975,8`, không trigger van an toàn `#47` (cận cứng `24.576` bins/CTU, ngân sách dự trữ `16.384 B`).
 
 ### 1.2. Kiểm chứng trên ZCU104
 
 | Hạng mục | Mốc và cách kiểm chứng |
 |---|---|
-| Thông lượng | Theo [NFR-03][spec], hai nhân RTL mã hóa **một luồng 3840×2160 ở 60 FPS**. Tính đến bitstream hoàn chỉnh, gồm CABAC, lọc vòng, AXI/DDR và thời gian chờ. |
-| Tài nguyên | LUT, DSP và BRAM mỗi loại ≤ 75% sau đặt và định tuyến. Báo thêm FF, URAM, Fmax và độ dư thời gian tại tần số chạy thực tế. |
-| Độ trễ | Mục tiêu < 1 ms từ mẫu đầu vào đầu tiên đến byte dữ liệu CTU đầu tiên sau slice header. Đo riêng thời gian đến byte cuối của khung hình, báo trung vị, p95 và cực đại. |
-| Chất lượng | Đo lại ở đúng cấu hình 4K60. Ưu tiên chạy [AMD VCU][amd] trên cùng bo ở All-Intra. Mục tiêu đề xuất là BD-Y ≤ 0% so với VCU nếu khớp được cấu hình và miền chất lượng. |
-| Năng lượng | Đo công suất toàn bo khi nghỉ và khi mã hóa, FPS/W và J/frame. Chỉ đặt trần watt sau khi có số đo tải thực tế. |
+| Thông lượng | Theo [NFR-03][spec]: 2 nhân RTL mã hóa **1 luồng `3840×2160` @ `60 FPS`** trọn gói (CABAC, lọc vòng, AXI/DDR, thời gian chờ). |
+| Tài nguyên | LUT, DSP và BRAM mỗi loại `≤ 75%` (Post-Route); báo thêm FF, URAM, `Fmax` và slack thực tế. |
+| Độ trễ | `< 1 ms` từ mẫu đầu vào đầu tiên → byte CTU đầu tiên sau slice header; đo riêng trung vị, p95 và cực đại tới byte cuối frame. |
+| Chất lượng | Đo ở đúng cấu hình `4K60`; ưu tiên đối chứng [AMD VCU][amd] cùng bo (mục tiêu BD-Y `≤ 0%` nếu khớp cấu hình/miền chất lượng). |
+| Năng lượng | Đo công suất toàn bo (nghỉ & tải), `FPS/W` và `J/frame`; chỉ đặt trần watt sau khi có số đo thực. |
 
-**Kiểm tra khả thi ở 250 MHz đề xuất.** Một ảnh 4K có 60 × 34 = 2.040 CTU, kể cả hàng cuối không đủ 64 dòng. Ở 60 FPS, hai nhân chia đều phải xử lý 61.200 CTU/s mỗi nhân. Ngân sách trung bình là `250.000.000 / 61.200 ≈ 4.085` chu kỳ giữa hai lần nhận CTU liên tiếp trên mỗi nhân. Một CTU có thể đi qua nhiều tầng pipeline lâu hơn khoảng này.
-
-Nếu mọi CTU đều đạt trần 250.000 mẫu SATD, riêng tầng SATD cần xử lý trung bình 61,2 mẫu/chu kỳ/nhân. Với 64 mẫu/chu kỳ ở tải lý tưởng, tầng này đã dùng khoảng 95,6% công suất tính toán. Ở mốc 204.800 mẫu, tỷ lệ giảm còn 78,3%. Đây là phép kiểm tra tải giả định. Phải đo cả lệch tải giữa tile, xung đột cổng bộ nhớ, chu kỳ chờ và băng thông DDR trước khi kết luận đạt 4K60.
-
-[AMD VCU][vcu] là đối chứng cùng SoC. [Kvazaar HW][kv] là tham chiếu kiến trúc All-Intra kết hợp CPU và hai FPGA Arria 10, đạt tới 4K120. Khi so sánh, ghi rõ phần xử lý trên CPU, số FPGA và phạm vi mã hóa được tính vào FPS.
+- **Kiểm tra khả thi `250 MHz`:** Ảnh 4K có `60 × 34 = 2.040` CTU → `61.200` CTU/s/nhân (`2` nhân) → ngân sách trung bình `≈ 4.085` chu kỳ/CTU/nhân.
+- **Tải SATD giả định:** Ở `64` mẫu/chu kỳ lý tưởng, nếu mọi CTU đều đạt trần `250.000` mẫu thì SATD chiếm `95,6%` công suất (`61,2` mẫu/chu kỳ); ở `204.800` mẫu còn `78,3%`. Vẫn phải đo lệch tải tile, xung đột cổng bộ nhớ, stall và DDR.
+- **Tham chiếu kiến trúc:** [AMD VCU][vcu] là đối chứng cùng SoC; [Kvazaar HW][kv] (CPU + 2 FPGA Arria 10, `4K120` All-Intra) là mốc tham chiếu (ghi rõ phần tải CPU và số FPGA khi so sánh).
 
 ## 2. Inter sau này — Gen 3 và Gen 4
 
-Các ngưỡng Inter trong [NFR-02][spec] là định hướng. Nhóm sẽ chốt tiêu chí sau khi có kết quả `exact` và baseline cho từng cấu hình. Dùng chuỗi frame liên tiếp và tách Low-Delay P (LDP), Low-Delay B (LDB) và Random Access (RA).
+Ngưỡng Inter tại [NFR-02][spec] là định hướng, sẽ khóa sau khi có `exact` và baseline chuỗi frame liên tiếp cho từng chế độ:
 
-| Giai đoạn | Công việc | Mốc đối chiếu đề xuất |
+| Giai đoạn | Phạm vi chính | Mốc đối chiếu đề xuất |
 |---|---|---|
-| **Gen 3.1 — LDP** | P-slice, DPB/RPS, L0, tìm kiếm và bù chuyển động, Merge/AMVP, RDO và lọc biên Inter | So với HM ở QP cố định trước khi thêm CBR, VBR và HRD. Phấn đấu BD-Y ≤ 0% so với x265-medium LDP, sau đó tiệm cận x265-slow LDP. Đo 4K60 trước 4K120. |
-| **Gen 3.2 — LDB** | B-slice với L0 và L1 chỉ chứa ảnh quá khứ. Giữ thứ tự mã hóa trùng thứ tự hiển thị. | Phấn đấu BD-Y ≤ 0% so với x265-medium LDB, sau đó tiệm cận x265-slow LDB. Đo chi phí dự đoán hai chiều so với LDP về độ trễ và DDR. |
-| **Gen 4 — RA** | GOP phân cấp, ảnh tương lai, sắp xếp lại frame, phân tích trước, phát hiện chuyển cảnh, Main 10 và VBR | Giải mã lại từ điểm truy cập ngẫu nhiên thứ hai theo [VER-01.6][spec]. Phấn đấu BD-Y < 0% so với x265-slow RA và từng encoder phần cứng đo cùng điều kiện. Kiểm chứng 4K240 trước 4K480. |
+| **Gen 3.1 — LDP** | P-slice, DPB/RPS, L0, ME/MC, Merge/AMVP, RDO, lọc biên Inter | So HM ở QP cố định trước CBR/VBR/HRD; phấn đấu BD-Y `≤ 0%` vs `x265-medium` LDP, tiệm cận `x265-slow`. Đo `4K60 → 4K120`. |
+| **Gen 3.2 — LDB** | B-slice, L0/L1 chỉ ảnh quá khứ; giữ thứ tự mã hóa = hiển thị | Phấn đấu BD-Y `≤ 0%` vs `x265-medium` LDB, tiệm cận `x265-slow`; đo chi phí dự đoán hai chiều (độ trễ, DDR). |
+| **Gen 4 — RA** | GOP phân cấp, ảnh tương lai, reorder, lookahead, scene-cut, Main 10, VBR | Giải mã lại từ IRAP thứ 2 theo [VER-01.6][spec]; phấn đấu BD-Y `< 0%` vs `x265-slow` RA và HW cùng điều kiện. Đo `4K240 → 4K480`. |
 
-Với LDP và LDB, mục tiêu nâng cao là vượt encoder phần cứng đo trực tiếp trong cùng chế độ. Đánh giá riêng clip tự nhiên và nội dung màn hình.
-
-**Khả năng mở rộng.** Các mốc 4K120–240 ở 250–300 MHz và ≥ 4K480 ở ≥ 300 MHz trên một hoặc nhiều FPGA là giả thuyết thiết kế. 4K480 đòi hỏi tốc độ xử lý CTU gấp 8 lần 4K60 ngay cả trước khi tính chi phí Inter. Đo mức tăng FPS/LUT trên cùng họ FPGA, chi phí trao đổi ảnh tham chiếu, đồng bộ liên bo và tổn thất BD-Y khi chia vùng. Báo riêng Main 10 và 4:2:2 nếu có profile phù hợp.
-
-[NVIDIA NVENC trên RTX 6000 Ada][nv] minh họa cách chia vùng để mã hóa 8K60. [Chips&Media WAVE663][wave] công bố 4K240 ở 1 GHz trên ASIC. Hai mốc này giúp chọn kiến trúc và quy mô thử nghiệm. Khác biệt công nghệ, chế độ mã hóa và công suất chưa cho phép xếp hạng trực tiếp với FPGA.
+- **Mục tiêu HW cho LDP/LDB:** Vượt encoder phần cứng đo trực tiếp cùng chế độ; báo riêng clip tự nhiên và Screen Content.
+- **Giả thuyết mở rộng:** `4K120–240` (`250–300 MHz`) và `≥ 4K480` (`≥ 300 MHz`, tốc độ CTU gấp `8×` `4K60` trước chi phí Inter) cần đo `FPS/LUT`, băng thông ảnh tham chiếu, đồng bộ liên bo và tổn thất BD-Y khi chia vùng (báo riêng Main 10 / `4:2:2`).
+- **Tham chiếu thương mại:** [NVIDIA NVENC RTX 6000 Ada][nv] (split-frame `8K60`) và [Chips&Media WAVE663][wave] (ASIC `4K240` @ `1 GHz`) chỉ dùng định hướng kiến trúc, không xếp hạng trực tiếp với FPGA.
 
 ## 3. Đối thủ tham chiếu từ MSU 2025
 
-MSU đánh giá video Full HD 1920×1080. **Mỗi nhóm tốc độ có mốc chuẩn riêng.** BSQ-rate biểu diễn tỷ lệ bitrate tại cùng chất lượng, mốc chuẩn bằng 100%. Ví dụ 80% nghĩa là cần ít hơn 20% bitrate theo metric đó. Thời gian 0,80× nghĩa là dùng 80% thời gian mã hóa của mốc chuẩn theo cùng metric. Cả hai chỉ số càng thấp càng tốt.
+- **Metric MSU (Full HD `1920×1080`):** Mỗi nhóm tốc độ có mốc `100%` riêng. `BSQ-rate` = tỷ lệ bitrate tại cùng chất lượng (càng thấp càng tốt; `80%` = giảm `20%` bitrate). `BSQ-PSNR` dùng YUV-PSNR `6:1:1`; `BSQ-NEG` dùng Y-VMAF-NEG `0.6.1`.
+- **Lưu ý thời gian:** Tỷ lệ `0,80×` = dùng `80%` thời gian mã hóa của mốc chuẩn; không suy ra FPS thực, độ trễ hay công suất từ cột thời gian.
 
-Các bảng sau trích một số encoder HEVC. Cột thời gian và BSQ-PSNR dùng YUV-PSNR (MSE trung bình, trọng số 6:1:1). BSQ-NEG dùng Y-VMAF-NEG 0.6.1. Số FPS là yêu cầu của nhóm, không suy ra FPS thực, độ trễ hay công suất từ tỷ lệ thời gian.
+### 3.1. Phần mềm — đối thủ thuật toán
 
-### 3.1. Phần mềm — chọn đối thủ thuật toán
-
-[Bảng FullHD của MSU][sw] có Slow 1 FPS, Medium 5 FPS và Fast 30 FPS. Các tên này chỉ nhóm tốc độ. Preset x265 của dự án phải ghi riêng. Thời gian dưới đây lấy từ [HTML phần 2, Speed/Quality, all sequences][swdata] cho nhóm Slow.
+Nguồn: [MSU FullHD][sw], nhóm Slow (`1 FPS`) từ [HTML phần 2][swdata].
 
 | HEVC | Slow · BSQ-PSNR | Slow · thời gian | Fast · BSQ-PSNR | Fast · BSQ-NEG |
 |---|---:|---:|---:|---:|
@@ -73,13 +66,14 @@ Các bảng sau trích một số encoder HEVC. Cột thời gian và BSQ-PSNR d
 | BILIHEVC | 65,05% | 0,728× | 51,62% | 65,60% |
 | Tencent V265 | 61,83% | 0,657× | 48,85% | 52,11% |
 
-Ở Slow, SVT-HEVC giảm khoảng 69% thời gian nhưng cần thêm 34% bitrate theo PSNR. Ở Fast, xin26x có lợi thế 23% theo PSNR và 10% theo NEG. Vì vậy, sau khi đạt mốc x265 trong từng chế độ Inter, ưu tiên so thêm chất lượng cảm nhận với xin26x nếu có thể chạy cùng điều kiện. BILIHEVC và Tencent V265 là mốc nghiên cứu dài hạn.
+- **Ưu tiên đối chiếu sau `x265`:** `xin26x` (lợi thế `23%` PSNR, `10%` NEG ở nhóm Fast).
+- **Nhận định khác:** `SVT-HEVC` nhanh hơn `~69%` nhưng tốn thêm `34%` bitrate ở Slow; `BILIHEVC` và `Tencent V265` là mốc nghiên cứu dài hạn.
 
-### 3.2. Phần cứng — chọn đối thủ theo ứng dụng
+### 3.2. Phần cứng — đối thủ ứng dụng
 
-[Bảng Hardware của MSU][hw] dùng x265 ở các nhóm 30, 60 và 120 FPS, chuyển sang **x264 ở 240 FPS**. Bảng dưới dùng duy nhất nhóm Superfast 120 FPS, có số liệu thời gian từ [HTML phần 1, Speed/Quality, all sequences][hwdata].
+Nguồn: [MSU Hardware][hw], duy nhất nhóm Superfast `120 FPS` (mốc `x265`; nhóm `240 FPS` dùng `x264`), thời gian từ [HTML phần 1][hwdata].
 
-| HEVC | BSQ-PSNR | BSQ-NEG | Thời gian theo PSNR |
+| HEVC | BSQ-PSNR | BSQ-NEG | Thời gian (PSNR) |
 |---|---:|---:|---:|
 | Reference x265 | 100% | 100% | 1,000× |
 | AMD Alveo MA35D | 80,95% | 74,63% | 0,825× |
@@ -89,32 +83,40 @@ Các bảng sau trích một số encoder HEVC. Cột thời gian và BSQ-PSNR d
 | StreamLake-200 | 41,14% | 51,74% | 1,809× |
 | Tencent Canghai V1 | 38,23% | 39,96% | 1,582× |
 
-Ưu tiên **Arc A380** để so đồng thời thời gian và bitrate, **Quadra T1A** để đánh giá mức nén cao hơn với thời gian gần x265. NVENC 5060 Ti và A380 đổi thứ tự khi chuyển từ PSNR sang NEG. Tencent Canghai V1 là ASIC HEVC. FPGA Canghai V2 trên Alveo U250 dùng VVC nên nằm ngoài bảng HEVC.
+- **Đối thủ ưu tiên:** **Arc A380** (cân bằng thời gian & bitrate) và **Quadra T1A** (mức nén cao, thời gian gần `x265`).
+- **Ghi chú:** `NVENC 5060 Ti` và `A380` đổi thứ tự giữa PSNR và NEG. `Canghai V1` là ASIC HEVC; FPGA `Canghai V2` (Alveo U250) dùng VVC nên nằm ngoài bảng.
 
-**Giới hạn so sánh.** MSU cung cấp đường cong công khai cho 3 clip phần mềm và 5 clip phần cứng. Không đủ dữ liệu để tái lập toàn bộ bảng trên tập nội bộ. Không so chéo hai bảng, quy đổi BSQ-rate thành BD-Y hay dùng điểm MSU làm ngưỡng nghiệm thu All-Intra. Muốn công bố vị trí so với MSU phải tái lập tập clip, phiên bản, preset, nền tảng, lớp tốc độ và [phương pháp BSQ-rate][bsq]. Nếu chưa đủ điều kiện, công bố kết quả đối chứng nội bộ theo mục 4.
+### 3.3. Giới hạn so sánh & độ trễ / công suất tham chiếu
 
-**Độ trễ và công suất** lấy từ tài liệu thiết bị riêng vì bảng MSU không đo hai đại lượng này. [AMD PG252][vcu] ghi 4 ms cho khâu mã hóa HEVC ở chế độ độ trễ thấp. [AMD MA35D][ma] công bố H.265 tới 4 luồng 4K60 và công suất thẻ điển hình 35 W. [NETINT][net] đo T1A ở 4K HEVC đạt 16,60 ms trung bình cho một phiên độ trễ thấp và 344 FPS tổng trong phép đo riêng với 8 phiên. [Thông số T1A][power] ghi 20 W. Không ghép các phép đo riêng để tính FPS/W hoặc so độ trễ khung hình với thời gian xuất CTU đầu tiên.
+- **Giới hạn MSU:** Chỉ công khai đường cong cho `3` clip SW và `5` clip HW; không so chéo hai bảng, không quy đổi `BSQ-rate` sang `BD-Y`, không dùng làm ngưỡng nghiệm thu All-Intra. Muốn công bố ngang hàng phải tái lập đúng tập clip, phiên bản, preset, nền tảng và [phương pháp BSQ-rate][bsq].
 
-## 4. Phương pháp đánh giá và bàn giao
+| Thiết bị | Thông lượng / Độ trễ công bố | Công suất | Nguồn |
+|---|---|---|---|
+| AMD VCU (ZCU104) | `4 ms` mã hóa HEVC low-latency | — | [PG252][vcu] |
+| AMD Alveo MA35D | H.265 tới `4` luồng `4K60` | `35 W` điển hình | [AMD MA35D][ma] |
+| NETINT Quadra T1A | `16,60 ms` TB (`1` phiên low-latency); `344 FPS` (`8` phiên) | `20 W` | [NETINT][net], [Spec][power] |
 
-1. **Khóa điều kiện đo.** Dùng [ba cấp dữ liệu của dự án][spec]. Tập `4k_evaluation` đã được hỗ trợ trong `test/benchmark_edabk.py` (đã kiểm chứng thông lượng, Peak RAM và giải mã HM 20.0 trên mosaic `2×2` 4K ở `Gen 2.2`; BD-rate trên JVET Class A 4K gốc sẽ bổ sung sau). Ghi phiên bản, phần cứng, số luồng, bit depth, chroma, tile, GOP, IDR, số ảnh tham chiếu, lookahead, giới hạn trễ, CQP hoặc CBR/VBR và VBV. Báo riêng từng chế độ và từng clip.
-2. **Đo cùng cấu hình.** Lưu bitrate thực, PSNR Y/YUV, BD-Y và BD-YUV trực tiếp với từng đối thủ. Khi đối chiếu MSU, bổ sung SSIM, VMAF và VMAF-NEG theo đúng phiên bản. Nêu rõ điểm thiếu hoặc miền chất lượng không giao nhau. Không dùng chất lượng của cấu hình chậm để báo cho cấu hình nhanh.
-3. **Đo trên bo.** Tách FPS một luồng khỏi tổng FPS nhiều luồng. 4K60 và 1080p240 cùng đạt khoảng 498 triệu pixel/s nhưng cần chạy cả hai nếu muốn xác nhận cả hai. Tính J/frame bằng W trung bình chia FPS duy trì trong cùng khoảng đo, tính đủ các bo và ghi rõ phần tải CPU host.
-4. **Kiểm tra tính đúng.** Đối chiếu từng khối RTL với Golden Model C++. Giải mã bitstream bằng HM Decoder và FFmpeg, so sánh từng mẫu với ảnh tái tạo của encoder.
+> Không ghép các phép đo riêng lẻ để tự tính `FPS/W`, và không so độ trễ cả frame với thời gian xuất CTU đầu tiên.
+
+## 4. Phương pháp đánh giá và phân công
+
+1. **Khóa điều kiện đo:** Tuân thủ 3 cấp dữ liệu tại [NFR-02][spec]. Ghi rõ phiên bản, phần cứng, số luồng, bit depth, chroma, tile, GOP, IDR, số frame tham chiếu, lookahead, giới hạn trễ, CQP/CBR/VBR và VBV; báo riêng từng chế độ và clip.
+2. **Đo cùng cấu hình:** Tính `BD-Y`/`BD-YUV` trực tiếp với từng đối thủ (bổ sung `SSIM`, `VMAF`, `VMAF-NEG` khi so MSU); ghi rõ điểm thiếu hoặc miền không giao nhau.
+3. **Đo trên bo:** Tách `FPS` đơn luồng khỏi tổng nhiều luồng (`4K60` và `1080p240` đều `≈ 498` Mpx/s nhưng phải chạy riêng). Tính `J/frame = W_tb / FPS_duy_trì` trên cùng khoảng đo, tính đủ các bo và tải CPU host.
+4. **Kiểm tra tính đúng:** Cosim từng khối RTL với Golden Model C++; giải mã bằng HM Decoder + FFmpeg khớp từng mẫu với `rec.yuv`.
 
 ### Phân công triển khai song song
 
-| Giai đoạn | `ngvanhoi` — Thuật toán và mô hình tham chiếu C++ | `nbaduc311` — RTL và FPGA |
+| Giai đoạn | `ngvanhoi` — Thuật toán & Golden Model C++ | `nbaduc311` — RTL & FPGA |
 |---|---|---|
-| Gen 2.1 | Tối ưu thuật toán Intra (`gen2.1-rmd-opt`) | Triển khai CABAC và Transform/Quant |
-| Gen 2.2 | `Parallel-RDOQ`, tỉa `TS 4×4`, van an toàn worst-case CABAC (`gen2.2-tq-opt`) | Nâng cấp Transform/Quant RTL `#17 v2` và tích hợp 1 nhân Tile |
-| Gen 3.1 | Phát triển LDP và điều khiển tốc độ bit | Tích hợp All-Intra trên ZCU104, triển khai DPB và bộ đệm cửa sổ tìm kiếm |
-| Gen 3.2 | Bổ sung LDB, kiểm chứng dự đoán hai chiều | Tích hợp LDP, mở rộng đường dữ liệu cho L0/L1 |
+| Gen 2.1 | Tối ưu Intra (`gen2.1-rmd-opt`) | Triển khai CABAC và Transform/Quant |
+| Gen 2.2 | `Parallel-RDOQ`, tỉa `TS 4×4`, van an toàn CABAC (`gen2.2-tq-opt`) | Nâng cấp TQ RTL `#17 v2` và tích hợp 1 nhân Tile |
+| Gen 3.1 | Phát triển LDP và điều khiển tốc độ bit | Tích hợp AI trên ZCU104, làm DPB & Search Window Cache |
+| Gen 3.2 | Bổ sung LDB, kiểm chứng dự đoán hai chiều | Tích hợp LDP, mở rộng đường dữ liệu L0/L1 |
 | Gen 4 | Phát triển RA và đánh giá hiệu quả nén | Tích hợp RA, đa nhân và đa FPGA |
 
-**Vòng phản hồi RTL → Golden Model.** Kết quả tổng hợp và đặt định tuyến (`Fmax`, chu kỳ/CTU, LUT/DSP/BRAM, băng thông bộ nhớ) của từng khối lõi và bản tích hợp được dùng để rà soát, điều chỉnh thuật toán và kiến trúc trên Golden Model C++ trước khi đóng băng RTL.
-
-**Hướng mở rộng ASIC.** Khi có bộ thiết kế công nghệ (PDK), thư viện cell và mô hình SRAM, đánh giá công suất, hiệu năng và diện tích sau đặt và định tuyến. Ghi rõ tiến trình, điện áp và nhiệt độ. Báo cáo riêng kết quả ước tính và số đo trên chip thực.
+- **Vòng phản hồi `RTL → Golden Model`:** Kết quả P&R (`Fmax`, chu kỳ/CTU, LUT/DSP/BRAM, băng thông bộ nhớ) dùng để rà soát và điều chỉnh thuật toán trên C++ trước khi đóng băng RTL.
+- **Hướng mở rộng ASIC:** Khi có PDK, cell library và mô hình SRAM, đánh giá PPA sau P&R theo đúng tiến trình/điện áp/nhiệt độ; tách riêng ước tính và số đo silicon thực.
 
 [cpu]: reports/gen2-baseline-x265cli-full90f.md
 [amd]: https://www.amd.com/en/products/adaptive-socs-and-fpgas/evaluation-boards/zcu104.html
@@ -122,7 +124,6 @@ Các bảng sau trích một số encoder HEVC. Cột thời gian và BSQ-PSNR d
 [nv]: https://developer.nvidia.com/blog/video-encoding-at-8k60-with-split-frame-encoding-and-nvidia-ada-lovelace-architecture/
 [wave]: https://chipsnmedia.com/en/products/video
 [spec]: PROJECT_SPEC.md
-
 [tu]: reports/issue-28-rmd-tu-counters-orig-view.md
 [sw]: https://compression.ru/video/codec_comparison/2025/main_report.html
 [swdata]: https://compression.ru/video/codec_comparison/2025/download/MSU-CC-Part2-FullHD-2025-Free.zip
