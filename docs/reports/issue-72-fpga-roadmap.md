@@ -2,22 +2,49 @@
 
 **Nguyễn Bá Đức** · Golden Model [7400f1b](https://github.com/ngvanhoi/edabk-hevc/commit/7400f1b9630764537bb9052fdecd59f617ce21b7) · [Mã và dữ liệu thử nghiệm](https://github.com/ngvanhoi/edabk-hevc/commit/f780c191190c3fd863ed25fcfe5307145ff3e181)
 
-**Kết quả chính.** Giảm 14,98–16,96% chu kỳ dự đoán và biến đổi thử trên hai vùng RaceHorses. Luồng chọn cách chia khối đã qua kiểm tra 896 CTU với hai chế độ nhận dữ liệu. Mạch tự kiểm tra riêng cho khối này đạt các ràng buộc thời gian sau định tuyến 4 ns. Intra–TQ còn lỗi hold. Chưa có phép đo tốc độ toàn encoder trên bo.
+**Đã chạy trên ZCU104 ở 200 MHz.** Năm mạch tự kiểm tra (BIST) đều đạt khi nạp riêng qua JTAG. Bảy lượt của các bản cuối trả về đúng số chu kỳ, chỉ số kết thúc và trạng thái VIO. Mốc tiếp theo là **một Tile tự mã hóa từ ảnh gốc tới luồng HEVC**. Chưa đo FPS toàn encoder hay truyền video qua DDR trên bo.
 
-## 1. Lộ trình tới FPGA
+## 1. Lộ trình sau khi kiểm thử trên bo
 
-Một khung hình đi từ bộ nhớ DDR qua từng ô ảnh (CTU) tối đa 64×64. Bộ mã hóa thử các cách dự đoán, chia nhỏ vùng ảnh và biến đổi sai lệch. Nó chọn phương án, tái tạo ảnh, lọc rồi ghi cú pháp và hệ số thành luồng byte. Mục tiêu là chuyển dần những quyết định CPU đang thực hiện sang phần cứng.
+### 1.1. Những phần đã chạy được
 
-Bảng đọc theo thứ tự nghiệm thu. Ví dụ, M2 đã có mạch tự kiểm tra cho một khối con, còn kiểm tra từ ảnh gốc tới bitstream của cả Tile vẫn đang mở. Các issue dưới đây thuộc kho phát triển.
+Vivado 2024.2, ZCU104 `xczu7ev-ffvc1156-2-e`, RTL nền [6e9355f](https://github.com/ngvanhoi/edabk-hevc/tree/6e9355f1b0ba434c36591cf51114f657bfbc300a) cùng mạch thử riêng cho từng khối. Mỗi hàng là **một cấu hình FPGA độc lập**. Một chu kỳ ở 200 MHz dài 5 ns. Thời gian dưới đây tính từ bộ đếm trên bo cho toàn bộ bài thử của hàng tương ứng, không gồm thời gian nạp. Không cộng các hàng hoặc dùng chúng làm thời gian cho một CTU.
 
-| Mốc | Kết quả kiểm chứng | Điều kiện còn lại |
+| Khối đã PASS | Dữ liệu thực sự được kiểm tra | Lượt đạt bản cuối | Chu kỳ/lượt | Thời gian (µs) | Setup / hold xấu nhất (ns) |
+|---|---|---:|---:|---:|---:|
+| Chọn cây CU bằng quy hoạch động | 4 CTU có sẵn chi phí, QP 22/27/32/37, so 108 TU | 1/1 | 6.480 | 32,400 | +1,569 / +0,011 |
+| CABAC | 4.829 lệnh từ vùng giữa RaceHorses, QP 32, so 475 byte và TLAST | 1/1 | 7.558 | 37,790 | +0,656 / +0,005 |
+| Intra–TQ hai bộ | 76 TU tổng hợp đầu tiên, QP 32, cỡ 4–32, so 24.400 mẫu | 3/3 | 434.832 | 2.174,160 | +0,448 / +0,010 |
+| SAO | 12 ca 32×32 và 64×64, tắt lọc, bốn hướng cạnh và lọc theo dải, so 30.720 mẫu | 1/1 | 32.429 | 162,145 | +0,740 / +0,004 |
+| DMA và AXI | 5 ca với BRAM trong PL, đọc, ghi, thiếu dung lượng, lỗi đọc và lỗi ghi | 1/1 | 676 | 3,380 | +1,636 / +0,010 |
+
+**Bằng chứng.** [CSV từng lần nạp, trạng thái VIO, timing và SHA-256 của bitstream, LTX, log](https://github.com/ngvanhoi/edabk-hevc/blob/067d0d09277c8ea3ac2c30a46a79d26da37bc151/docs/reports/data/issue-72-fpga/zcu104-board-200mhz.csv). Đã đối chiếu bitstream với tệp thăm dò LTX, kiểm tra EOS và DONE sau cấu hình, CRC không báo lỗi. Mỗi mạch báo `RST_N=1, DONE=1, FAILED=0`. Chỉ số cuối của CU, CABAC và Intra–TQ đếm từ 0. SAO trả số mẫu và DMA trả số ca. Cả năm báo cáo sau định tuyến đều có TNS và THS bằng 0, không có điểm cuối nội bộ thiếu ràng buộc. Bốn đầu ra LED được loại khỏi kiểm tra thời gian. Cột setup/hold lấy giá trị xấu nhất toàn thiết kế, gồm cả logic debug.
+
+**Vì sao chỉ tính bản cuối của Intra–TQ?** Bản gốc lỗi ngay chu kỳ 1.029 ở cả 200 và 125 MHz. Sau khi chia ROM thành sáu bank, bản chưa giới hạn vị trí vẫn lỗi ở chu kỳ 25.153. Đặt lại cùng thiết kế trong vùng CLOCKREGION X0Y0–X3Y3 và tránh các vị trí RAM phía trên đã cho cùng kết quả trong ba lần nạp. Kết quả phụ thuộc cách bố trí trên bo đã thử. Chưa xác định nguyên nhân vật lý. Cần lặp lại khi ghép Tile và kiểm tra trên bo thứ hai nếu có.
+
+### 1.2. Trạng thái các mốc và tiêu chí chuyển bước
+
+| Mốc | Trạng thái | Bước nghiệm thu |
 |---|---|---|
-| [M0 · #72](https://github.com/ngvanhoi/edabk-hevc/issues/72) | Tự động so sánh số chu kỳ trên 4 ảnh và kiểm tra ngân sách. Phát hiện được cả 7 ca dữ liệu sai cố ý. | Dùng cùng bộ kiểm tra khi đổi kiến trúc. |
-| [Tối ưu SDH · #64](https://github.com/ngvanhoi/edabk-hevc/issues/64) | Giảm 68,54–74,52% số nhịp ẩn bit dấu trên 3 ảnh có kích hoạt. | Xử lý hold tại biên bộ nhớ ở [#70](https://github.com/ngvanhoi/edabk-hevc/issues/70). |
-| [M1 · #73](https://github.com/ngvanhoi/edabk-hevc/issues/73) | Đã ghép luồng dữ liệu với RTL chọn cây CU. Kiểm tra thứ tự, chặn, reset và gói sai. | Nối bộ điều phối thực và hai bộ Intra–TQ ở [#66](https://github.com/ngvanhoi/edabk-hevc/issues/66). |
-| [M2 · #74](https://github.com/ngvanhoi/edabk-hevc/issues/74) | Đã kiểm tra bằng ROM riêng cho chọn cây, phát hiện lỗi chủ động và định tuyến. | Ghép điều phối, tham chiếu, lọc, [CABAC](https://github.com/ngvanhoi/edabk-hevc/issues/69) và đóng gói, kiểm chứng [một Tile](https://github.com/ngvanhoi/edabk-hevc/issues/18). |
-| [M3 · #75](https://github.com/ngvanhoi/edabk-hevc/issues/75) | Mô phỏng DMA hai khung và báo lỗi đọc/ghi. | Ánh xạ cờ lỗi lên PS, ghép Tile, kiểm tra cache, dữ liệu và băng thông DDR thật. |
-| [Hai nhân · #19](https://github.com/ngvanhoi/edabk-hevc/issues/19) | Đã xác định ngân sách 4K60. | Đo tải hai nhân liên tục, tài nguyên sau định tuyến, FPS và tính đúng trên bo. |
+| [M0 #72](https://github.com/ngvanhoi/edabk-hevc/issues/72), [SDH #64](https://github.com/ngvanhoi/edabk-hevc/issues/64) | **Hoàn thành** | Giữ kiểm tra tự động số chu kỳ và ẩn bit dấu khi thay đổi RTL. |
+| [M1 #73](https://github.com/ngvanhoi/edabk-hevc/issues/73) | **Hoàn thành** | Luồng chọn cây CU và xuất TU đã kiểm tra 896 CTU trong mô phỏng. Bo đã qua tập con 4 CTU. |
+| [Hai Intra–TQ #66](https://github.com/ngvanhoi/edabk-hevc/issues/66), [SAO #68](https://github.com/ngvanhoi/edabk-hevc/issues/68), [CABAC #69](https://github.com/ngvanhoi/edabk-hevc/issues/69) | **Đạt BIST riêng** | Thay lệnh và chi phí từ ROM bằng dữ liệu thực, kiểm tra phụ thuộc tham chiếu, chặn luồng và thứ tự kết quả. |
+| [M2 #74](https://github.com/ngvanhoi/edabk-hevc/issues/74), [một Tile #18](https://github.com/ngvanhoi/edabk-hevc/issues/18) | **Ưu tiên 1, đang mở** | Ghép điều phối CU, chọn mode, tái tạo, DBF, SAO, CABAC và đóng gói NAL. So cây, hệ số, pixel và từng byte với model, giải mã bằng HM 20.0 rồi chạy BIST toàn Tile. |
+| [Timing #70](https://github.com/ngvanhoi/edabk-hevc/issues/70) | **Đạt riêng 200 MHz** | Định tuyến lại thiết kế ghép ở 4 ns, kiểm tra cả setup và hold, tài nguyên và ảnh hưởng của vị trí BRAM. |
+| [M3 #75](https://github.com/ngvanhoi/edabk-hevc/issues/75) | **Đã qua AXI với BRAM** | Chuẩn bị driver PS song song M2. Dùng DDR thật để kiểm tra cache, lỗi, timeout, vùng biên và ít nhất hai khung liên tiếp, đo byte, thời gian chờ và FPS. |
+| [Nhiều nhân #19](https://github.com/ngvanhoi/edabk-hevc/issues/19) | **Chờ M2 và M3** | Sau khi một Tile chạy đúng với DDR, đo tải hai nhân, tài nguyên, băng thông và FPS toàn hệ thống. |
+
+**Phần còn thiếu để tự mã hóa** gồm tạo chi phí từ ảnh gốc, quyết định mode và chia CU/TU, giữ hoặc khôi phục tham chiếu theo nhánh thắng, giới hạn bin, lọc và đóng gói luồng cuối. Chưa có phép thử riêng trên bo cho toàn bộ PreAnalysis, Full RDO, bộ nhớ tham chiếu hay DBF trong bộ kết quả này. Hai bộ Intra–TQ xử lý các lượt thử bên trong một nhân.
+
+### 1.3. Nút thắt và phép đo kế tiếp
+
+- [Đo hai Intra–TQ trong XSim](https://github.com/ngvanhoi/edabk-hevc/blob/67fb638c41e80e9a7f4abd26b19a87ebdc7edae8/docs/reports/issue-66-dual-tile.md) cho thấy 2.988 lượt thử trên hai CTU. Chạy song song giảm 36,45% tổng chu kỳ. Khoảng nhận duy nhất giữa hai CTU vẫn là 1.080.153 nhịp. **434.832 nhịp trên bo chỉ bao gồm 76 lượt thử** nên không thể dùng hai con số này để tính mức tăng tốc.
+- Ưu tiên [giảm số nhánh phải tính đầy đủ #71](https://github.com/ngvanhoi/edabk-hevc/issues/71), giữ đúng quy tắc đồng điểm. Với [PreAnalysis #67](https://github.com/ngvanhoi/edabk-hevc/issues/67), dùng lại SATD giảm 23,06% trên ảnh phẳng nhưng tăng 1.033 chu kỳ ở mỗi ảnh có chi tiết. Cần đo nhiều khung trước khi chốt.
+- Kiểm thử M2 theo thứ tự 128×128, RaceHorses 416×240 và 1080p trong XSim. Đo khoảng nhận liên tục, chu kỳ mỗi khung và thời gian chờ ở từng khâu. Đưa tập nhỏ đã khớp lên bo. Mục tiêu 4K60 hai nhân cân tải cho phép khoảng **3.268 nhịp/CTU/nhân ở 200 MHz** hoặc **4.085 ở 250 MHz**. Đây là ngân sách thiết kế.
+
+## Các phép đo mô phỏng và định tuyến trước khi chạy bo
+
+Các mục 2–6 lưu mốc so sánh, gồm cả bản tuần tự và phép định tuyến từng khối riêng ở 4 ns. Kết quả chạy bo mới nhất nằm ở mục 1.
 
 ## 2. Tối ưu thời gian thử khối biến đổi
 
@@ -83,7 +110,7 @@ Vivado 2024.2 định tuyến từng khối độc lập trên `xczu7ev-ffvc1156
 | Tự kiểm tra CU ban đầu | 2.449 | 1.974 | 1 | 2 | +1,193 | −0,029 | −0,074 | 4 |
 | Tự kiểm tra CU sau sửa | 2.632 | 2.018 | 0,5 | 2 | +1,246 | 0,000 | 0,000 | 0 |
 
-**Đánh đổi.** SDH mới tăng 404 LUT, 228 FF và 2 DSP. Đường hold xấu nhất đi từ `price_data[1]` vào bộ nhớ giá RDOQ. Hold giữa các thanh ghi nội bộ còn +0,019 ns. Cần nối RAM có độ trễ đọc thật và kiểm tra lại với bộ điều phối. Ở mạch tự kiểm tra CU, bỏ bộ chọn theo reset tại thanh ghi dữ liệu ROM đã loại 4 lỗi hold. Có đủ thời gian nạp từ chuẩn đầu tiên trước khi kết quả xuất hiện. WHS sau sửa vừa chạm 0,000 ns. Hai thiết kế sau sửa đều định tuyến đủ, không có lỗi setup, độ rộng xung hoặc điểm cuối nội bộ thiếu ràng buộc.
+**Đánh đổi.** SDH mới tăng 404 LUT, 228 FF và 2 DSP. Đường hold xấu nhất đi từ `price_data[1]` vào bộ nhớ giá RDOQ. Hold giữa các thanh ghi nội bộ còn +0,019 ns. Phép đo này có trước khi ghép RAM và bộ điều phối hai Intra–TQ. Ở mạch tự kiểm tra CU, bỏ bộ chọn theo reset tại thanh ghi dữ liệu ROM đã loại 4 lỗi hold. Có đủ thời gian nạp từ chuẩn đầu tiên trước khi kết quả xuất hiện. WHS sau sửa vừa chạm 0,000 ns. Hai thiết kế sau sửa đều định tuyến đủ, không có lỗi setup, độ rộng xung hoặc điểm cuối nội bộ thiếu ràng buộc.
 
 ### 5.1. Từ 22 đến 29/12, khối lượng tính toán thay đổi thế nào?
 
@@ -151,7 +178,7 @@ BD-rate Y tăng 0,1352% so với bản đối chứng trên quick_9f. Không nh�
 
 **Chưa xác nhận 4K60 trên bo.** Thời gian xử lý một vùng có thể dài hơn khoảng cách giữa hai lần nhận CTU khi các công đoạn chạy chồng lên nhau. Cần đo luồng liên tục để xác định FPS toàn hệ thống.
 
-**Mốc tiếp theo** là ghép bộ điều phối, RAM và hai bộ Intra–TQ trong một Tile, xử lý lỗi hold, kiểm tra bitstream và ảnh tái tạo với Golden Model. Sau đó đo khoảng nhận CTU liên tục, thời gian chờ và FPS từ DDR đến bitstream trên ZCU104 trước khi nhân bản Tile.
+**Cập nhật sau lần đo này.** Hai bộ Intra–TQ đã chạy chung với bộ điều phối và RAM trong BIST riêng. Mục 1.2 liệt kê các bước ghép toàn Tile và đo từ DDR đến luồng HEVC.
 
 [CSV sau định tuyến](https://github.com/ngvanhoi/edabk-hevc/blob/f780c191190c3fd863ed25fcfe5307145ff3e181/docs/reports/data/issue-72-fpga/route.csv) · [Quy trình Intra–TQ](https://github.com/ngvanhoi/edabk-hevc/blob/f780c191190c3fd863ed25fcfe5307145ff3e181/hls/encoder/tu.tcl) · [Quy trình thử từ ROM](https://github.com/ngvanhoi/edabk-hevc/blob/f780c191190c3fd863ed25fcfe5307145ff3e181/hls/encoder/partition_bist.tcl)
 
@@ -179,4 +206,4 @@ vivado -mode batch -source tu.tcl -tclargs route
 vivado -mode batch -source partition_bist.tcl
 ```
 
-Phiên này dùng lại RTL đã tổng hợp của các IP không đổi, tổng hợp mới `parallel_quant` và dựng lại các mô phỏng liên quan. Các lệnh trên gồm cả bước dựng lại toàn bộ IP từ đầu. Chưa tạo bitstream toàn Tile, chưa nạp PL và chưa kiểm tra PS/DDR trên ZCU104.
+Phiên này dùng lại RTL đã tổng hợp của các IP không đổi, tổng hợp mới `parallel_quant` và dựng lại các mô phỏng liên quan. Các lệnh trên gồm cả bước dựng lại toàn bộ IP từ đầu. Các lệnh này phục vụ mô phỏng và định tuyến. Kết quả nạp riêng từng mạch lên PL được ghi ở mục 1. Chưa chạy toàn Tile với PS và DDR trên ZCU104.
