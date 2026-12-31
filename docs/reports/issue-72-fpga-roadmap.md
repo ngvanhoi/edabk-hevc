@@ -4,6 +4,8 @@
 
 **Đã chạy trên ZCU104 ở 200 MHz.** Năm mạch tự kiểm tra (BIST) đều đạt khi nạp riêng qua JTAG. Bảy lượt của các bản cuối trả về đúng số chu kỳ, chỉ số kết thúc và trạng thái VIO. Mốc tiếp theo là **một Tile tự mã hóa từ ảnh gốc tới luồng HEVC**. Chưa đo FPS toàn encoder hay truyền video qua DDR trên bo.
 
+**Cập nhật 31/12/2026.** [M2.1 đã qua mô phỏng và định tuyến riêng](issue-76-ctu-refs.md). Bộ điều khiển đã tự cấp biên giữa các CTU, giữ được tham chiếu khi hủy và thử lại. Mạch mới chưa nạp lên bo. Các số liệu BIST trên bo dưới đây thuộc lần chạy 29/12.
+
 ## 1. Lộ trình sau khi kiểm thử trên bo
 
 ### 1.1. Những phần đã chạy được
@@ -29,6 +31,8 @@ Vivado 2024.2, ZCU104 `xczu7ev-ffvc1156-2-e`, RTL nền [6e9355f](https://github
 | [M0 #72](https://github.com/ngvanhoi/edabk-hevc/issues/72), [SDH #64](https://github.com/ngvanhoi/edabk-hevc/issues/64) | **Hoàn thành** | Giữ kiểm tra tự động số chu kỳ và ẩn bit dấu khi thay đổi RTL. |
 | [M1 #73](https://github.com/ngvanhoi/edabk-hevc/issues/73) | **Hoàn thành** | Luồng chọn cây CU và xuất TU đã kiểm tra 896 CTU trong mô phỏng. Bo đã qua tập con 4 CTU. |
 | [Hai Intra–TQ #66](https://github.com/ngvanhoi/edabk-hevc/issues/66), [SAO #68](https://github.com/ngvanhoi/edabk-hevc/issues/68), [CABAC #69](https://github.com/ngvanhoi/edabk-hevc/issues/69) | **Đạt BIST riêng** | Thay lệnh và chi phí từ ROM bằng dữ liệu thực, kiểm tra phụ thuộc tham chiếu, chặn luồng và thứ tự kết quả. |
+| [M2.1 #76](https://github.com/ngvanhoi/edabk-hevc/issues/76) | **Hoàn thành phần RTL giữa CTU** | XSim 938 CTU mỗi chế độ. Phát lại qua host và HM khớp 8/8 cấu hình, gồm 1080p. Kiểm tra lại hold khi ghép nguồn pixel. |
+| [M2.2 #77](https://github.com/ngvanhoi/edabk-hevc/issues/77) | **Bước kế tiếp** | Ghép PreAnalysis, quyết định mode và chi phí giữ/chia, khôi phục nhánh bên trong CTU và sắp xếp kết quả Intra–TQ thành hàng pixel. |
 | [M2 #74](https://github.com/ngvanhoi/edabk-hevc/issues/74), [một Tile #18](https://github.com/ngvanhoi/edabk-hevc/issues/18) | **Ưu tiên 1, đang mở** | Ghép điều phối CU, chọn mode, tái tạo, DBF, SAO, CABAC và đóng gói NAL. So cây, hệ số, pixel và từng byte với model, giải mã bằng HM 20.0 rồi chạy BIST toàn Tile. |
 | [Timing #70](https://github.com/ngvanhoi/edabk-hevc/issues/70) | **Đạt riêng 200 MHz** | Định tuyến lại thiết kế ghép ở 4 ns, kiểm tra cả setup và hold, tài nguyên và ảnh hưởng của vị trí BRAM. |
 | [M3 #75](https://github.com/ngvanhoi/edabk-hevc/issues/75) | **Đã qua AXI với BRAM** | Chuẩn bị driver PS song song M2. Dùng DDR thật để kiểm tra cache, lỗi, timeout, vùng biên và ít nhất hai khung liên tiếp, đo byte, thời gian chờ và FPS. |
