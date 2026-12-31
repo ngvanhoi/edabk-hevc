@@ -1,0 +1,3 @@
+mode,frames,ctus,ref_words,rec_words,retries,stalls
+open,14,938,242942,1206008,0,0
+stress,14,938,325563,1617844,319,105421
