@@ -2,6 +2,21 @@
 
 Đề xuất v1 cho [#15](https://github.com/ngvanhoi/edabk-hevc/issues/15), chờ duyệt chung. Đã có IP chuyển hình chữ nhật, hàm điều khiển MMIO và mã C kiểm tra descriptor, quản lý phiên và ghép dữ liệu. Chưa có bộ đọc descriptor trên PL. ARM giữ bảng này và lập trình từng lượt chuyển. Mỗi cổng có một chủ sở hữu.
 
+## M2.2 từ bảng PreAnalysis tới quyết định CU
+
+Hai giao diện sau dùng chung quy ước bắt tay ở cạnh lên, reset đồng bộ mức thấp. Chúng được kiểm tra riêng. Bộ điều khiển thử TU ở giữa vẫn nằm trên host.
+
+| Khối | Cách cấp dữ liệu | Kết quả |
+|---|---|---|
+| [rmd_table](blocks/decision/rmd_table.sv) | Nối `table_we = table_r_we0 && table_r_ce0` của PreAnalysis, cùng địa chỉ và dữ liệu. Ghi xong bảng rồi mới gửi `request && ready`. | `valid && accept` trả 3 MPM và `count` mode. Mỗi giá trị rộng 6 bit, phần tử đầu ở bit thấp. |
+| [cu_commit](blocks/decision/cu_commit.sv) | Gửi kích thước khung, nhận đủ 259 từ biên của từng CTU, rồi gửi `job_valid && job_ready`. Bộ nhớ đầu vào đọc đồng bộ sau 1 chu kỳ. | Ghi 85 quyết định vào `tree`. `result_valid` báo chi phí gốc trước sửa bin trong 1 chu kỳ. Pixel qua `out_valid && out_ready` và bộ nhớ biên cùng lúc. |
+
+`rmd_table` lưu 341 dòng × 13 từ. 341 từ cuối bảng 4.774 từ dành cho cờ bỏ chia CU và TransformSkip, cần tách riêng cho bộ điều khiển. Mỗi yêu cầu mang `slot` theo thứ tự 64, 32, 16, 8, 4 rồi theo hàng, cạnh PU, QP, mode trái và trên có dấu (−1 nếu thiếu), ba SATD bổ sung theo MPM và hai giá bit Q15. Không ghi đè bảng khi còn yêu cầu đang chạy.
+
+`cu_commit` hỗ trợ khung 4:2:0 8 bit có chiều rộng và cao chia hết cho 8. Gốc Y/Cb/Cr chiếm 1.536 từ 32 bit, mỗi từ 4 pixel từ thấp lên cao. Bước hàng Y là 16 từ và Cb/Cr là 8. Năm vùng tái tạo cùng kích thước chứa bốn mức 2Nx2N và một phương án NxN của CU 8. Giữ dữ liệu tới `result_valid`. [cu_search.h](blocks/decision/cu_search.h) quy định vị trí nút, cờ đầu vào và quyết định. Hai nửa 32 bit của `rates` lần lượt là 2Nx2N và NxN, của `syntax` là giữ và chia, đều dùng Q15. Cây có cả nhánh đã thử rồi bỏ. Chỉ đi xuống nút có cờ `Split` khi lấy cây thắng.
+
+Nếu `repair_required` bật, host gửi trọn CTU đã sửa bằng `repair_valid/ready/data/last`. Không chuyển pixel chưa sửa. Cả hai đường xuất Y rồi Cb, Cr theo hàng đã cắt mép, kèm `out_last` ở từ cuối. Khi có `error`, reset và bắt đầu lại từ đầu khung.
+
 ## Kênh chọn cây CU của một Tile
 
 [partition_axis.sv](blocks/decision/partition_axis.sv) dùng một clock, reset đồng bộ mức thấp và nhận dữ liệu ở cạnh lên có cả `TVALID` lẫn `TREADY`. Giữ nguyên dữ liệu và `TLAST` khi chờ. Reset hủy các gói đang xử lý. Sau reset, nguồn gửi lại từ đầu CTU. Đây là giao diện nội bộ PL trước bước kiểm tra giới hạn bin.

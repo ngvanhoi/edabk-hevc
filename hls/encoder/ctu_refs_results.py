@@ -35,9 +35,9 @@ def route(top):
     return data
 
 
-def replay(case):
+def replay(case, locate=folder):
     w,h,qp,n=case
-    path=folder(case)
+    path=locate(case)
     data=dict(width=w,height=h,qp=qp,frames=n)
     for ext in ('bin','yuv'):
         ref=(path/('release.'+ext)).read_bytes()

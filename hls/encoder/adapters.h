@@ -3,6 +3,9 @@
 #include "CommonLib/SampleAdaptiveOffset.h"
 #include <cstdlib>
 #include <cstdio>
+#ifdef EDABK_CU_TRACE
+#include "blocks/decision/rmd_trace.h"
+#endif
 
 bool preanalysis(const unsigned char*,unsigned,unsigned,unsigned,unsigned*);
 bool transfer(uint8_t*,uint8_t*,uint32_t,uint32_t,unsigned,unsigned,bool);
@@ -27,6 +30,9 @@ inline void hwPre(IntraPreAnalysis& pre,const IntraPreAnalysis::CtuPreAnalysisCf
         plane[i*64+j]=orig.at(j,i);
     requireKernel(transfer(plane,tile,4096,64,cfg.clipW,cfg.clipH,false));
     requireKernel(preanalysis(tile,cfg.clipW,cfg.clipH,cfg.qp,words));
+#ifdef EDABK_CU_TRACE
+    rmd::table(words);
+#endif
     // Preserve the original edge maps for late MPM evaluation.
     pre.prepareEdges(orig.buf,orig.stride,cfg.clipW,cfg.clipH);
     auto& t=const_cast<IntraPreAnalysis::CtuPreAnalysisTable&>(pre.preAnalysisTable());

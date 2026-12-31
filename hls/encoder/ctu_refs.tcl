@@ -2,10 +2,17 @@
 set root [file dirname [file normalize [info script]]]
 set top ctu_refs
 if {[lsearch -exact $argv bist]>=0} {set top ctu_refs_bist}
+if {[lsearch -exact $argv search]>=0} {set top cu_commit}
 set work $root/build/system/$top
 file mkdir $work/route
 cd $work/route
 read_verilog -sv $root/blocks/reconstruction/ctu_refs.sv
+if {$top eq "cu_commit"} {
+    set src $root/hls_cu_search/solution/syn/verilog
+    foreach rom [glob -nocomplain $src/*.dat] {file copy -force $rom .}
+    read_verilog [glob $src/*.v]
+    read_verilog -sv $root/blocks/decision/cu_commit.sv
+}
 if {$top eq "ctu_refs_bist"} {
     foreach rom {refs.mem pixels.mem} {file copy -force $work/$rom .}
     read_verilog -sv $root/blocks/reconstruction/ctu_refs_bist.sv

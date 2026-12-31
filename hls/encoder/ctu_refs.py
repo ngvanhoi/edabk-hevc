@@ -19,7 +19,7 @@ CASES = [(64,64,0,1), (128,128,32,2), (72,136,51,1),
 EDGES = [(66,70,None,1), (4096,66,None,1), (2,4096,None,1), (2,2,None,1)]
 
 
-def build():
+def build(work=WORK, extra=(), adapt_search=None):
     lib = MODEL/'source/Lib'
     subprocess.run(['cmake','-S',MODEL,'-B',REF,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
                     '-DBUILD_TESTING=OFF','-DEDABK_ENABLE_BENCH_COUNTERS=OFF'],check=True)
@@ -33,21 +33,23 @@ def build():
         code = (lib/'EncoderLib'/(unit+'.cpp')).read_text()
         if code.count(anchor)!=1:
             raise ValueError('Check trace anchor '+unit)
-        (WORK/(unit+'.cpp')).write_text('#include "blocks/reconstruction/ctu_refs_trace.h"\n'+code.replace(anchor,probe+anchor))
+        if unit=='IntraRdoSearch' and adapt_search:
+            code=adapt_search(code)
+        (work/(unit+'.cpp')).write_text('#include "blocks/reconstruction/ctu_refs_trace.h"\n'+code.replace(anchor,probe+anchor))
     objects = REF/'source/App/EncApp/CMakeFiles/EncApp.dir'
-    tool(WORK,'g++','-std=gnu++17','-O3','-DNDEBUG','-I',ROOT,'-I',lib,
+    tool(work,'g++','-std=gnu++17','-O3','-DNDEBUG','-I',ROOT,'-I',lib,
          '-I',lib/'EncoderLib','-I',lib/'CommonLib','CtuStreamPipeline.cpp','IntraRdoSearch.cpp',
-         *sorted(objects.glob('*.cpp.obj')),REF/'lib/libEncoderLib.a',REF/'lib/libCommonLib.a',
+         *extra,*sorted(objects.glob('*.cpp.obj')),REF/'lib/libEncoderLib.a',REF/'lib/libCommonLib.a',
          '-o','trace.exe')
 
 
-def encode(path,case,tag):
+def encode(path,case,tag,work=WORK):
     w,h,qp,frames = case
     env = os.environ.copy()
     env.pop('EDABK_REF_REPLAY',None)
     if tag=='replay':
         env['EDABK_REF_REPLAY']='1'
-    exe = REF/'bin/EncApp.exe' if tag=='release' else WORK/'trace.exe'
+    exe = REF/'bin/EncApp.exe' if tag=='release' else work/'trace.exe'
     with (path/(tag+'.log')).open('w') as log:
         subprocess.run([exe,'-c',MODEL/'cfg/encoder_intra_main.cfg','--mode=fast','-i','src.yuv',
                         '-wdt',str(w),'-hgt',str(h),'-fr','30','-f',str(frames),'-q',str(qp),

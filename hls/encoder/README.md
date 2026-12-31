@@ -23,6 +23,27 @@ The hardware work lives on nguyen-ba-duc. Its reference is the detached
 model-gen2.2 worktree of ngvanhoi/edabk-hevc at 7400f1b9630764537bb9052fdecd59f617ce21b7.
 See [PLAN.md](PLAN.md), [interfaces](INTERFACE.md) and [measurements](../../docs/reports/gen22-fpga.md).
 
+## M2.2 CTU search
+
+Run the build below first. The tests need the staged PreAnalysis objects
+from `verify.py` and synthesized PreAnalysis, shortlist and cu_search IPs.
+Point HEVC_RACE at RaceHorses_416x240_30.yuv with RaceHorses_832x480_30.yuv
+in the same folder. Set HEVC_HM to the HM decoder path in WSL for replay.
+
+    python cu_search.py --live-pre
+    vivado -mode batch -source blocks/decision/rmd_synth.tcl
+    vivado -mode batch -source ctu_refs.tcl -tclargs search
+    python cu_search_results.py --route
+
+The live test connects the PreAnalysis write port to the mode selector for
+one 64×64 CTU. The full suite also replays all CTU tables and compares each
+MPM, ordered mode list, CU decision, rate, distortion and reconstructed word.
+See [the interface](INTERFACE.md) for inputs still supplied by the model.
+Use --smoke for the two smallest QP32 crops, --capture-only to build vectors
+and --reuse-capture only with unmodified inputs and model hooks.
+The summary checks HM and both stall settings. Its --route option additionally
+requires the live run and both Vivado reports.
+
 ## Build and repeat
 
 Use Windows PowerShell with MinGW g++ 13, Ninja, CMake, Python 3.10,

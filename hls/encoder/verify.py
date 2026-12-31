@@ -23,6 +23,9 @@ run(py,'stage.py')
 run('g++','-std=c++17','-O2','-Ibuild/lib','-Ibuild/lib/CommonLib',
     'test_rice.cpp','-o','build/test_rice.exe')
 run('build/test_rice.exe')
+run('g++','-std=c++17','-O2','-I../../../model-gen2.2/source/Lib',
+    'blocks/decision/test_cu_search.cpp','blocks/decision/cu_search.cpp','-o','build/test_cu_search.exe')
+run('build/test_cu_search.exe')
 run('cmake','-S','../../../model-gen2.2','-B','build/ref22','-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DBUILD_TESTING=OFF')
 run('cmake','--build','build/ref22','-j4')
 for name,units in [('test',['blocks/filters/sao.cpp']),('test_pre',['blocks/preanalysis/gradient.cpp','blocks/preanalysis/score.cpp'])]:
@@ -46,7 +49,7 @@ if args.hls:
     vitis=shutil.which('vitis-run.bat') or 'vitis-run'
     run(vitis,'--mode','hls','--tcl','run.tcl',cwd='../intra')
     for name in ('preanalysis','gradient','score','references','shortlist','decide','partition',
-                 'parallel_quant','reconstruct','deblock','sao','transfer'):
+                 'parallel_quant','reconstruct','deblock','sao','transfer','cu_search'):
         run(vitis,'--mode','hls','--tcl','run.tcl',env=dict(os.environ,HEVC_TOP=name))
 if args.rtl or args.synth:
     run(py,'pre_rtl.py')

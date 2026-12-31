@@ -1,6 +1,7 @@
 """Compile a host integration build against the pinned model's two static libraries."""
 import subprocess as sp
 from pathlib import Path
+import rmd
 
 root=Path('../../../model-gen2.2')
 lib=root/'source/Lib'
@@ -27,7 +28,7 @@ patch('FlatEncCu.cpp',[
     ('      enforceCtuBinBudget(pic, ctuRsAddr, slice, f);',
      '''      trace.verify(f,std::min(64u,picWidth-unsigned(f.cuArea.x)),std::min(64u,picHeight-unsigned(f.cuArea.y)),slice.sliceQp);
       enforceCtuBinBudget(pic, ctuRsAddr, slice, f);'''),
-    ('m_pre.runCtuPreAnalysis(preCfg, orgY.buf, orgY.stride, m_scratch);','hwPre(m_pre,preCfg,orgY);')])
+    rmd.PRE])
 patch('CtuStreamPipeline.cpp',[
     ('filterDeblockSegment(dbfWorkBuf','hwDbf(dbfWorkBuf'),
     ('SampleAdaptiveOffset::offsetSubBlock(','hwSao(')])
@@ -35,24 +36,7 @@ patch('IntraRdoSearch.cpp',[
     ('  prepareIntraReferences(reconstructed','  hwRefs(reconstructed'),
     ('  reconstructTuBlock(predBuf, resiBuf, recoBlk','  hwRecon(predBuf, resiBuf, recoBlk'),
     ('  reconstructTuBlock(predBuf, resiBuf, ctuRecBuf','  hwRecon(predBuf, resiBuf, ctuRecBuf'),
-    ('  auto rankMode =', '  unsigned scores[35]={};\n  auto rankMode ='),
-    ('    const uint32_t bits = StaticRateEstimator::estimateLumaModeFracBits(m_rateTable, mode, outMpm);',
-     '    scores[mode]=had;\n    const uint32_t bits = StaticRateEstimator::estimateLumaModeFracBits(m_rateTable, mode, outMpm);'),
-    ('  return k;\n}\n\nvoid IntraRdoSearch::intraCodingTuBlock','''  unsigned angles[5], satd[10], result[3];
-  for(int i=0;i<5;i++) angles[i]=table.angModes[slot][i];
-  for(int i=0;i<7;i++) satd[i]=table.satd[slot][i];
-  for(int i=0;i<3;i++) satd[7+i]=scores[outMpm[i]];
-  unsigned rate[2]={unsigned(m_rateTable.intraLumaPredModeBits[0]),unsigned(m_rateTable.intraLumaPredModeBits[1])};
-  int check[3];
-  // Distinct first two MPMs also describe a neighbor pair except for equal angular neighbors.
-  int second=(outMpm[0]>1 && outMpm[2]>1) ? outMpm[0] : outMpm[1];
-  requireKernel(shortlist(outMpm[0],second,slice.sliceQp,puArea.width,angles,satd,rate,result,check)==k);
-  for(int i=0;i<3;i++) requireKernel(check[i]==outMpm[i]);
-  for(int i=0;i<k;i++) {requireKernel(result[i]==outModes[i]); outModes[i]=result[i];}
-  return k;
-}
-
-void IntraRdoSearch::intraCodingTuBlock'''),
+    *rmd.RANK,
     ('const uint64_t modeCost = FixedPointRdCost::calcRdCostFracBitsQ16(modeFracBits, modeDistY, m_trialCu.qp);',
      '''uint64_t modeCost, ds[5]={modeDistY}, bs[5]={modeFracBits};
       requireKernel(decide(m_trialCu.qp,1,ds,bs,modeCost)==0);''')])
@@ -123,7 +107,7 @@ if '--trace' in sys.argv:
     objects.extend([build/name for name in ('EncLib.cpp','EncSlice.cpp','CABACWriter.cpp')])
     flags.append('-I../../sim/golden')
 
-run(*flags,*objects,f'-I{lib}/CommonLib','build/parallel.o','build/TrQuant.cpp',build/'FlatEncCu.cpp',build/'CtuStreamPipeline.cpp',build/'IntraRdoSearch.cpp',
+run(*flags,*objects,rmd.neighbors(lib,build),f'-I{lib}/CommonLib','build/parallel.o','build/TrQuant.cpp',build/'FlatEncCu.cpp',build/'CtuStreamPipeline.cpp',build/'IntraRdoSearch.cpp',
     'blocks/decision/partition.cpp','blocks/preanalysis/preanalysis.cpp','blocks/decision/shortlist.cpp','blocks/decision/decide.cpp','blocks/reconstruction/references.cpp','blocks/reconstruction/reconstruct.cpp','blocks/filters/deblock.cpp',
     'blocks/filters/sao.cpp','blocks/dma/transfer.cpp','build/lib/EncoderLib/IntraPreAnalysis.cpp','build/lib/CommonLib/IntraPrediction.cpp',
     ref/'lib/libEncoderLib.a',ref/'lib/libCommonLib.a','-o',build/('trace.exe' if '--trace' in sys.argv else 'hybrid.exe'))
