@@ -1,0 +1,2 @@
+top,period_ns,nets,lut,ff,bram36,dsp,uram,wns_ns,tns_ns,setup_fail,setup_total,whs_ns,ths_ns,hold_fail,hold_total,wpws_ns,tpws_ns,pulse_fail,pulse_total,internal_max_ns,internal_min_ns
+cu_commit,4.000,12973,7460,7070,4.5,16,0,0.207,0.000,0,17320,-0.080,-15.698,269,17320,1.458,0.000,0,7265,0.207,0.019

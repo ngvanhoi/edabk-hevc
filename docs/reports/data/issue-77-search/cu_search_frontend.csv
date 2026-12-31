@@ -1,0 +1,2 @@
+width,height,qp,pu,pre_cycles,rank_cycles,synth_top,lut,ff,bram36,dsp
+64,64,32,337,716799,46203,rmd_table,1395,1541,7,1
