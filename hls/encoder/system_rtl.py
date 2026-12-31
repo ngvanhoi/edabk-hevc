@@ -53,7 +53,7 @@ def cases():
 def pre(path):
     inputs=cases()
     (path/'luma.bin').write_bytes(b''.join(yuv[:4096] for yuv in inputs.values()))
-    cpp=(ROOT/'pre_vectors.cpp').read_text().replace('build/pre.vec','pre.vec')
+    cpp=(ROOT/'blocks/preanalysis/pre_vectors.cpp').read_text().replace('build/pre.vec','pre.vec')
     cpp=cpp.replace('std::mt19937 rng(311);','std::ifstream in("luma.bin",std::ios::binary);')
     cpp=re.sub(r'cfg.clip([WH])=j.*?;',r'cfg.clip\1=64;',cpp)
     cpp=cpp.replace('j==0?0:j==1?51:32','32').replace('j==2?128:rng()%256','in.get()')
@@ -63,7 +63,7 @@ def pre(path):
          lib/'libCommonLib.a','-o','pre.exe')
     subprocess.run([path/'pre.exe'],cwd=path,check=True)
     verilog(path,ROOT/'hls_ctu/solution/syn/verilog')
-    tool(path,'xvlog','-sv',ROOT/'pre_tb.sv')
+    tool(path,'xvlog','-sv',ROOT/'blocks/preanalysis/pre_tb.sv')
     tool(path,'xelab','pre_tb','-timescale','1ns/1ps','-s','pre')
     log=simulate(path,'pre','pre')
     times=re.findall(r'PASS CTU\s+64 x\s+64 cycles\s+(\d+)',log)
@@ -106,7 +106,7 @@ end
         display+=f'$display("LOOP {PHASES[i]} %0d",lane.cnt{i});\n'
     sv+='always @(posedge clk) if(rst_n && dut.tq.quant.state == dut.tq.quant.RUN && '
     sv+='($isunknown(busy) || !$onehot0(busy))) $fatal(1,"ambiguous loop");\n'
-    tb=(ROOT/'tb.sv').read_text()
+    tb=(ROOT/'blocks/tq/tb.sv').read_text()
     tb=tb.replace('    initial for(int j=2;j<=5;j++)',sv+'    initial for(int j=2;j<=5;j++)')
     tb=tb.replace('$display("PROFILE total_cycles',display+'$display("PROFILE total_cycles')
     return tb.replace('_ready=(cycles','_ready=$test$plusargs("OPEN") || (cycles')
@@ -253,14 +253,14 @@ def io(path):
     for name in ('deblock','sao','transfer'):
         verilog(path,ROOT/f'hls_{name}/solution/syn/verilog')
     # Exercise the original short block, then complete Cb/Cr and Y planes.
-    cpp=(ROOT/'filter_vectors.cpp').read_text().replace('build/filters.vec','filters.vec')
+    cpp=(ROOT/'blocks/filters/filter_vectors.cpp').read_text().replace('build/filters.vec','filters.vec')
     cpp=cpp.replace('for(int type=', 'for(int n:{16,32,64}) for(int type=')
     cpp=cpp.replace('16,8)', 'n,n==16?8:n)').replace('y<8;', 'y<(n==16?8:n);').replace('x<16;', 'x<n;')
     (path/'vectors.cpp').write_text(cpp)
     tool(path,'g++','-std=c++17','-I',MODEL/'source/Lib','vectors.cpp',
          ROOT/'build/ref22/lib/libCommonLib.a','-o','vectors.exe')
     subprocess.run([path/'vectors.exe'],cwd=path,check=True)
-    tb=(ROOT/'filter_tb.sv').read_text().replace('bit clk,db,sa;',"""bit clk,db,sa;
+    tb=(ROOT/'blocks/filters/filter_tb.sv').read_text().replace('bit clk,db,sa;',"""bit clk,db,sa;
     int cycles=0,base,w=16,h=8;
     always @(posedge clk) cycles<=cycles+1;""")
     tb=tb.replace('.w(16),.h(8)', '.w(w),.h(h)').replace('k<24;k++) begin','''k<72;k++) begin
@@ -272,11 +272,11 @@ def io(path):
         tb=tb.replace(f'{op}=1;',f'base=cycles; {op}=1;')
         tb=tb.replace(f'if(!{op}_ok)',f'$display("CYC {op} %0d",cycles-base); if(!{op}_ok)')
     (path/'filter_tb.sv').write_text(tb.replace('CYC sa %0d",cycles','CYC sa%0d %0d",w,cycles'))
-    tb=(ROOT/'dma_tb.sv').read_text().replace("put('h18,base);","int first_cycle; first_cycle=cycles; put('h18,base);")
+    tb=(ROOT/'blocks/dma/dma_tb.sv').read_text().replace("put('h18,base);","int first_cycle; first_cycle=cycles; put('h18,base);")
     tb=tb.replace("get('h10,d);","get('h10,d); "+'$display("CYC dma%0d%0d %0d",dir,valid,cycles-first_cycle);')
     (path/'dma_tb.sv').write_text(tb)
-    tool(path,'xvlog','-sv',ROOT/'dma_status.sv')
-    tool(path,'xvlog','-sv',ROOT/'sao_window.sv')
+    tool(path,'xvlog','-sv',ROOT/'blocks/dma/dma_status.sv')
+    tool(path,'xvlog','-sv',ROOT/'blocks/filters/sao_window.sv')
     for top,marker,items in [('filter','PASS 156 DBF and 72 SAO',[('db',156),('sa16',24),('sa32',24),('sa64',24)]),
                              ('dma','PASS AXI',[('dma01',1),('dma11',1),('dma10',1)])]:
         tool(path,'xvlog','-sv',top+'_tb.sv')

@@ -13,7 +13,7 @@ def compile_tile(path):
     verilog(path, QUANT)
     tool(path, 'xvlog', '-sv', '-i', RTL/'common', '-i', RTL/'cabac', '-d', 'DIRECT_PARALLEL',
          ROOT/'parallel_axis.sv', ROOT/'build/tq_parallel.sv', RTL/'transform/hevc_transform.sv',
-         RTL/'transform/hevc_dequant.sv', ROOT/'intra_tq.sv', ROOT/'tu_tile.sv', ROOT/'tu_tile_tb.sv')
+         RTL/'transform/hevc_dequant.sv', ROOT/'intra_tq.sv', ROOT/'tu_tile.sv', ROOT/'blocks/tq/tu_tile_tb.sv')
     tool(path, 'xelab', 'tu_tile_tb', '-timescale', '1ns/1ps', '-s', 'tile')
     compile_entropy(path)
 

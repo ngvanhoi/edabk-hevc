@@ -15,12 +15,12 @@ def main():
     name='sao_before' if old else 'sao_after'
     path=BASE/name
     path.mkdir(parents=True,exist_ok=True)
-    tool(path,'g++','-O2','-std=c++17','-I',MODEL/'source/Lib',ROOT/'test_sao.cpp',ROOT/'sao.cpp',
+    tool(path,'g++','-O2','-std=c++17','-I',MODEL/'source/Lib',ROOT/'blocks/filters/test_sao.cpp',ROOT/'blocks/filters/sao.cpp',
          ROOT/'build/ref22/lib/libCommonLib.a','-o','test_sao.exe')
     tool(path,str(path/'test_sao.exe'))
     verilog(path,old.resolve() if old else ROOT/'hls_sao/solution/syn/verilog')
-    wrapper=['-d','SAO_LEGACY'] if old else [ROOT/'sao_window.sv']
-    tool(path,'xvlog','-sv',*wrapper,ROOT/'sao_tb.sv')
+    wrapper=['-d','SAO_LEGACY'] if old else [ROOT/'blocks/filters/sao_window.sv']
+    tool(path,'xvlog','-sv',*wrapper,ROOT/'blocks/filters/sao_tb.sv')
     tool(path,'xelab','sao_tb','-timescale','1ns/1ps','-s','sao_test')
     log=simulate(path,'sao_test',name, *(['LEGACY'] if old else []))
     rows=[]

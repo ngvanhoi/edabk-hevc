@@ -5,13 +5,13 @@ if {[lsearch -exact $argv cabac] >= 0} {
     cd $root/build/system/$top
     set_property include_dirs [list [pwd] $root/../../rtl/common $root/../../rtl/cabac] [current_fileset]
     read_verilog -sv [glob $root/../../rtl/cabac/*.sv]
-    read_verilog -sv $root/cabac_bist.sv
+    read_verilog -sv $root/blocks/cabac/cabac_bist.sv
 } else {
     set top partition_bist
     cd $root/build/system/$top
     read_verilog [glob $root/hls_partition/solution/syn/verilog/*.v]
     set_property include_dirs [list [pwd]] [current_fileset]
-    read_verilog -sv [list $root/partition_axis.sv $root/partition_bist.sv]
+    read_verilog -sv [list $root/blocks/decision/partition_axis.sv $root/blocks/decision/partition_bist.sv]
 }
 set f [open bist.xdc w]
 puts $f {create_clock -period 4.000 [get_ports clk]}

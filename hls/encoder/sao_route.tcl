@@ -6,7 +6,7 @@ if {![file exists $v/sao.v]} {error "Synthesize sao first"}
 read_verilog [glob $v/*.v]
 set top sao
 if {![llength $argv]} {
-    read_verilog -sv $root/sao_window.sv
+    read_verilog -sv $root/blocks/filters/sao_window.sv
     set top sao_window
 }
 set f [open sao.xdc w]

@@ -25,7 +25,7 @@ def main():
     target=work/'refs.mem'
     good='\n'.join(refs)+'\n'
     target.write_text(good)
-    tool(work,'xvlog','-sv',ROOT/'ctu_refs.sv',ROOT/'ctu_refs_bist.sv',ROOT/'ctu_refs_bist_tb.sv')
+    tool(work,'xvlog','-sv',ROOT/'blocks/reconstruction/ctu_refs.sv',ROOT/'blocks/reconstruction/ctu_refs_bist.sv',ROOT/'blocks/reconstruction/ctu_refs_bist_tb.sv')
     tool(work,'xelab','ctu_refs_bist_tb','-timescale','1ns/1ps','-s','bist')
     rows=[]
     try:

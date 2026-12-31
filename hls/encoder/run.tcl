@@ -4,7 +4,9 @@ set name $::env(HEVC_TOP)
 set project [expr {$name eq "preanalysis" ? "hls_ctu" : "hls_$name"}]
 open_project -reset $project
 set_top $name
-add_files $name.cpp -cflags $flags
+set sources [glob -nocomplain -directory blocks */$name.cpp]
+if {[llength $sources] != 1} {error "Expected one HLS source for $name"}
+add_files [lindex $sources 0] -cflags $flags
 if {$name in {preanalysis gradient score}} {
     foreach src {EncoderLib/IntraPreAnalysis CommonLib/IntraPrediction CommonLib/RdCost} {
         add_files $lib/$src.cpp -cflags $flags

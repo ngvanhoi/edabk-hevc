@@ -60,7 +60,7 @@ flags=['g++','-std=c++17','-O2','-DNDEBUG','-I.',f'-I{lib}',f'-I{lib}/EncoderLib
 # Namespace the staged operator symbols so the unmodified Golden Model remains linkable.
 names='QpParam quantIntParallelRdoq getSigCoeffGroupCtxInc getSigCtxInc calcPatternSigCtx g_quantScales ctxIndMap4x4 g_uiGroupIdx'.split()
 run(*flags,'-Ibuild/lib/CommonLib',*['-D'+n+'=staged_'+n for n in names],
-    '-c','parallel_quant.cpp','-o','build/parallel.o')
+    '-c','blocks/tq/parallel_quant.cpp','-o','build/parallel.o')
 tr=(lib/'CommonLib/TrQuant.cpp').read_text().replace('quantIntParallelRdoq(params','hwParallel(params')
 (build/'TrQuant.cpp').write_text('#include "parallel_adapter.h"\n'+tr)
 objects=sorted((ref/'source/App/EncApp/CMakeFiles/EncApp.dir').glob('*.obj'))
@@ -124,6 +124,6 @@ if '--trace' in sys.argv:
     flags.append('-I../../sim/golden')
 
 run(*flags,*objects,f'-I{lib}/CommonLib','build/parallel.o','build/TrQuant.cpp',build/'FlatEncCu.cpp',build/'CtuStreamPipeline.cpp',build/'IntraRdoSearch.cpp',
-    'partition.cpp','preanalysis.cpp','shortlist.cpp','decide.cpp','references.cpp','reconstruct.cpp','deblock.cpp',
-    'sao.cpp','transfer.cpp','build/lib/EncoderLib/IntraPreAnalysis.cpp','build/lib/CommonLib/IntraPrediction.cpp',
+    'blocks/decision/partition.cpp','blocks/preanalysis/preanalysis.cpp','blocks/decision/shortlist.cpp','blocks/decision/decide.cpp','blocks/reconstruction/references.cpp','blocks/reconstruction/reconstruct.cpp','blocks/filters/deblock.cpp',
+    'blocks/filters/sao.cpp','blocks/dma/transfer.cpp','build/lib/EncoderLib/IntraPreAnalysis.cpp','build/lib/CommonLib/IntraPrediction.cpp',
     ref/'lib/libEncoderLib.a',ref/'lib/libCommonLib.a','-o',build/('trace.exe' if '--trace' in sys.argv else 'hybrid.exe'))

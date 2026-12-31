@@ -14,7 +14,7 @@ def run(job):
     vectors = (BASE/'pre/pre.vec').read_bytes()
     (path/'pre.vec').write_bytes(vectors+b'\n'+vectors)
     verilog(path, folder)
-    tool(path,'xvlog','-sv',ROOT/'pre_tb.sv')
+    tool(path,'xvlog','-sv',ROOT/'blocks/preanalysis/pre_tb.sv')
     tool(path,'xelab','pre_tb','-timescale','1ns/1ps','-s','pre')
     log = simulate(path,'pre','interval','INTERVAL')
     times = list(map(int,re.findall(r'PASS CTU\s+64 x\s+64 cycles\s+(\d+)',log)))

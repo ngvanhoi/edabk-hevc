@@ -18,7 +18,7 @@ def tool(name,*args):
     run([shutil.which(name+'.bat') or name,*args],check=True,cwd=base)
 
 tool('xvlog','-f','sources.f')
-tool('xvlog','-sv','../../parallel_axis.sv','../../quant_fast_tb.sv')
+tool('xvlog','-sv','../../parallel_axis.sv','../../blocks/tq/quant_fast_tb.sv')
 tool('xelab','quant_fast_tb','-timescale','1ns/1ps','-s','qfast')
 tool('xsim','qfast','-runall','-log','quant.log')
 if 'PASS DirectParallel 624 blocks 212160 levels' not in (base/'quant.log').read_text():

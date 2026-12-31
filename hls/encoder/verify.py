@@ -25,16 +25,16 @@ run('g++','-std=c++17','-O2','-Ibuild/lib','-Ibuild/lib/CommonLib',
 run('build/test_rice.exe')
 run('cmake','-S','../../../model-gen2.2','-B','build/ref22','-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DBUILD_TESTING=OFF')
 run('cmake','--build','build/ref22','-j4')
-for name,units in [('test',['sao.cpp']),('test_pre',['gradient.cpp','score.cpp'])]:
-    run('g++','-std=c++17','-O2','-I../../../model-gen2.2/source/Lib','-Ibuild/lib',name+'.cpp',
+for name,units in [('test',['blocks/filters/sao.cpp']),('test_pre',['blocks/preanalysis/gradient.cpp','blocks/preanalysis/score.cpp'])]:
+    run('g++','-std=c++17','-O2','-I../../../model-gen2.2/source/Lib','-Ibuild/lib',('blocks/preanalysis/test_pre.cpp' if name=='test_pre' else 'test.cpp'),
         *units,'build/ref22/lib/libEncoderLib.a','build/ref22/lib/libCommonLib.a','-o','build/'+name+'.exe')
     run('build/'+name+'.exe')
-run('gcc','-std=c11','-Wall','-Werror','test_driver.c','-o','build/test_driver.exe')
+run('gcc','-std=c11','-Wall','-Werror','blocks/dma/test_driver.c','-o','build/test_driver.exe')
 run('build/test_driver.exe')
-run('gcc','-std=c11','-Wall','-Werror','test_frame.c','-o','build/test_frame.exe')
+run('gcc','-std=c11','-Wall','-Werror','blocks/dma/test_frame.c','-o','build/test_frame.exe')
 run('build/test_frame.exe')
 run(py,'host.py')
-for source,obj in [('preanalysis.cpp','pre_top'),('build/lib/EncoderLib/IntraPreAnalysis.cpp','pre_class')]:
+for source,obj in [('blocks/preanalysis/preanalysis.cpp','pre_top'),('build/lib/EncoderLib/IntraPreAnalysis.cpp','pre_class')]:
     run('g++','-std=c++17','-O2','-DNDEBUG','-Ibuild/lib','-DIntraPreAnalysis=StagedPreAnalysis',
         '-DIntraPredictionScratch=StagedScratch','-c',source,'-o','build/'+obj+'.o')
 run('g++','-std=c++17','-O2','-I../../../model-gen2.2/source/Lib','test_fast.cpp',

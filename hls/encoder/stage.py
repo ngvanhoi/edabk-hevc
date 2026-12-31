@@ -32,7 +32,7 @@ def block(text, start, end):
 with (out/'CommonLib/DeblockingFilter.cpp').open('a') as f:
     f.write('\n'+block((src/'CommonLib/Rom.cpp').read_text(),'const UChar g_aucChromaScale','\n};')+'\n')
 # Score directly from the selected reference border in the staged CTU path.
-shutil.copyfile('satd.h',out/'satd.h')
+shutil.copyfile('blocks/preanalysis/satd.h',out/'satd.h')
 p=out/'EncoderLib/IntraPreAnalysis.cpp'
 s='#include "satd.h"\n'+p.read_text()
 start=s.index('      predictIntra(bUseFilter ? filteredBuf : unfilteredBuf, predBuf')

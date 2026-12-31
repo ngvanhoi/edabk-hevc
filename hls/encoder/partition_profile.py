@@ -90,7 +90,7 @@ static struct Shadow {
 ''' + search)
     objects = REF / 'source/App/EncApp/CMakeFiles/EncApp.dir'
     tool(WORK, 'g++', '-std=gnu++17', '-O3', '-DNDEBUG', '-I', LIB, '-I', LIB/'EncoderLib',
-         '-I', LIB/'CommonLib', 'cu.cpp', 'search.cpp', ROOT/'partition.cpp',
+         '-I', LIB/'CommonLib', 'cu.cpp', 'search.cpp', ROOT/'blocks/decision/partition.cpp',
          *sorted(objects.glob('*.cpp.obj')), REF/'lib/libEncoderLib.a', REF/'lib/libCommonLib.a',
          '-o', 'measure.exe')
 
@@ -125,7 +125,7 @@ def main():
     build()
     rows = list(capture())
     verilog(WORK, ROOT/'hls_partition/solution/syn/verilog')
-    tool(WORK, 'xvlog', '-sv', ROOT/'partition_profile_tb.sv')
+    tool(WORK, 'xvlog', '-sv', ROOT/'blocks/decision/partition_profile_tb.sv')
     tool(WORK, 'xelab','partition_profile_tb','-timescale','1ns/1ps','-s','partition_profile')
     log = simulate(WORK, 'partition_profile','reducer')
     times = re.findall(r'REDUCE qp=(\d+) cycles=(\d+)',log)

@@ -41,17 +41,17 @@ for folder in folders:
     (b/'sources.f').write_text('\n'.join(str(p.resolve().as_posix()) for p in folder.glob('*.v'))+'\n')
     tool('xvlog','-f','sources.f')
 tool('xvlog','-sv','-i','../../../rtl/common','-i','../../../rtl/cabac',*extra,
-     *sorted(p.resolve() for p in Path('../../rtl/transform').glob('*.sv')),'../intra_tq.sv','../tb.sv')
+     *sorted(p.resolve() for p in Path('../../rtl/transform').glob('*.sv')),'../intra_tq.sv','../blocks/tq/tb.sv')
 tool('xelab','tb','-timescale','1ns/1ps','-s','pipeline')
 if direct and '--paired' in sys.argv:
-    tool('xvlog','-sv','../tu_dispatch.sv','../pair_tb.sv')
+    tool('xvlog','-sv','../blocks/tq/tu_dispatch.sv','../blocks/tq/pair_tb.sv')
     tool('xelab','pair_tb','-timescale','1ns/1ps','-s','paired')
 tool('xsim','pipeline','-runall','-log','rtl.log')
 if 'PASS 28' not in (b/'rtl.log').read_text():
     raise SystemExit('RTL checks failed')
 shutil.copy(b/'rtl.log',b/('direct.log' if direct else 'legacy.log'))
 if direct and '--pipe' in sys.argv:
-    tool('xvlog','-sv','-i','..','-d','TU_PIPE_TEST','../tu_pipe.sv','../tb.sv','../pair_tb.sv')
+    tool('xvlog','-sv','-i','../blocks/tq','-d','TU_PIPE_TEST','../blocks/tq/tu_pipe.sv','../blocks/tq/tb.sv','../blocks/tq/pair_tb.sv')
     tool('xelab','pair_tb','-timescale','1ns/1ps','-s','pipetu')
     # Reorder the independent synthetic TUs so size, QP and DST can
     # change at a slot boundary. Exercise both directions of every pair.

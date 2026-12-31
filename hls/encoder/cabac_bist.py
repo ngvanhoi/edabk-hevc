@@ -20,7 +20,7 @@ def main():
     good=''.join(f'{v:03x}\n' for v in words)
     target.write_text(good)
     tool(work,'xvlog','-sv','-i',RTL/'common','-i',RTL/'cabac','-i',work,
-         *sorted((RTL/'cabac').glob('*.sv')),ROOT/'cabac_bist.sv',ROOT/'cabac_bist_tb.sv')
+         *sorted((RTL/'cabac').glob('*.sv')),ROOT/'blocks/cabac/cabac_bist.sv',ROOT/'blocks/cabac/cabac_bist_tb.sv')
     tool(work,'xelab','cabac_bist_tb','-timescale','1ns/1ps','-s','bist')
     if 'PASS CABAC_BIST fault=0' not in simulate(work,'bist','clean'):
         raise ValueError('CABAC BIST failed')

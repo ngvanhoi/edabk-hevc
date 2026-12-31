@@ -33,7 +33,7 @@ def build():
         code = (lib/'EncoderLib'/(unit+'.cpp')).read_text()
         if code.count(anchor)!=1:
             raise ValueError('Check trace anchor '+unit)
-        (WORK/(unit+'.cpp')).write_text('#include "ctu_refs_trace.h"\n'+code.replace(anchor,probe+anchor))
+        (WORK/(unit+'.cpp')).write_text('#include "blocks/reconstruction/ctu_refs_trace.h"\n'+code.replace(anchor,probe+anchor))
     objects = REF/'source/App/EncApp/CMakeFiles/EncApp.dir'
     tool(WORK,'g++','-std=gnu++17','-O3','-DNDEBUG','-I',ROOT,'-I',lib,
          '-I',lib/'EncoderLib','-I',lib/'CommonLib','CtuStreamPipeline.cpp','IntraRdoSearch.cpp',
@@ -127,7 +127,7 @@ def vectors():
 
 
 def simulate_all(frames):
-    tool(WORK,'xvlog','-sv',ROOT/'ctu_refs.sv',ROOT/'ctu_refs_tb.sv')
+    tool(WORK,'xvlog','-sv',ROOT/'blocks/reconstruction/ctu_refs.sv',ROOT/'blocks/reconstruction/ctu_refs_tb.sv')
     tool(WORK,'xelab','ctu_refs_tb','-timescale','1ns/1ps','-s','refs')
     rows,summary = [],[]
     outputs = None

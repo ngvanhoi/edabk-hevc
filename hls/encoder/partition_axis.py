@@ -41,7 +41,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     qps, count = vectors()
     verilog(WORK, ROOT/'hls_partition/solution/syn/verilog')
-    tool(WORK, 'xvlog', '-sv', '-i', WORK, ROOT/'partition_axis.sv', ROOT/'partition_axis_tb.sv')
+    tool(WORK, 'xvlog', '-sv', '-i', WORK, ROOT/'blocks/decision/partition_axis.sv', ROOT/'blocks/decision/partition_axis_tb.sv')
     tool(WORK, 'xelab', 'partition_axis_tb', '-timescale', '1ns/1ps', '-s', 'axis')
     rows = []
     for mode in ('open', 'stall'):

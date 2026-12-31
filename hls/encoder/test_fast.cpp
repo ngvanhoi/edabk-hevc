@@ -1,5 +1,5 @@
 #include "parallel_adapter.h"
-#include "satd.h"
+#include "blocks/preanalysis/satd.h"
 #include "CommonLib/ContextModelling.h"
 #include "CommonLib/IntraPrediction.h"
 #include "CommonLib/RdCost.h"

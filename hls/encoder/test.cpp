@@ -5,13 +5,13 @@
 #include "CommonLib/IntraPrediction.h"
 #include "CommonLib/DeblockingFilter.h"
 #include "CommonLib/SampleAdaptiveOffset.h"
-#include "shortlist.cpp"
-#include "decide.cpp"
-#include "partition.cpp"
-#include "references.cpp"
-#include "reconstruct.cpp"
-#include "transfer.cpp"
-#include "deblock.cpp"
+#include "blocks/decision/shortlist.cpp"
+#include "blocks/decision/decide.cpp"
+#include "blocks/decision/partition.cpp"
+#include "blocks/reconstruction/references.cpp"
+#include "blocks/reconstruction/reconstruct.cpp"
+#include "blocks/dma/transfer.cpp"
+#include "blocks/filters/deblock.cpp"
 bool sao(const unsigned char*,unsigned char*,unsigned,unsigned,int,const signed char*,unsigned);
 
 int main() {

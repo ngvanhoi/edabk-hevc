@@ -24,8 +24,8 @@ def main():
     good = '\n'.join(dst)+'\n'
     expected.write_text(good)
     verilog(WORK, ROOT/'hls_partition/solution/syn/verilog')
-    tool(WORK, 'xvlog', '-sv', '-i', WORK, ROOT/'partition_axis.sv',
-         ROOT/'partition_bist.sv', ROOT/'partition_bist_tb.sv')
+    tool(WORK, 'xvlog', '-sv', '-i', WORK, ROOT/'blocks/decision/partition_axis.sv',
+         ROOT/'blocks/decision/partition_bist.sv', ROOT/'blocks/decision/partition_bist_tb.sv')
     tool(WORK, 'xelab', 'partition_bist_tb', '-timescale', '1ns/1ps', '-s', 'bist')
     if 'PASS BIST fault=0' not in simulate(WORK, 'bist', 'clean'):
         raise ValueError('ROM replay failed')

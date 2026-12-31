@@ -1,5 +1,24 @@
 # HEVC Main 8-bit integration
 
+## Source map
+
+Run the existing Python and Tcl entry points here. The synthesizable kernels
+and their local testbenches are grouped by function.
+
+| Block | Responsibility |
+|---|---|
+| [preanalysis](blocks/preanalysis) | Gradient candidates, SATD and CTU table |
+| [decision](blocks/decision) | MPM, mode ranking, CU tree and TU emission |
+| [tq](blocks/tq) | Parallel quantization, TU scheduling and trial benches |
+| [reconstruction](blocks/reconstruction) | Pixels, neighbour samples and inter-CTU reference RAM |
+| [filters](blocks/filters) | Deblocking and SAO |
+| [cabac](blocks/cabac) | Entropy self-test using [CABAC RTL](../../rtl/cabac) |
+| [dma](blocks/dma) | AXI transfer, status and host driver tests |
+
+The board flows use the root paths [intra_tq.sv](intra_tq.sv),
+[parallel_axis.sv](parallel_axis.sv) and [tu_tile.sv](tu_tile.sv).
+Keep the generated HLS projects and ROMs out of version control.
+
 The hardware work lives on nguyen-ba-duc. Its reference is the detached
 model-gen2.2 worktree of ngvanhoi/edabk-hevc at 7400f1b9630764537bb9052fdecd59f617ce21b7.
 See [PLAN.md](PLAN.md), [interfaces](INTERFACE.md) and [measurements](../../docs/reports/gen22-fpga.md).

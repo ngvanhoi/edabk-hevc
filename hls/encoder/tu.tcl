@@ -32,7 +32,8 @@ set_property include_dirs [list $rtl/common $rtl/cabac] [current_fileset]
 read_verilog -sv [list $rtl/transform/hevc_transform.sv $rtl/transform/hevc_dequant.sv $root/parallel_axis.sv]
 if {$top ne "tu_pipe"} {read_verilog -sv $root/build/tq_parallel.sv}
 if {$top eq "tu_tile"} {read_verilog -sv $root/intra_tq.sv}
-read_verilog -sv $root/$top.sv
+set top_dir [expr {$top eq "tu_pipe" ? "$root/blocks/tq" : $root}]
+read_verilog -sv $top_dir/$top.sv
 set f [open tu.xdc w]
 puts $f {create_clock -period 4.000 [get_ports clk]}
 puts $f {set_input_delay 0 -clock clk [get_ports -filter {DIRECTION == IN && NAME != clk} *]}
