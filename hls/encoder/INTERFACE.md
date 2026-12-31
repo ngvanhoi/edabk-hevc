@@ -102,3 +102,14 @@ Ghi 0 vào phần không dùng. Số phần tử hợp lệ cho mẫu gốc, m�
 Bit 37 do nguồn xác nhận sau khi biết phụ thuộc tham chiếu. Trong phép thử, host chỉ cho phép hai dự đoán Y dùng cùng ảnh gốc và biên, hoặc Cb rồi Cr độc lập, trong cùng CTU. RTL kiểm tra thêm cỡ, QP, thành phần, DST, loại TransformSkip và ngăn ghép chồng ba TU. Đặt bit này bằng 0 khi chưa chứng minh được tính độc lập. Với dual_enable=0, vẫn có thể nạp trước bank còn lại.
 
 Đầu ra theo đúng thứ tự TU, mỗi TU có N² từ 56 bit. Các bit 55..24 là absSum lặp lại, 23..8 là level có dấu và 7..0 là mẫu tái tạo. TLAST đánh dấu mẫu cuối. Hai bank giữ dữ liệu đến khi phía nhận lấy mẫu cuối tương ứng.
+
+## Điều phối CTU và tham chiếu giữa các CTU (#76)
+
+`ctu_refs.sv` xử lý một Tile độc lập, theo thứ tự từ trái qua phải rồi xuống hàng. Tất cả các kênh dùng chung clock. Tại cạnh lên, chỉ truyền khi cả valid và ready bằng 1. Nguồn giữ dữ liệu khi chờ. Reset đồng bộ `rst_n=0` hủy khung đang xử lý. Sau reset phải gửi lại từ CTU đầu. Không cần xóa RAM vì cờ khả dụng chặn dữ liệu cũ.
+
+1. Khi `frame_valid && frame_ready`, nhận chiều rộng và cao **vùng mã hóa** theo mẫu Y. Cả hai là số chẵn trong 2–4096, ảnh 4:2:0 8-bit. Đây là giới hạn bộ nhớ của khối. Cấu hình encoder còn phải hợp lệ theo model. Tọa độ `ctu_x/y` và kích thước `ctu_w/h` đã cắt ở biên có hiệu lực từ `ref_valid` đầu tiên tới `ctu_done`.
+2. Mỗi lần thử CTU xuất 259 từ. `ref_comp` lần lượt là Y, Cb và Cr. Với N lần lượt 64, 32, 32, `ref_index` chạy từ 0 tới 2N. Chỉ số 0 lặp mẫu góc trên trái ở cả hai byte. Từ chỉ số 1, byte thấp là hàng trên kể cả phần mở rộng bên phải, byte cao là cột trái đến N. Bit 0 và 1 của `ref_available` báo hiệu lực tương ứng. Mẫu thiếu bằng 0, kể cả byte cao sau N. `ref_last` chỉ ở từ cuối Cr. Đây là biên của vùng làm việc trước bước điền biên dự đoán cho từng TU.
+3. Nhận `rec_data` theo hàng trong từng mặt phẳng Y, Cb, Cr của CTU tái tạo trước DBF. Mỗi từ tối đa 4 pixel, pixel đầu ở bit 7..0. Hàng mới luôn bắt đầu ở byte thấp. `rec_keep` là 1, 3, 7 hoặc 15 theo số byte hợp lệ. `rec_last` chỉ ở từ cuối hàng cuối Cr. Nguồn phải sắp xếp kết quả theo hàng và chọn đúng phương án trước khi cấp. Đầu ra 56 bit từng TU của `tu_tile` cần bộ ghép riêng.
+4. Sau từ cuối, `decision_valid && decision_ready` chốt `accept_ctu`. Giá trị 0 bỏ cả kết quả tạm rồi gửi lại biên cũ cùng tọa độ. Giá trị 1 cập nhật hàng và cột trong 128 nhịp rồi phát `ctu_done` một nhịp. `frame_done` lên một nhịp sau `ctu_done` cuối. Kích thước sai hoặc sai `rec_keep/rec_last` làm `error` giữ mức 1 tới reset.
+
+Bộ đệm chỉ công bố biên của CTU đã chấp nhận. RAM lưu Y ở địa chỉ 0–4095, Cb ở 4096–6143 và Cr ở 6144–8191. Khi truyền mẫu trên thứ N, mạch giữ lại giá trị cũ làm góc cho CTU bên phải. Phần chọn và khôi phục các nhánh CU bên trong CTU, mặt nạ khả dụng theo TU và vùng nhớ cho DBF thuộc khối khác.
