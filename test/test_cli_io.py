@@ -92,6 +92,7 @@ def main() -> int:
     parser.add_argument("--no-hm-decoder", action="store_true", help="Skip external HM decoder verification")
     parser.add_argument("--require-hm-decoder", action="store_true", help="Fail if external HM decoder is unavailable")
     parser.add_argument("--json-out", default="", help="Optional path to write JSON results")
+    parser.add_argument("--rmd-recon-ref", action="store_true", help="Use reconstructed-edge Fast reference vectors")
     args = parser.parse_args()
 
     enc_path = Path(args.encoder).resolve()
@@ -671,8 +672,10 @@ def main() -> int:
         # Keep the 838abd9 bitstream and its HM 20.0 decoded pixels even on hosts without HM.
         if rc == 0:
             for name, expected in [
-                ("str.bin", "86045603dad39bcbc52e428c0bfb6cde8de17aff039248f53e804bd81c9d7901"),
-                ("rec.yuv", "0c6990686751dbe6687656dd807e073f43e8a40b5228daf86f4848d3eec8804a"),
+                ("str.bin", "922269494baefba7a0ee7772f7336e70ff6ecfd0881df2a89d204657e9b337af"
+                 if args.rmd_recon_ref else "86045603dad39bcbc52e428c0bfb6cde8de17aff039248f53e804bd81c9d7901"),
+                ("rec.yuv", "26a547903ef42f09d9e82233a97da0ca6c8c6be32773e2ed08d39839feb8ce51"
+                 if args.rmd_recon_ref else "0c6990686751dbe6687656dd807e073f43e8a40b5228daf86f4848d3eec8804a"),
             ]:
                 actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"
                 add_result(f"TILE-CORNER-{name}", "TILE", f"Fast 3+1 tiles {name}", actual == expected, expected, actual)
@@ -747,8 +750,10 @@ def main() -> int:
                                    w=130, h=98, frames=2, qp=27, verify_hm=True)
         if rc == 0:
             for name, expected in [
-                ("str.bin", "2b62c827294125a5ea7879dd1db2b1c7dab1dc2787882d01c684de1c0a75788a"),
-                ("rec.yuv", "eae48410cf502dcbc5833f6b755c99c287159b996b60240e5be20a9131190e4a"),
+                ("str.bin", "fa52ca90593847a45512ca93d1b52a829310f273b501332e6aafd4a59b3be127"
+                 if args.rmd_recon_ref else "2b62c827294125a5ea7879dd1db2b1c7dab1dc2787882d01c684de1c0a75788a"),
+                ("rec.yuv", "bb6a771bfc10ea0a896f05c7b3f2b924fdd171dbc65b1601b8cfd71f3b95a20a"
+                 if args.rmd_recon_ref else "eae48410cf502dcbc5833f6b755c99c287159b996b60240e5be20a9131190e4a"),
             ]:
                 actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"
                 add_result(f"FAST-STAGES-{name}", "FAST", f"B + LUT H {name}", actual == expected, expected, actual)

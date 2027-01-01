@@ -57,7 +57,9 @@ public:
     static constexpr uint8_t kFlagConsumed    = 1u << 1;
 
     // Core payload: 341 * (7 * 4 + 5) = 11,253 B (10.99 KiB).
+#ifndef EDABK_RMD_RECON_REF
     std::array<std::array<uint32_t, kPreAnalysisBaseModes>, kMaxPreAnalysisPus> satd{};
+#endif
     std::array<std::array<uint8_t, kPreAnalysisAngModes>, kMaxPreAnalysisPus>   angModes{};
     std::array<uint8_t, kMaxPreAnalysisPus>                                             puFlags{};
     std::array<uint8_t, kMaxEdgePruneCus>                                               skipCuSplitByEdge{};

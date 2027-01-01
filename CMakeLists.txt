@@ -15,6 +15,11 @@ endif()
 if( CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" )
   option( USE_ADDRESS_SANITIZER "Compile and link with -fsanitize=address" OFF )
 endif()
+option( EDABK_RMD_RECON_REF "Rank Gradient10 on reconstructed edges at PU visit" OFF )
+if( EDABK_RMD_RECON_REF )
+  add_compile_definitions( EDABK_RMD_RECON_REF=1 )
+endif()
+
 option( EDABK_ENABLE_BENCH_COUNTERS "Enable optional hardware-load counters (TU/RDOQ/CABAC per CTU)" OFF )
 
 if( EDABK_ENABLE_BENCH_COUNTERS )
@@ -55,10 +60,13 @@ if( BUILD_TESTING )
   find_package( Python3 3.10 COMPONENTS Interpreter REQUIRED )
   add_subdirectory( "source/App/ModelTests" )
   add_test( NAME ModelTests COMMAND ModelTests )
+  if( EDABK_RMD_RECON_REF )
+    set( EDABK_CLI_VECTOR_ARGS --rmd-recon-ref )
+  endif()
   add_test(
     NAME CliIoRegression
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/test_cli_io.py"
-            --encoder $<TARGET_FILE:EncApp> --require-hm-decoder
+            --encoder $<TARGET_FILE:EncApp> --require-hm-decoder ${EDABK_CLI_VECTOR_ARGS}
   )
   add_test(
     NAME BenchmarkUtilsTest

@@ -633,6 +633,13 @@ void IntraPreAnalysis::runCtuPreAnalysis(const CtuPreAnalysisCfg& cfg, const Pel
     assert(angCnt == static_cast<Int>(kPreAnalysisAngModes));
     (void)angCnt;
 
+#ifdef EDABK_RMD_RECON_REF
+    (void)scratch;
+    for (uint32_t i = 0u; i < kPreAnalysisAngModes; ++i)
+    {
+      m_preTable.angModes[slot][i] = static_cast<uint8_t>(angList[i]);
+    }
+#else
     UInt baseModes[kPreAnalysisBaseModes]{};
     baseModes[0] = PLANAR_IDX;
     baseModes[1] = DC_IDX;
@@ -664,8 +671,9 @@ void IntraPreAnalysis::runCtuPreAnalysis(const CtuPreAnalysisCfg& cfg, const Pel
       assert(cfg.bitDepth > 8 || had <= 2088960u);
       m_preTable.satd[slot][i] = static_cast<uint32_t>(had);
     }
-    m_preTable.puFlags[slot] = CtuPreAnalysisTable::kFlagValid;
     EDABK_BENCH_ADD_RMD_CANDIDATES(kPreAnalysisBaseModes);
+#endif
+    m_preTable.puFlags[slot] = CtuPreAnalysisTable::kFlagValid;
   };
 
   struct PreCuNode
@@ -739,11 +747,13 @@ void IntraPreAnalysis::recordUsage() const
     {
       ++usedPus;
     }
+#ifndef EDABK_RMD_RECON_REF
     else
     {
       const uint64_t puAreaPels = (s == 0u) ? 4096ull : ((s < 5u) ? 1024ull : ((s < 21u) ? 256ull : ((s < 85u) ? 64ull : 16ull)));
       wastedSatd += kPreAnalysisBaseModes * puAreaPels;
     }
+#endif
   }
   EDABK_BENCH_RECORD_PRE_USAGE(prePus, usedPus, wastedSatd);
 }

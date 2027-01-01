@@ -410,7 +410,7 @@ Int IntraRdoSearch::selectLumaRoughModesTopK(const Picture& pic,
   assert(table.isValid(slot));
   UInt modes[kMaxGradientRmdCandidates]{};
   const Int count = buildGradientRmdCandidateList(table.angModes[slot], outMpm, modes);
-  constexpr Int baseCount = static_cast<Int>(IntraPreAnalysis::kPreAnalysisBaseModes);
+  [[maybe_unused]] constexpr Int baseCount = static_cast<Int>(IntraPreAnalysis::kPreAnalysisBaseModes);
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   m_pre.markConsumed(slot);
   const auto end = modes + baseCount;
@@ -422,6 +422,23 @@ Int IntraRdoSearch::selectLumaRoughModesTopK(const Picture& pic,
     const uint64_t cost = FixedPointRdCost::calcRmdCostFracBitsQ12(had, bits, slice.sliceQp);
     updateCandList(mode, cost, UInt(k), outModes, candCostList);
   };
+#ifdef EDABK_RMD_RECON_REF
+  // Rank each unique candidate once, after its reconstructed neighbours are available.
+  EDABK_BENCH_INC_RMD();
+  EDABK_BENCH_ADD_RMD_CANDIDATES(static_cast<uint32_t>(count));
+  initIntraPattern(pic, slice, COMPONENT_Y, puArea, m_trialCu.ctuRsAddr, true, m_trialCu);
+  const UInt side = (puArea.width << 1u) + 1u;
+  for (Int i = 0; i < count; ++i)
+  {
+    const UInt mode = modes[i];
+    const Bool filter = shouldFilterIntraReferences(COMPONENT_Y, mode, puArea.width, puArea.height,
+                                                   pic.chromaFormat, slice.sps.intraSmoothingDisabled);
+    const CPelBuf ref(filter ? m_scratch.filteredRef.data() : m_scratch.unfilteredRef.data(), side, side, side);
+    predictIntra(ref, predBuf, mode, CHANNEL_TYPE_LUMA, bitDepth, true);
+    EDABK_BENCH_ADD_LATE_SATD_SAMPLES(puArea.width, puArea.height);
+    rankMode(mode, RdCost::calcHad(bitDepth, origPu, predBuf));
+  }
+#else
   for (Int i = 0; i < baseCount; ++i)
   {
     rankMode(modes[i], table.satd[slot][i]);
@@ -454,6 +471,7 @@ Int IntraRdoSearch::selectLumaRoughModesTopK(const Picture& pic,
 #endif
   }
 
+#endif
   return k;
 }
 

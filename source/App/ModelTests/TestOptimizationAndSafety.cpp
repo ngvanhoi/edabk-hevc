@@ -241,7 +241,11 @@ void testBenchCountersExactGeometry()
     TEST_CHECK(bc.ctuCalls == 1u);
     TEST_CHECK(bc.rmdCalls == 341u && bc.maxRmdCallsPerCtu == 341u);
     TEST_CHECK(bc.maxRmdCandidatesPerPu > 0u && bc.maxRmdCandidatesPerPu <= 10u);
+#ifdef EDABK_RMD_RECON_REF
+    TEST_CHECK(bc.stage1SatdSamples == 0u && bc.lateSatdSamples >= 7u * 5u * 4096u);
+#else
     TEST_CHECK(bc.stage1SatdSamples == 7u * 5u * 4096u);
+#endif
     TEST_CHECK(bc.satdSamples == bc.stage1SatdSamples + bc.lateSatdSamples);
     TEST_CHECK(bc.maxSatdSamplesPerCtu <= 10u * 5u * 4096u);
     TEST_CHECK(bc.tuCalls <= 2016u && bc.maxTuCallsPerCtu <= 2016u);
@@ -825,7 +829,11 @@ void testPreAnalysisDecouplingAndGradientRmd()
     }
     for (uint32_t s = 0u; s < IntraPreAnalysis::kMaxPreAnalysisPus; ++s)
     {
+#ifdef EDABK_RMD_RECON_REF
+      if (a.isValid(s) && a.angModes[s] != b.angModes[s])
+#else
       if (a.isValid(s) && (a.angModes[s] != b.angModes[s] || a.satd[s] != b.satd[s]))
+#endif
       {
         return false;
       }
@@ -879,7 +887,11 @@ void testPreAnalysisDecouplingAndGradientRmd()
       {
         const auto slot = IntraPreAnalysis::CtuPreAnalysisTable::puSlotIndex(x, y, 4u);
         TEST_CHECK(cleanTable.isValid(slot));
+#ifdef EDABK_RMD_RECON_REF
+        TEST_CHECK(cleanTable.angModes[slot][0] > DC_IDX);
+#else
         TEST_CHECK(cleanTable.satd[slot][DC_IDX] > 0u);
+#endif
       }
     }
 
