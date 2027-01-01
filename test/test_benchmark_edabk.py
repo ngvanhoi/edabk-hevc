@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression tests for benchmark_edabk parameter generation and anchor reuse rules."""
 
+import csv
 import hashlib
 import json
 import math
@@ -1467,6 +1468,161 @@ class BenchmarkUtilsTest(unittest.TestCase):
         self.assertIsNone(bm.bjontegaard_bdrate(rate_a, psnr_a, rate_b[:3], psnr_a[:3]))
         self.assertIsNone(bm.bjontegaard_bdrate(rate_a, [30.0, 31.0, 32.0, 33.0], rate_b, [34.0, 35.0, 36.0, 37.0]))
         self.assertIsNone(bm.bjontegaard_bdrate(rate_a + [30000.0], [32.2, 33.1, 33.4, 38.8, 38.8], rate_b, psnr_a))
+
+    def test_fast_anchor_csv_and_precision_with_mock_encoders(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, cfg, manifest = self._create_cli_fixture(root, "quick_9f", 1)
+            (root / "clip.yuv").write_bytes(b"sample")
+            args = ["benchmark_edabk.py", "--manifest", str(manifest), "--cfg", str(cfg),
+                    "--modes", "fast", "--no-x265", "--no-verify-decode", "--config-suffix=-tile",
+                    "--extra-args=--SliceMode=3"]
+            off, on = root / "off.json", root / "on.json"
+            csv_path, md = root / "points.csv", root / "report.md"
+            for option in ("OFF", "ON"):
+                folder = root / option
+                (folder / "bin").mkdir(parents=True)
+                (folder / "bin/EncApp").write_text(option)
+                (folder / "CMakeCache.txt").write_text(f"EDABK_RMD_RECON_REF:BOOL={option}\n")
+
+            def fake_encode(cmd, cwd):
+                qp = cmd[cmd.index("-q") + 1]
+                size = (100 if Path(cmd[0]).read_text() == "OFF" else 90) * (40 - qp)
+                Path(cmd[cmd.index("-b") + 1]).write_bytes(bytes(size))
+                rec = cmd[cmd.index("-o") + 1]
+                if rec:
+                    Path(rec).write_bytes(bytes(1280 * 720 * 3 // 2))
+                return 0.1, 1.0, ""
+
+            def run(option, out, *extra):
+                argv = args + ["--encoder", str(root / option / "bin/EncApp"), "--json-out", str(out), *extra]
+                values = [(v + 0.000123, v + 0.000456) for v in (42, 40, 38, 36)]
+                with mock.patch.object(sys, "argv", argv), mock.patch("builtins.print"), \
+                     mock.patch.object(bm, "run_timed", side_effect=fake_encode) as timed, \
+                     mock.patch.object(bm, "compute_psnr", side_effect=values), \
+                     mock.patch.object(bm, "compute_ssim", side_effect=[0.99123456, 0.98, 0.96, 0.94]):
+                    self.assertEqual(bm.main(), 0)
+                    self.assertEqual(timed.call_count, 5)  # Warm-up and four QPs, no anchor rerun.
+                return json.loads(out.read_text())
+
+            base = run("OFF", off)
+            report = run("ON", on, "--fast-anchor-json", str(off), "--csv-out", str(csv_path), "--md-out", str(md))
+            label = "edabk-fast-tile (1T)"
+            clip = report["clips"]["FourPeople_720p60"]
+            self.assertEqual(clip["reused_configs"], [clip["anchor_label"]])
+            self.assertEqual(clip["configs"][clip["anchor_label"]], base["clips"]["FourPeople_720p60"]["configs"][label])
+            self.assertEqual(clip["configs"][label][0]["y_psnr_db"], 42.000123)
+            self.assertEqual(clip["configs"][label][0]["ssim"], 0.99123456)
+            self.assertEqual(clip["bdrate_vs_edabk"][label],
+                             dict(bd_rate_y_pct=-10.0, bd_rate_yuv_pct=-10.0, bd_rate_ssim_pct=-10.0))
+            self.assertIn("-10.00%", md.read_text())
+            with csv_path.open() as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 8)
+            self.assertEqual({(r["rmd_recon_ref"], r["reused"]) for r in rows}, {("OFF", "True"), ("ON", "False")})
+            for r in rows:
+                self.assertEqual(r["encoder_sha256"], hashlib.sha256(r["rmd_recon_ref"].encode()).hexdigest())
+
+    def test_cli_rejects_two_anchors_before_loading_files(self):
+        proc = subprocess.run(
+            [sys.executable, str(TEST_DIR / "benchmark_edabk.py"), "--anchor-json", "exact.json",
+             "--fast-anchor-json", "fast.json"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--anchor-json and --fast-anchor-json cannot be used together", proc.stderr)
+
+    def test_fast_anchor_requires_matching_profile_and_distinct_binaries(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "anchor.json"
+            entry = dict(name="clip", width=64, height=64, fps=30, frames=9, sha256="input")
+            label = "edabk-fast (1T)"
+            clip = dict(entry, configs={label: self._make_rd_runs(1.0)})
+            doc = dict(dataset_set="quick_9f", cfg_sha256="cfg", extra_args=[], clips={"clip": clip},
+                       encoder_build=dict(sha256="base"))
+            params = dict(path=path, dataset="quick_9f", entries=[entry], cfg_hash="cfg", extra_args=[],
+                          label=label, qps=[22, 27, 32, 37], build=dict(sha256="trial", rmd_recon_ref="ON"))
+            for option in ("ON", "OFF", None):
+                with self.subTest(rmd_recon_ref=option):
+                    doc["encoder_build"]["rmd_recon_ref"] = option
+                    path.write_text(json.dumps(doc))
+                    bm.load_fast_anchor(**(params | dict(build=dict(sha256="trial", rmd_recon_ref=option))))
+            for change in (dict(entries=[dict(entry, sha256="other")]), dict(cfg_hash="different"),
+                           dict(label="edabk-fast-tile (1T)"), dict(qps=[0, 27, 32, 37]),
+                           dict(extra_args=["--SliceMode=3"]), dict(build=doc["encoder_build"]), dict(build={})):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    bm.load_fast_anchor(**(params | change))
+            doc["encoder_build"].pop("sha256")
+            path.write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                bm.load_fast_anchor(**params)
+
+    def test_csv_accepts_legacy_build_without_cfg_or_rmd(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            encoder = root / "bin/EncApp"
+            encoder.parent.mkdir()
+            encoder.write_bytes(b"legacy")
+            (root / "CMakeCache.txt").write_text("CMAKE_BUILD_TYPE:STRING=Release\n")
+            report = {"dataset_set": "quick_9f", "encoder_build": bm.encoder_metadata(encoder),
+                      "clips": {"clip": {"configs": {"edabk-fast (1T)": [{"qp": 22}]}}}}
+            path = root / "points.csv"
+            bm.write_points_csv(path, report)
+            with path.open() as f:
+                row = next(csv.DictReader(f))
+            self.assertEqual(row["encoder_sha256"], hashlib.sha256(b"legacy").hexdigest())
+            self.assertEqual(row["cfg_sha256"], "")
+            self.assertEqual(row["rmd_recon_ref"], "")
+
+    def test_workload_pools_ctus_and_tracks_peak_across_qps(self):
+        runs = [
+            {"qp": 32, "hw_stats": dict(ctus=1, tu_calls=100, tu_samples=700, max_tu_samples_per_ctu=700)},
+            {"qp": 22, "hw_stats": dict(ctus=3, tu_calls=60, tu_samples=900, max_tu_samples_per_ctu=800)},
+            {"qp": 37},
+        ]
+        summary = bm.workload_summary({"clip": {"configs": {"fast": runs}}})
+        self.assertEqual(summary["fast"]["tu_calls_per_ctu"], 40)
+        self.assertEqual(summary["fast"]["tu_samples_per_ctu"], 400)
+        self.assertEqual(summary["fast"]["qps"], [22, 32])
+        self.assertNotIn("late_satd_per_ctu", summary["fast"])
+        self.assertIn("800 (clip, 22)", "\n".join(bm.workload_markdown(summary)))
+
+    def test_fast_stats_compare_only_shared_points_and_export_all_rows(self):
+        stats = dict(ctus=5, tu_calls=25, tu_count_by_size={"4x4": 20})
+        configs = {
+            "off": [{"qp": 22, "hw_stats": dict(stats, tu_calls=100)}, {"qp": 32, "hw_stats": stats}],
+            "on": [{"qp": 22}, {"qp": 32, "hw_stats": dict(stats, tu_calls=15)}],
+        }
+        clips = {"clip": {"configs": configs, "reused_configs": ["off"]}}
+        summary = bm.workload_summary(clips, ("off", "on"))
+        self.assertEqual(summary["off"]["qps"], [32])
+        self.assertEqual(summary["off"]["tu_calls_per_ctu"], 5)
+        self.assertEqual(summary["on"]["tu_calls_per_ctu"], 3)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "points.csv"
+            bm.write_points_csv(path, {"dataset_set": "quick_9f", "clips": clips})
+            with path.open() as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 4)
+            self.assertEqual(rows[0]["tu_count_by_size_4x4"], "20")
+            self.assertEqual(rows[2]["tu_calls"], "")
+        configs["on"][1].pop("hw_stats")
+        self.assertEqual(bm.workload_summary(clips, ("off", "on")), {})
+
+    def test_stats_reconstruction_mismatch_fails_even_with_equal_bitstreams(self):
+        with tempfile.TemporaryDirectory() as td:
+            enc, cfg, manifest = self._create_cli_fixture(Path(td), "quick_9f", 1)
+            argv = ["benchmark_edabk.py", "--manifest", str(manifest), "--cfg", str(cfg), "--encoder", str(enc),
+                    "--stats-encoder", str(enc), "--modes", "fast", "--qps", "32", "--no-x265", "--no-verify-decode"]
+
+            def fake_encode(cmd, cwd):
+                Path(cmd[cmd.index("-b") + 1]).write_bytes(b"same")
+                rec = cmd[cmd.index("-o") + 1]
+                if rec:
+                    Path(rec).write_bytes(bytes([int(cwd.name == "stats_run")]) * (1280 * 720 * 3 // 2))
+                return 0.1, 1.0, ""
+
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(bm, "run_timed", side_effect=fake_encode):
+                with self.assertRaisesRegex(RuntimeError, "reconstruction mismatch"):
+                    bm.main()
 
     def test_benchmark_full90f_workflow_includes_s3_profile(self):
         wf_path = bm.EDABK_ROOT / ".github/workflows/benchmark-full90f.yml"

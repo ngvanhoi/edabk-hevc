@@ -10,10 +10,15 @@ Measures on real YUV sequences from datasets/manifest.json:
   - Symmetric rec.yuv output + TAppDecoderStatic byte-exact verification for both edabk and x265
   - Optional FPGA hardware-load counters (TU_calls/CTU, RDOQ_calls/CTU, CABAC_est_calls/CTU)
     collected from a separate EDABK_ENABLE_BENCH_COUNTERS=ON binary so Release timing is clean.
+
+Fast A/B: run --modes fast with the baseline build and --json-out baseline.json, then use
+a different binary with the same profile and --fast-anchor-json baseline.json --csv-out points.csv.
+RMD settings are optional metadata from the CMake build directory (bin/EncApp).
 """
 
 import argparse
 import copy
+import csv
 import hashlib
 import json
 import math
@@ -55,10 +60,10 @@ def get_git_commit() -> str:
     return "unknown"
 
 
-def get_compiler_version() -> str:
+def get_compiler_version(encoder: Path = DEFAULT_ENCODER) -> str:
     cxx = os.environ.get("CXX", "")
     if not cxx:
-        cache_path = EDABK_ROOT / "build/CMakeCache.txt"
+        cache_path = encoder.parent.parent / "CMakeCache.txt"
         if cache_path.is_file():
             for line in cache_path.read_text(encoding="utf-8", errors="ignore").splitlines():
                 if line.startswith("CMAKE_CXX_COMPILER:FILEPATH="):
@@ -591,6 +596,9 @@ def aggregate_full90f_clips(clip_entries: list[tuple[str, dict, list[str]]], com
         "| Clip | Config | QP | FPS | Peak MiB | kbps | Y-PSNR (dB) | BD-rate Y | BD-rate YUV | avg TU/CTU | max TU/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ] + md_rows + avg_lines
+    workload = workload_summary(merged["clips"])
+    merged["summary"]["workload"] = workload
+    md_lines += workload_markdown(workload)
     return merged, md_lines
 
 
@@ -603,6 +611,17 @@ def file_sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
                 break
             h.update(chunk)
     return h.hexdigest()
+
+
+def encoder_metadata(encoder: Path) -> dict:
+    """Identify the executable, not just the checkout containing this script."""
+    cache = encoder.parent.parent / "CMakeCache.txt"
+    option = None
+    if encoder.parent.name == "bin" and cache.is_file():
+        match = re.search(r"^EDABK_RMD_RECON_REF:BOOL=(ON|OFF)$", cache.read_text(errors="replace"), re.M)
+        if match:
+            option = match.group(1)
+    return {"sha256": file_sha256(encoder), "rmd_recon_ref": option}
 
 
 def files_equal(path_a: Path, path_b: Path, chunk_size: int = 1024 * 1024) -> bool:
@@ -699,6 +718,31 @@ def load_anchor_json(anchor_path: Path, dataset_set: str, entries: list, require
                         f"Invalid metric '{bad_metric}' for 'edabk-exact (1T)' QP={r.get('qp')} "
                         f"on clip '{cname}' in {anchor_path}"
                     )
+    return anchor
+
+
+def load_fast_anchor(path: Path, dataset: str, entries: list, cfg_hash: str, extra_args: list,
+                     label: str, qps: list, build: dict) -> dict:
+    """Reuse only a matching Fast profile. Exact anchors may intentionally span tile profiles."""
+    anchor = load_anchor_json(path, dataset, entries)
+    if anchor.get("dataset_set") != dataset or anchor.get("cfg_sha256") != cfg_hash:
+        raise ValueError("Fast anchor dataset or cfg_sha256 mismatch")
+    if anchor.get("extra_args") != extra_args:
+        raise ValueError("Fast anchor missing or mismatched extra_args (including tile/slice options)")
+    source = anchor.get("encoder_build") or {}
+    if not source.get("sha256") or not build.get("sha256"):
+        raise ValueError("Fast comparison requires both encoder binary SHA-256 hashes")
+    if source["sha256"] == build["sha256"]:
+        raise ValueError("Fast anchor and candidate use the same encoder binary")
+    for entry in entries:
+        name = entry["name"]
+        clip = anchor["clips"][name]
+        if not clip.get("sha256") or clip["sha256"] != entry.get("sha256"):
+            raise ValueError(f"Fast anchor missing or mismatched input SHA-256 for {name}")
+        runs = find_reusable_runs(clip, label, qps, require_valid_metrics=True)
+        if runs is None or len(clip["configs"][label]) != len(qps):
+            raise ValueError(f"Fast anchor profile, QPs or metrics mismatch for {name} / {label}")
+        clip["configs"][label] = runs
     return anchor
 
 
@@ -831,6 +875,100 @@ def find_reusable_runs(
     return reused
 
 
+def write_points_csv(path: Path, report: dict) -> None:
+    rows = []
+    anchor = report.get("fast_anchor", {})
+    for name, clip in report["clips"].items():
+        for label, runs in clip["configs"].items():
+            reused = label in clip.get("reused_configs", [])
+            source = {}
+            if label == anchor.get("label"):
+                source = anchor
+            elif not reused and label.startswith("edabk-"):
+                source = report
+            build = source.get("encoder_build") or {}
+            stats_build = source.get("stats_build") or {}
+            for run in runs:
+                row = dict(dataset_set=report["dataset_set"], clip=name, config=label, reused=reused,
+                           sha256=clip.get("sha256"), cfg_sha256=report.get("cfg_sha256") if build else None,
+                           encoder_sha256=build.get("sha256"), rmd_recon_ref=build.get("rmd_recon_ref"),
+                           stats_encoder_sha256=stats_build.get("sha256") if run.get("hw_stats") else None)
+                row.update({k: v for k, v in run.items() if k != "hw_stats"})
+                for key, value in (run.get("hw_stats") or {}).items():
+                    if isinstance(value, dict):
+                        row.update({f"{key}_{size}": count for size, count in value.items()})
+                    else:
+                        row[key] = value
+                rows.append(row)
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for row in rows for k in row)))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def workload_summary(clips: dict, paired_labels: tuple[str, str] | None = None) -> dict:
+    """Pool measured CTUs only. Missing counters in legacy reports are not zeroes."""
+    groups = {}
+    for name, clip in clips.items():
+        for label, runs in clip["configs"].items():
+            for run in runs:
+                hw = run.get("hw_stats")
+                if hw and hw.get("ctus", 0) > 0:
+                    groups.setdefault(label, []).append((name, run["qp"], hw))
+    if paired_labels:
+        # Stats QPs are optional. Do not compare a full sweep to a subset.
+        common = set.intersection(*({(name, qp) for name, qp, _ in groups.get(label, [])}
+                                    for label in paired_labels))
+        for label in paired_labels:
+            groups[label] = [p for p in groups.get(label, []) if p[:2] in common]
+
+    summary = {}
+    for label, points in groups.items():
+        if not points:
+            continue
+        stats = [hw for _, _, hw in points]
+        ctus = sum(s["ctus"] for s in stats)
+        item = {"points": len(points), "qps": sorted({q for _, q, _ in points}), "ctus": ctus}
+        for key in ("tu_calls", "rdoq_calls", "tu_samples", "satd_samples"):
+            if all(key in s for s in stats):
+                item[key + "_per_ctu"] = sum(s[key] for s in stats) / ctus
+        for key in ("stage1_satd_per_ctu", "late_satd_per_ctu"):
+            if all(key in s for s in stats):
+                item[key] = sum(s[key] * s["ctus"] for s in stats) / ctus
+        for key in ("max_tu_calls_per_ctu", "max_tu_samples_per_ctu", "max_satd_samples_per_ctu",
+                    "max_cabac_bins_per_ctu", "max_cabac_bytes_per_ctu"):
+            if all(s.get(key) is not None for s in stats):
+                item[key] = max(s[key] for s in stats)
+        if "max_tu_samples_per_ctu" in item:
+            clip, qp, _ = max(points, key=lambda p: p[2]["max_tu_samples_per_ctu"])
+            item["peak_tu_samples_clip"] = clip
+            item["peak_tu_samples_qp"] = qp
+        summary[label] = item
+    return summary
+
+
+def workload_markdown(summary: dict) -> list[str]:
+    if not summary:
+        return []
+    lines = ["", "## Workload across measured QPs (CTU-weighted means)", "",
+             "| Config | Points | QPs | TU/CTU | RDOQ/CTU | SATD early / late per CTU | TQ samples/CTU | Peak TQ (clip, QP) | Max bins / bytes per CTU |",
+             "|---|---:|---|---:|---:|---:|---:|---|---:|"]
+    for label, item in summary.items():
+        def avg(key):
+            return f"{item[key]:.2f}" if key in item else "—"
+
+        peak = "—"
+        if "max_tu_samples_per_ctu" in item:
+            peak = f"{item['max_tu_samples_per_ctu']} ({item['peak_tu_samples_clip']}, {item['peak_tu_samples_qp']})"
+        lines.append(
+            f"| `{label}` | {item['points']} | {', '.join(map(str, item['qps']))} | {avg('tu_calls_per_ctu')} "
+            f"| {avg('rdoq_calls_per_ctu')} | {avg('stage1_satd_per_ctu')} / {avg('late_satd_per_ctu')} "
+            f"| {avg('tu_samples_per_ctu')} | {peak} | {item.get('max_cabac_bins_per_ctu', '—')} / "
+            f"{item.get('max_cabac_bytes_per_ctu', '—')} |"
+        )
+    return lines
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standardized CPU/RAM/BD-rate/HW-load benchmark for edabk-hevc.")
     parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
@@ -854,9 +992,14 @@ def main() -> int:
     )
     parser.add_argument("--extra-args", default="", help="Extra CLI arguments appended to EncApp invocations")
     parser.add_argument("--config-suffix", default="", help="Optional suffix appended to edabk config labels")
+    parser.add_argument("--fast-anchor-json", help="Use a previous Fast JSON from a different binary as the BD-rate anchor "
+                        "(same input, cfg, suffix, extra arguments and QPs)")
+    parser.add_argument("--csv-out", help="Write one row per clip, configuration and QP")
     parser.add_argument("--json-out", default="")
     parser.add_argument("--md-out", default="")
     args = parser.parse_args()
+    if args.anchor_json and args.fast_anchor_json:
+        parser.error("--anchor-json and --fast-anchor-json cannot be used together")
 
     enc = Path(args.encoder).resolve()
     cfg = Path(args.cfg).resolve()
@@ -917,6 +1060,11 @@ def main() -> int:
             return 2
 
     cfg_sha256 = file_sha256(cfg)
+    build = encoder_metadata(enc)
+    stats_build = encoder_metadata(stats_enc) if stats_enc else None
+    if (stats_build and build["rmd_recon_ref"] and stats_build["rmd_recon_ref"]
+            and build["rmd_recon_ref"] != stats_build["rmd_recon_ref"]):
+        parser.error("Release and Stats have different EDABK_RMD_RECON_REF settings")
     anchor_data = None
     if anchor_path:
         try:
@@ -936,16 +1084,28 @@ def main() -> int:
         clip["file"] = str(Path(clip["file"]).resolve())
         anchor_clip = anchor_data["clips"][clip["name"]] if anchor_data else {}
         expected = clip.get("sha256") or anchor_clip.get("sha256")
-        if expected:
+        if expected or args.json_out or args.csv_out or args.fast_anchor_json:
             try:
                 actual = file_sha256(Path(clip["file"]))
             except OSError as exc:
                 print(f"ERROR: {exc}", file=sys.stderr)
                 return 2
-            if actual != expected:
+            if expected and actual != expected:
                 print(f"ERROR: Clip '{clip['name']}' sha256 mismatch: expected {expected}, got {actual}", file=sys.stderr)
                 return 2
             clip["sha256"] = actual
+
+    fast_anchor = None
+    fast_label = f"edabk-fast{args.config_suffix} (1T)"
+    baseline_label = f"edabk-fast-baseline{args.config_suffix} (1T)"
+    if args.fast_anchor_json:
+        if "fast" not in modes:
+            parser.error("--fast-anchor-json requires fast in --modes")
+        try:
+            fast_anchor = load_fast_anchor(Path(args.fast_anchor_json), args.dataset_set, entries,
+                                           cfg_sha256, extra_enc_args, fast_label, qps, build)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
 
     x265_bin = ""
     x265_candidates_template = build_x265_candidates(presets, qps) if not args.no_x265 else []
@@ -995,7 +1155,7 @@ def main() -> int:
         shutil.rmtree(wdir, ignore_errors=True)
 
         git_commit = get_git_commit()
-        compiler_ver = get_compiler_version()
+        compiler_ver = get_compiler_version(enc)
 
         report = {
             "dataset_set": args.dataset_set,
@@ -1004,6 +1164,9 @@ def main() -> int:
             "modes": modes,
             "qps": qps,
             "encoder": str(enc),
+            "encoder_build": build,
+            "stats_build": stats_build,
+            "extra_args": extra_enc_args,
             "hm_decode_new_runs": bool(hm_dec),
             "cfg_sha256": cfg_sha256,
             "stats_encoder": str(stats_enc) if stats_enc else None,
@@ -1014,6 +1177,14 @@ def main() -> int:
             "clips": {},
             "summary": {},
         }
+
+        if fast_anchor:
+            report["fast_anchor"] = {
+                "label": baseline_label,
+                "git_commit": fast_anchor.get("git_commit"),
+                "encoder_build": fast_anchor.get("encoder_build"),
+                "stats_build": fast_anchor.get("stats_build"),
+            }
 
         md_rows = []
         anchor_labels = []
@@ -1036,6 +1207,9 @@ def main() -> int:
                 clip_res["sha256"] = clip["sha256"]
             anchor_clip = anchor_data["clips"][cname] if anchor_data else None
             reused_configs = []
+            if fast_anchor:
+                clip_res["configs"][baseline_label] = fast_anchor["clips"][cname]["configs"][fast_label]
+                reused_configs.append(baseline_label)
 
             if anchor_clip and "exact" not in modes:
                 reused_exact = find_reusable_runs(
@@ -1090,13 +1264,15 @@ def main() -> int:
                             sdir = rdir / "stats_run"
                             sdir.mkdir()
                             scmd = [stats_enc, "-c", cfg, "-fs", "0", "-i", yuv, "-wdt", w, "-hgt", h, "-fr", fps, "-f", frames, "-q", qp,
-                                    f"--mode={preset}"] + extra_enc_args + ["-b", sdir / "s.hevc", "-o", ""]
+                                    f"--mode={preset}"] + extra_enc_args + ["-b", sdir / "s.hevc", "-o", sdir / "rec.yuv"]
                             _, _, sout = run_timed(scmd, sdir)
                             stats_bs = sdir / "s.hevc"
                             if not files_equal(stats_bs, bs):
                                 raise RuntimeError(
                                     f"Stats-encoder bitstream mismatch for {cname} {label} QP={qp}"
                                 )
+                            if not files_equal(sdir / "rec.yuv", rec):
+                                raise RuntimeError(f"Stats-encoder reconstruction mismatch for {cname} {label} QP={qp}")
                             hw_stats = parse_bench_stats(sout)
                             if hw_stats is None:
                                 raise RuntimeError(
@@ -1114,12 +1290,12 @@ def main() -> int:
                             "fps": round(enc_fps, 2),
                             "peak_mib": round(peak_mib, 1),
                             "bytes": bs_bytes,
-                            "bitrate_kbps": round(bitrate_kbps, 2),
-                            "y_psnr_db": round(y_psnr, 3),
-                            "yuv_psnr_db": round(yuv_psnr, 3),
+                            "bitrate_kbps": bitrate_kbps,
+                            "y_psnr_db": y_psnr,
+                            "yuv_psnr_db": yuv_psnr,
                         }
                         if ssim_val is not None:
-                            row["ssim"] = round(ssim_val, 6)
+                            row["ssim"] = ssim_val
                         if kind == "edabk":
                             row["bitstream_sha256"] = file_sha256(bs)
                             row["recon_sha256"] = file_sha256(rec)
@@ -1167,7 +1343,9 @@ def main() -> int:
                         print(f"[{cname} {w}x{h}] {label:18s} QP={qp}: {elapsed:6.3f}s ({enc_fps:6.2f} fps) | {peak_mib:5.1f} MiB | {bitrate_kbps:9.1f} kbps | Y={y_psnr:.3f}dB{ssim_str}{hw_str}", flush=True)
                 clip_res["configs"][label] = runs
 
-            anchor_label = resolve_anchor_label(clip_res["configs"], modes, args.config_suffix, anchor_data is not None)
+            anchor_label = baseline_label if fast_anchor else resolve_anchor_label(
+                clip_res["configs"], modes, args.config_suffix, anchor_data is not None
+            )
             if anchor_label not in anchor_labels:
                 anchor_labels.append(anchor_label)
             clip_res["anchor_label"] = anchor_label
@@ -1219,13 +1397,14 @@ def main() -> int:
             f"# Benchmark (`{args.dataset_set}`, `{enc.name}`)",
             "",
             f"Commit: `{git_commit}`, Compiler: `{compiler_ver}`, Anchor: `{anchor_desc}`",
+            f"EDABK_RMD_RECON_REF = `{build['rmd_recon_ref'] or 'unknown'}`, encoder SHA-256 = `{build['sha256']}`",
             "",
             "| Clip | Config | QP | FPS | Peak MiB | kbps | Y-PSNR (dB) | BD-rate Y vs anchor | BD-rate YUV vs anchor | avg TU/CTU | max TU/CTU | RDOQ/CTU | RMD/CTU | SATD_pels/CTU | max_SATD_pels/CTU | TU_pels/CTU | CABAC_est/CTU | CABAC_estBit/CTU |",
             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ] + md_rows
 
         avg_bd = summarize_bdrate_accum(bd_accum)
-        print(f"\n=== AVERAGE BD-RATE vs {anchor_desc} (0.00%) ===")
+        print(f"\n=== AVERAGE BD-RATE vs {anchor_desc} ===")
         for label, entry in avg_bd.items():
             my_s = f"{entry['avg_bd_rate_y_pct']:+.2f}%" if entry["avg_bd_rate_y_pct"] is not None else "—"
             myuv_s = f"{entry['avg_bd_rate_yuv_pct']:+.2f}%" if entry["avg_bd_rate_yuv_pct"] is not None else "—"
@@ -1235,7 +1414,7 @@ def main() -> int:
 
         avg_bd_x265m = summarize_bdrate_accum(bd_x265m_accum)
         if avg_bd_x265m:
-            print("\n=== AVERAGE BD-RATE vs x265-medium (1T) (0.00%) ===")
+            print("\n=== AVERAGE BD-RATE vs x265-medium (1T) ===")
             for label, entry in avg_bd_x265m.items():
                 my_s = f"{entry['avg_bd_rate_y_pct']:+.2f}%" if entry["avg_bd_rate_y_pct"] is not None else "—"
                 myuv_s = f"{entry['avg_bd_rate_yuv_pct']:+.2f}%" if entry["avg_bd_rate_yuv_pct"] is not None else "—"
@@ -1243,6 +1422,24 @@ def main() -> int:
                 print(f"  {label:20s}: Y={my_s} (n={entry['valid_clips_y']}), YUV={myuv_s} (n={entry['valid_clips_yuv']}){mssim_s}")
         report["summary"]["avg_bdrate_vs_x265_medium"] = avg_bd_x265m
 
+        pair = (baseline_label, fast_label) if fast_anchor else None
+        workload = workload_summary(report["clips"], pair)
+        report["summary"]["workload"] = workload
+        if fast_anchor:
+            matched = workload.get(fast_label, {}).get("points", 0)
+            note = f"Fast workload uses {matched}/{len(entries) * len(qps)} clip/QP pairs with Stats on both builds."
+            md_lines.extend(["", note])
+            print(note)
+        if avg_bd:
+            md_lines.extend(["", f"## Average BD-rate vs {anchor_desc}", "",
+                             "| Config | BD-Y | BD-YUV | BD-SSIM |", "|---|---:|---:|---:|"])
+            for label, item in avg_bd.items():
+                md_lines.append(f"| `{label}` | {_fmt_bd_pct(item['avg_bd_rate_y_pct'])} "
+                                f"| {_fmt_bd_pct(item['avg_bd_rate_yuv_pct'])} "
+                                f"| {_fmt_bd_pct(item.get('avg_bd_rate_ssim_pct'))} |")
+        md_lines += workload_markdown(workload)
+        if args.csv_out:
+            write_points_csv(Path(args.csv_out), report)
         if args.json_out:
             Path(args.json_out).write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
         if args.md_out:
