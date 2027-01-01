@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, gen2.3]
   push:
-    branches: [main]
+    branches: [main, gen2.3]
   workflow_dispatch:
 
 permissions:
@@ -16,7 +16,11 @@ concurrency:
 
 jobs:
   release-and-stats:
-    name: Release & Stats (ctest)
+    name: Release & Stats (ctest, RMD recon ${{ matrix.rmd_recon_ref }})
+    strategy:
+      fail-fast: false
+      matrix:
+        rmd_recon_ref: ["OFF", "ON"]
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -48,18 +52,24 @@ jobs:
 
       - name: Build & test Release (bench counters OFF)
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDABK_ENABLE_BENCH_COUNTERS=OFF
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DEDABK_ENABLE_BENCH_COUNTERS=OFF -DEDABK_RMD_RECON_REF=${{ matrix.rmd_recon_ref }}
           cmake --build build -j
           HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" ctest --test-dir build --parallel 3 --output-on-failure
 
       - name: Build & test Release (bench counters ON)
         run: |
-          cmake -S . -B build-stats -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDABK_ENABLE_BENCH_COUNTERS=ON
+          cmake -S . -B build-stats -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DEDABK_ENABLE_BENCH_COUNTERS=ON -DEDABK_RMD_RECON_REF=${{ matrix.rmd_recon_ref }}
           cmake --build build-stats -j
           HM_DECODER="$RUNNER_TEMP/hm-bin/TAppDecoderStatic" ctest --test-dir build-stats --parallel 3 --output-on-failure
 
   asan-ubsan:
-    name: Debug ASan/UBSan (ctest)
+    name: Debug ASan/UBSan (ctest, RMD recon ${{ matrix.rmd_recon_ref }})
+    strategy:
+      fail-fast: false
+      matrix:
+        rmd_recon_ref: ["OFF", "ON"]
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -93,6 +103,7 @@ jobs:
         run: |
           cmake -S . -B build-asan -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
+            -DEDABK_RMD_RECON_REF=${{ matrix.rmd_recon_ref }} \
             -DEDABK_ENABLE_BENCH_COUNTERS=ON \
             -DCMAKE_CXX_FLAGS="-O1 -UNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
