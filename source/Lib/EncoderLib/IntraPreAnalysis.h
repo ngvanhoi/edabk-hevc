@@ -56,7 +56,8 @@ public:
     static constexpr uint8_t kFlagValid       = 1u << 0;
     static constexpr uint8_t kFlagConsumed    = 1u << 1;
 
-    // Core payload: 341 * (7 * 4 + 5) = 11,253 B (10.99 KiB).
+    // Angular modes: 341 * 5 = 1,705 B. With EDABK_RMD_RECON_REF OFF,
+    // cached SATD adds 341 * 7 * 4 = 9,548 B (11,253 B total before flags).
 #ifndef EDABK_RMD_RECON_REF
     std::array<std::array<uint32_t, kPreAnalysisBaseModes>, kMaxPreAnalysisPus> satd{};
 #endif
@@ -106,7 +107,7 @@ public:
   void recordUsage() const;
 #endif
 
-  // Late MPM scoring uses the same original luma and border rules as the seven base modes.
+  // With EDABK_RMD_RECON_REF OFF, late MPMs use the same original luma as the seven base modes.
   void initOrigIntraPattern(uint32_t lx, uint32_t ly, uint32_t puWidth, uint32_t puHeight,
                             Int bitDepth, bool useStrongIntraSmoothing, IntraPredictionScratch& scratch) const;
 

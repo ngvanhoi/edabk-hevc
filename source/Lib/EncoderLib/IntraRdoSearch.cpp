@@ -426,7 +426,8 @@ Int IntraRdoSearch::selectLumaRoughModesTopK(const Picture& pic,
   // Rank each unique candidate once, after its reconstructed neighbours are available.
   EDABK_BENCH_INC_RMD();
   EDABK_BENCH_ADD_RMD_CANDIDATES(static_cast<uint32_t>(count));
-  initIntraPattern(pic, slice, COMPONENT_Y, puArea, m_trialCu.ctuRsAddr, true, m_trialCu);
+  const bool needFilter = !slice.sps.intraSmoothingDisabled && puArea.width >= 8u && puArea.width <= 32u;
+  initIntraPattern(pic, slice, COMPONENT_Y, puArea, m_trialCu.ctuRsAddr, needFilter, m_trialCu);
   const UInt side = (puArea.width << 1u) + 1u;
   for (Int i = 0; i < count; ++i)
   {
