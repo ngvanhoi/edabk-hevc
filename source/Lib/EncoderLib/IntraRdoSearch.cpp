@@ -351,6 +351,74 @@ Int IntraRdoSearch::buildGradientRmdCandidateList(
   return count;
 }
 
+Int IntraRdoSearch::selectChromaModesFromSad4(const UInt     uiModeList[NUM_CHROMA_MODE],
+                                              const uint32_t sad4[4],
+                                              Int            keepTotal,
+                                              UInt           outModes[NUM_CHROMA_MODE])
+{
+  if (keepTotal >= NUM_CHROMA_MODE)
+  {
+    for (Int i = 0; i < NUM_CHROMA_MODE; ++i)
+    {
+      outModes[i] = uiModeList[i];
+    }
+    return NUM_CHROMA_MODE;
+  }
+
+  Int keepNonDm = keepTotal - 1;
+  if (keepNonDm < 1)
+  {
+    keepNonDm = 1;
+  }
+  else if (keepNonDm > 4)
+  {
+    keepNonDm = 4;
+  }
+
+  bool picked[4] = { false, false, false, false };
+  for (Int k = 0; k < keepNonDm; ++k)
+  {
+    Int      bestSlot = -1;
+    uint32_t bestSad  = UINT32_MAX;
+    for (Int m = 0; m < 4; ++m)
+    {
+      if (!picked[m] && (bestSlot < 0 || sad4[m] < bestSad))
+      {
+        bestSlot = m;
+        bestSad  = sad4[m];
+      }
+    }
+    picked[bestSlot] = true;
+  }
+
+  Int outCnt = 0;
+  for (Int m = 0; m < 4; ++m)
+  {
+    if (picked[m])
+    {
+      outModes[outCnt++] = uiModeList[m];
+    }
+  }
+  outModes[outCnt++] = DM_CHROMA_IDX;
+  return outCnt;
+}
+
+Int IntraRdoSearch::selectChromaModesFromSad5(UInt           lumaMode,
+                                              const uint32_t sad5[NUM_CHROMA_MODE],
+                                              Int            keepTotal,
+                                              UInt           outModes[NUM_CHROMA_MODE])
+{
+  UInt uiModeList[NUM_CHROMA_MODE]{};
+  getAllowedChromaDirs(lumaMode, uiModeList);
+  const uint32_t sadFrom5[4] = {
+    (lumaMode == PLANAR_IDX) ? sad5[4] : sad5[0],
+    (lumaMode == VER_IDX)    ? sad5[4] : sad5[1],
+    (lumaMode == HOR_IDX)    ? sad5[4] : sad5[2],
+    (lumaMode == DC_IDX)     ? sad5[4] : sad5[3],
+  };
+  return selectChromaModesFromSad4(uiModeList, sadFrom5, keepTotal, outModes);
+}
+
 Int IntraRdoSearch::selectLumaRoughModesTopK(const Picture& pic,
                                               const Slice&   slice,
                                               const Area&    puArea,
@@ -473,7 +541,30 @@ Int IntraRdoSearch::selectLumaRoughModesTopK(const Picture& pic,
   }
 
 #endif
+#ifdef EDABK_RMD_RECON_REF
+  Int keptK = k;
+  const UInt m1 = outModes[0];
+  const bool inMpm1 = (outMpm[0] >= 0 && m1 == static_cast<UInt>(outMpm[0])) ||
+                      (outMpm[1] >= 0 && m1 == static_cast<UInt>(outMpm[1])) ||
+                      (outMpm[2] >= 0 && m1 == static_cast<UInt>(outMpm[2]));
+  const bool agree1 = inMpm1 || (m1 == static_cast<UInt>(table.angModes[slot][0]));
+  if (agree1 && !m_pre.hasAllowTs4x4InBlock(lx, ly, puArea.width))
+  {
+    const uint64_t j1 = candCostList[0];
+    // 2->1 when (J2 - J1) / J1 >= 3/8; 3->2 for 8x8 when (J3 - J1) / J1 >= 1/4.
+    if (k >= 2 && candCostList[1] >= j1 && (((candCostList[1] - j1) << 3u) >= ((j1 << 1u) + j1)))
+    {
+      keptK = 1;
+    }
+    else if (puArea.width == 8u && k == 3 && candCostList[2] >= j1 && (((candCostList[2] - j1) << 2u) >= j1))
+    {
+      keptK = 2;
+    }
+  }
+  return keptK;
+#else
   return k;
+#endif
 }
 
 void IntraRdoSearch::intraCodingTuBlock(Picture&     pic,
@@ -865,6 +956,93 @@ void IntraRdoSearch::estIntraPredChroma(Picture&     pic,
   else
   {
     getAllowedChromaDirs(m_trialCu.pus[0].lumaIntraMode, uiModeList);
+#ifdef EDABK_RMD_RECON_REF
+    if (numComps > 1u)
+    {
+      const UInt cw   = chromaCuSize.width;
+      const UInt chH  = chromaCuSize.height;
+      const UInt roiW = (cw << 1u) + 1u;
+      const Int  bdC  = slice.sps.bitDepths.recon[CHANNEL_TYPE_CHROMA];
+      const Area ctuOrigCuArea(m_trialCu.lumaArea.x - m_streamCtuOrig.x,
+                               m_trialCu.lumaArea.y - m_streamCtuOrig.y,
+                               m_trialCu.lumaArea.width,
+                               m_trialCu.lumaArea.height);
+      PelBuf   predBuf(m_scratch.pred.data(), static_cast<ptrdiff_t>(cw), chromaCuSize);
+      uint32_t sad4[4] = {};
+
+      for (UInt ch = COMPONENT_Cb; ch < numComps; ++ch)
+      {
+        const ComponentID compID = ComponentID(ch);
+        // Use the unfiltered outer CU boundary to avoid intra-CU TU reconstruction dependencies.
+        initIntraPattern(pic, slice, compID, m_trialCu.lumaArea, m_trialCu.ctuRsAddr, false, m_trialCu);
+        const CPelBuf refBuf(m_scratch.unfilteredRef.data(), static_cast<ptrdiff_t>(roiW), roiW, roiW);
+        const CPelBuf origBlk = m_ctuOrig.subPlaneBuf(compID, ctuOrigCuArea);
+        for (Int m = 0; m < 4; ++m)
+        {
+          EDABK_BENCH_ADD_CHROMA_SAD_SAMPLES(cw, chH);
+          predictIntra(refBuf, predBuf, uiModeList[m], CHANNEL_TYPE_CHROMA, bdC, true);
+          uint32_t sad = 0u;
+          for (UInt y = 0u; y < chH; ++y)
+          {
+            const Pel* oRow = origBlk.row(y);
+            const Pel* pRow = predBuf.row(y);
+            for (UInt x = 0u; x < cw; ++x)
+            {
+              const int32_t d = static_cast<int32_t>(oRow[x]) - static_cast<int32_t>(pRow[x]);
+              sad += static_cast<uint32_t>((d < 0) ? -d : d);
+            }
+          }
+          sad4[m] += sad;
+        }
+      }
+
+      UInt      keptModes[NUM_CHROMA_MODE]{};
+      const Int keptCount = selectChromaModesFromSad4(uiModeList, sad4, kChromaSadKeepCount, keptModes);
+
+#ifndef NDEBUG
+      {
+        uint32_t sad5[NUM_CHROMA_MODE] = {};
+        for (UInt ch = COMPONENT_Cb; ch < numComps; ++ch)
+        {
+          const ComponentID compID = ComponentID(ch);
+          initIntraPattern(pic, slice, compID, m_trialCu.lumaArea, m_trialCu.ctuRsAddr, false, m_trialCu);
+          const CPelBuf refBuf(m_scratch.unfilteredRef.data(), static_cast<ptrdiff_t>(roiW), roiW, roiW);
+          const CPelBuf origBlk = m_ctuOrig.subPlaneBuf(compID, ctuOrigCuArea);
+          for (Int m = 0; m < NUM_CHROMA_MODE; ++m)
+          {
+            predictIntra(refBuf, predBuf, kChromaParallelFixed5[static_cast<size_t>(m)], CHANNEL_TYPE_CHROMA, bdC, true);
+            uint32_t sad = 0u;
+            for (UInt y = 0u; y < chH; ++y)
+            {
+              const Pel* oRow = origBlk.row(y);
+              const Pel* pRow = predBuf.row(y);
+              for (UInt x = 0u; x < cw; ++x)
+              {
+                const int32_t d = static_cast<int32_t>(oRow[x]) - static_cast<int32_t>(pRow[x]);
+                sad += static_cast<uint32_t>((d < 0) ? -d : d);
+              }
+            }
+            sad5[m] += sad;
+          }
+        }
+        UInt      parModes[NUM_CHROMA_MODE]{};
+        const Int parCount = selectChromaModesFromSad5(
+          m_trialCu.pus[0].lumaIntraMode, sad5, kChromaSadKeepCount, parModes);
+        assert(parCount == keptCount);
+        for (Int i = 0; i < keptCount; ++i)
+        {
+          assert(parModes[i] == keptModes[i]);
+        }
+      }
+#endif
+
+      for (Int i = 0; i < keptCount; ++i)
+      {
+        uiModeList[i] = keptModes[i];
+      }
+      numChromaModes = keptCount;
+    }
+#endif
   }
 
   const std::array<const TCoeff*, MAX_NUM_COMPONENT> compCoeffs = {

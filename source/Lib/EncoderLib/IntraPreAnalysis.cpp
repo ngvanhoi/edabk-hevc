@@ -180,6 +180,9 @@ void IntraPreAnalysis::prepareEdges(const Pel* origY, ptrdiff_t origStride, uint
 {
   m_ctuClipW = clipW;
   m_ctuClipH = clipH;
+#ifdef EDABK_RMD_RECON_REF
+  m_preTable.skipCu8NxNMask = 0ull;
+#endif
   if (clipW == 0u || clipH == 0u)
   {
     return;
@@ -193,6 +196,79 @@ void IntraPreAnalysis::prepareEdges(const Pel* origY, ptrdiff_t origStride, uint
   computeCtuEdgeMaps(clipW, clipH);
   computeCtuTsFlags(clipW, clipH);
 }
+
+#ifdef EDABK_RMD_RECON_REF
+IntraPreAnalysis::Cu8GradAniso IntraPreAnalysis::computeCu8Aniso(uint32_t lx, uint32_t ly) const
+{
+  uint32_t maxM4 = 0u;
+  uint32_t s0    = 0u;
+  uint32_t s1    = 0u;
+  uint32_t s2    = 0u;
+  uint32_t s3    = 0u;
+  int32_t  se0   = 0;
+  int32_t  se1   = 0;
+
+  for (uint32_t q = 0u; q < 4u; ++q)
+  {
+    const uint32_t qx = lx + ((q & 1u) << 2u);
+    const uint32_t qy = ly + ((q >> 1u) << 2u);
+    uint32_t       m4 = 0u;
+    for (uint32_t dy = 0u; dy < 4u; ++dy)
+    {
+      const size_t rowOff = static_cast<size_t>(qy + dy) * MAX_CU_SIZE + qx;
+      for (uint32_t dx = 0u; dx < 4u; ++dx)
+      {
+        const size_t   idx = rowOff + dx;
+        const int32_t  e0  = static_cast<int32_t>(m_ctuLocalEdge[0][idx]);
+        const int32_t  e1  = static_cast<int32_t>(m_ctuLocalEdge[1][idx]);
+        const int32_t  e2  = static_cast<int32_t>(m_ctuLocalEdge[2][idx]);
+        const int32_t  e3  = static_cast<int32_t>(m_ctuLocalEdge[3][idx]);
+        const uint32_t a0  = static_cast<uint32_t>((e0 < 0) ? -e0 : e0);
+        const uint32_t a1  = static_cast<uint32_t>((e1 < 0) ? -e1 : e1);
+        const uint32_t a2  = static_cast<uint32_t>((e2 < 0) ? -e2 : e2);
+        const uint32_t a3  = static_cast<uint32_t>((e3 < 0) ? -e3 : e3);
+        m4 += a0 + a1;
+        s0 += a0;
+        s1 += a1;
+        s2 += a2;
+        s3 += a3;
+        se0 += e0;
+        se1 += e1;
+      }
+    }
+    if (m4 > maxM4)
+    {
+      maxM4 = m4;
+    }
+  }
+
+  Cu8GradAniso out{};
+  out.maxM4 = maxM4;
+  out.m8    = s0 + s1;
+  out.d8    = s2 + s3;
+  out.ah8   = (s0 >= s1) ? (s0 - s1) : (s1 - s0);
+  out.ad8   = (s2 >= s3) ? (s2 - s3) : (s3 - s2);
+  out.sg8   = static_cast<uint32_t>((se0 < 0) ? -se0 : se0) + static_cast<uint32_t>((se1 < 0) ? -se1 : se1);
+  return out;
+}
+
+bool IntraPreAnalysis::hasAllowTs4x4InBlock(uint32_t lx, uint32_t ly, uint32_t blockSize) const
+{
+  const uint32_t xEnd = std::min<uint32_t>(lx + blockSize, m_ctuClipW);
+  const uint32_t yEnd = std::min<uint32_t>(ly + blockSize, m_ctuClipH);
+  for (uint32_t y = ly; y < yEnd; y += 4u)
+  {
+    for (uint32_t x = lx; x < xEnd; x += 4u)
+    {
+      if (m_preTable.allowTs4x4[CtuPreAnalysisTable::ts4x4SlotIndex(x, y)] != 0u)
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+#endif
 
 void IntraPreAnalysis::computeCtuTsFlags(uint32_t clipW, uint32_t clipH)
 {
@@ -616,6 +692,9 @@ void IntraPreAnalysis::runCtuPreAnalysis(const CtuPreAnalysisCfg& cfg, const Pel
   prepareEdges(origY, origStride, cfg.clipW, cfg.clipH);
   m_preTable.puFlags.fill(0u);
   m_preTable.skipCuSplitByEdge.fill(0u);
+#ifdef EDABK_RMD_RECON_REF
+  m_preTable.skipCu8NxNMask = 0ull;
+#endif
 
   if (cfg.clipW == 0u || cfg.clipH == 0u)
   {
@@ -703,11 +782,29 @@ void IntraPreAnalysis::runCtuPreAnalysis(const CtuPreAnalysisCfg& cfg, const Pel
       preAnalyzePu(node.lx, node.ly, node.w, node.h);
       if (node.depth == cfg.maxDiff && node.w > (1u << cfg.quadtreeTULog2MinSize) && !skipEdge)
       {
-        const uint32_t hw = node.w >> 1u;
-        const uint32_t hh = node.h >> 1u;
-        for (uint32_t j = 0u; j < 4u; ++j)
+#ifdef EDABK_RMD_RECON_REF
+        bool skipNxN = false;
+        if (node.w == 8u && node.h == 8u && node.lx < 64u && node.ly < 64u)
         {
-          preAnalyzePu(node.lx + (j & 1u) * hw, node.ly + (j >> 1u) * hh, hw, hh);
+          const Cu8GradAniso a = computeCu8Aniso(node.lx, node.ly);
+          skipNxN = (a.maxM4 < 256u) &&
+                    (cfg.qp >= 30 || a.maxM4 < 64u ||
+                     (((a.ah8 << 2u) < a.m8) && (a.d8 == 0u || (a.ad8 << 2u) < a.d8) &&
+                      ((a.sg8 << 2u) < a.m8)));
+        }
+        if (skipNxN)
+        {
+          m_preTable.skipCu8NxNMask |= (uint64_t(1) << CtuPreAnalysisTable::cu8SlotIndex(node.lx, node.ly));
+        }
+        else
+#endif
+        {
+          const uint32_t hw = node.w >> 1u;
+          const uint32_t hh = node.h >> 1u;
+          for (uint32_t j = 0u; j < 4u; ++j)
+          {
+            preAnalyzePu(node.lx + (j & 1u) * hw, node.ly + (j >> 1u) * hh, hw, hh);
+          }
         }
       }
     }

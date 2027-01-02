@@ -672,9 +672,9 @@ def main() -> int:
         # Keep the 838abd9 bitstream and its HM 20.0 decoded pixels even on hosts without HM.
         if rc == 0:
             for name, expected in [
-                ("str.bin", "922269494baefba7a0ee7772f7336e70ff6ecfd0881df2a89d204657e9b337af"
+                ("str.bin", "7052aad5b6b2ecb3f27496edd6c8fd5bc14a1469ef45c284a7a7c862c27f20dc"
                  if args.rmd_recon_ref else "86045603dad39bcbc52e428c0bfb6cde8de17aff039248f53e804bd81c9d7901"),
-                ("rec.yuv", "26a547903ef42f09d9e82233a97da0ca6c8c6be32773e2ed08d39839feb8ce51"
+                ("rec.yuv", "fa7ce735dce77fab5e590a1869a4a75fb9fa6a06abb4b227688081fb871ffb0c"
                  if args.rmd_recon_ref else "0c6990686751dbe6687656dd807e073f43e8a40b5228daf86f4848d3eec8804a"),
             ]:
                 actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"
@@ -750,9 +750,9 @@ def main() -> int:
                                    w=130, h=98, frames=2, qp=27, verify_hm=True)
         if rc == 0:
             for name, expected in [
-                ("str.bin", "fa52ca90593847a45512ca93d1b52a829310f273b501332e6aafd4a59b3be127"
+                ("str.bin", "21c4d44e009e3c7e388a82a7284cdca77540030548ef72601a701f289c60fa50"
                  if args.rmd_recon_ref else "2b62c827294125a5ea7879dd1db2b1c7dab1dc2787882d01c684de1c0a75788a"),
-                ("rec.yuv", "bb6a771bfc10ea0a896f05c7b3f2b924fdd171dbc65b1601b8cfd71f3b95a20a"
+                ("rec.yuv", "56bab929e0a586b4be4fd2df5ef46a59438e8fada6c1c46103aa0ba2a122d49f"
                  if args.rmd_recon_ref else "eae48410cf502dcbc5833f6b755c99c287159b996b60240e5be20a9131190e4a"),
             ]:
                 actual = sha256_bytes((d / name).read_bytes()) if (d / name).is_file() else "missing"

@@ -840,8 +840,16 @@ void FlatEncCu::compressCtuCore(Picture& pic, UInt ctuRsAddr, const Slice& slice
         bool bestAllZero = false;
         checkIntraMode(pic, slice, ctuRsAddr, d, SIZE_2Nx2N, f, bestAllZero);
 
+        bool skipCu8NxN = false;
+#ifdef EDABK_RMD_RECON_REF
+        skipCu8NxN = (m_fastRmdMode == FastRmdMode::Gradient10 &&
+                      f.cuArea.width == 8u && f.cuArea.height == 8u &&
+                      lx < 64u && ly < 64u) &&
+                     m_pre.preAnalysisTable().shouldSkipCu8NxN(lx, ly);
+#endif
+
         if (d == maxDiff && f.cuArea.width > (1u << slice.sps.quadtreeTULog2MinSize) &&
-            !skipCuSplitByEdge && !(m_enableAllZeroEarlyStop && bestAllZero))
+            !skipCuSplitByEdge && !skipCu8NxN && !(m_enableAllZeroEarlyStop && bestAllZero))
         {
           checkIntraMode(pic, slice, ctuRsAddr, d, SIZE_NxN, f, bestAllZero);
         }

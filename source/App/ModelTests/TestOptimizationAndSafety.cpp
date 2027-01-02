@@ -80,11 +80,19 @@ void testBenchCountersExactGeometry()
     TEST_CHECK(bc.maxRmdCallsPerCtu == 5u);
     TEST_CHECK(bc.satdSamples == 286720ull); // 1*(35*64*64) + 4*(35*32*32)
     TEST_CHECK(bc.maxSatdSamplesPerCtu == 286720ull);
+#ifdef EDABK_RMD_RECON_REF
+    constexpr uint32_t expectedChromaTu16 = 16u * static_cast<uint32_t>(IntraRdoSearch::kChromaSadKeepCount);
+    constexpr uint64_t expectedChromaSad  = 16384ull; // 4 modes * 2 chroma * (1*32*32 + 4*16*16)
+#else
+    constexpr uint32_t expectedChromaTu16 = 80u;
+    constexpr uint64_t expectedChromaSad  = 0ull;
+#endif
     TEST_CHECK(bc.tuCountBySize[0] == 0u && bc.tuCountBySize[1] == 0u &&
-               bc.tuCountBySize[2] == 80u && bc.tuCountBySize[3] == 16u);
-    TEST_CHECK(bc.maxTuCountBySizePerCtu[2] == 80u && bc.maxTuCountBySizePerCtu[3] == 16u);
-    TEST_CHECK(bc.maxTuCallsPerCtu == 96u);
-    TEST_CHECK(bc.maxTuSamplesPerCtu == 36864ull); // 16*1024 + 80*256
+               bc.tuCountBySize[2] == expectedChromaTu16 && bc.tuCountBySize[3] == 16u);
+    TEST_CHECK(bc.maxTuCountBySizePerCtu[2] == expectedChromaTu16 && bc.maxTuCountBySizePerCtu[3] == 16u);
+    TEST_CHECK(bc.maxTuCallsPerCtu == 16u + expectedChromaTu16);
+    TEST_CHECK(bc.maxTuSamplesPerCtu == 16384ull + static_cast<uint64_t>(expectedChromaTu16) * 256ull);
+    TEST_CHECK(bc.chromaSadSamples == expectedChromaSad && bc.maxChromaSadSamplesPerCtu == expectedChromaSad);
     TEST_CHECK(bc.cabacEstCalls == 0u && bc.cabacEstBitCalls == 0u);
     checkTuIdentities(bc);
   }
@@ -184,8 +192,18 @@ void testBenchCountersExactGeometry()
     TEST_CHECK(bc.rmdCalls == 341u && bc.maxRmdCallsPerCtu == 341u);
     TEST_CHECK(bc.satdSamples == 716800ull && bc.maxSatdSamplesPerCtu == 716800ull);
     TEST_CHECK(bc.tuCountBySize[3] == 16u);
-    TEST_CHECK(bc.tuCountBySize[2] == 112u);
-    TEST_CHECK(bc.tuCountBySize[1] == 352u);
+#ifdef EDABK_RMD_RECON_REF
+    constexpr uint32_t expectedTu16      = 32u + 16u * static_cast<uint32_t>(IntraRdoSearch::kChromaSadKeepCount);
+    constexpr uint32_t expectedTu8       = 192u + 32u * static_cast<uint32_t>(IntraRdoSearch::kChromaSadKeepCount);
+    constexpr uint64_t expectedChromaSad = 24576ull; // 4 modes * 2 chroma * (1*32*32 + 4*16*16 + 16*8*8)
+#else
+    constexpr uint32_t expectedTu16      = 112u;
+    constexpr uint32_t expectedTu8       = 352u;
+    constexpr uint64_t expectedChromaSad = 0ull;
+#endif
+    TEST_CHECK(bc.tuCountBySize[2] == expectedTu16);
+    TEST_CHECK(bc.tuCountBySize[1] == expectedTu8);
+    TEST_CHECK(bc.chromaSadSamples == expectedChromaSad && bc.maxChromaSadSamplesPerCtu == expectedChromaSad);
     TEST_CHECK(bc.tuCountBySize[0] <= 1536u);
     TEST_CHECK(bc.tuCalls <= 2016u && bc.maxTuCallsPerCtu <= 2016u);
     TEST_CHECK(bc.tuSamples <= 92160ull && bc.maxTuSamplesPerCtu <= 92160ull);
@@ -1835,6 +1853,155 @@ void testHardeningBoundsChroma400AndChromaTsCausality()
   }
 }
 
+void testChromaSadEquivalenceAndTies()
+{
+  auto getAllowed = [](UInt lumaMode, UInt outList[NUM_CHROMA_MODE])
+  {
+    outList[0] = PLANAR_IDX;
+    outList[1] = VER_IDX;
+    outList[2] = HOR_IDX;
+    outList[3] = DC_IDX;
+    outList[4] = DM_CHROMA_IDX;
+    for (Int i = 0; i < NUM_CHROMA_MODE - 1; ++i)
+    {
+      if (lumaMode == outList[i])
+      {
+        outList[i] = 34u;
+        break;
+      }
+    }
+  };
+
+  auto checkPattern = [&](UInt lumaMode, Int keepTotal, const uint32_t sad5[NUM_CHROMA_MODE])
+  {
+    UInt allowed[NUM_CHROMA_MODE]{};
+    getAllowed(lumaMode, allowed);
+    uint32_t sad4[4]{};
+    for (Int i = 0; i < 4; ++i)
+    {
+      const UInt target = allowed[i];
+      for (Int j = 0; j < NUM_CHROMA_MODE; ++j)
+      {
+        if (IntraRdoSearch::kChromaParallelFixed5[static_cast<size_t>(j)] == target)
+        {
+          sad4[i] = sad5[j];
+          break;
+        }
+      }
+    }
+    UInt      out4[NUM_CHROMA_MODE]{};
+    UInt      out5[NUM_CHROMA_MODE]{};
+    const Int n4 = IntraRdoSearch::selectChromaModesFromSad4(allowed, sad4, keepTotal, out4);
+    const Int n5 = IntraRdoSearch::selectChromaModesFromSad5(lumaMode, sad5, keepTotal, out5);
+    TEST_CHECK(n4 == keepTotal && n5 == keepTotal);
+    TEST_CHECK(out4[keepTotal - 1] == DM_CHROMA_IDX);
+    for (Int k = 0; k < keepTotal; ++k)
+    {
+      TEST_CHECK(out4[k] == out5[k]);
+    }
+    // Verify canonical order matches allowed[0..3] index order.
+    Int prevIdx = -1;
+    for (Int k = 0; k < keepTotal - 1; ++k)
+    {
+      Int curIdx = -1;
+      for (Int m = 0; m < 4; ++m)
+      {
+        if (allowed[m] == out4[k])
+        {
+          curIdx = m;
+          break;
+        }
+      }
+      TEST_CHECK(curIdx > prevIdx);
+      prevIdx = curIdx;
+    }
+  };
+
+  uint32_t rngState = 0x2320CAFEu;
+  auto nextRng = [&rngState]() -> uint32_t
+  {
+    rngState ^= rngState << 13u;
+    rngState ^= rngState >> 17u;
+    rngState ^= rngState << 5u;
+    return rngState & 0x3Fu;
+  };
+
+  const uint32_t patterns[12][NUM_CHROMA_MODE] = {
+    { 10, 10, 10, 10, 10 }, // all equal
+    { 10, 10, 20, 30, 40 }, // prefix tie
+    { 40, 30, 10, 10, 50 }, // suffix tie
+    { 50, 10, 10, 20, 10 }, // middle + mode34 tie
+    {  1,  2,  3,  4,  5 }, // strictly ascending
+    {  5,  4,  3,  2,  1 }, // strictly descending
+    { 20,  5, 20,  5,  5 }, // alternating tie
+    { 10, 20, 30, 40,  5 }, // mode34 uniquely lowest
+    { 10, 20, 10, 20, 10 }, // 3-way tie including mode34
+    { 15,  5,  5,  5, 15 }, // 3-way tie excluding mode0/34
+    {  0,  0,  0,  0,  0 }, // all zero
+    { nextRng(), nextRng(), nextRng(), nextRng(), nextRng() },
+  };
+
+  for (UInt lumaMode = 0u; lumaMode < 35u; ++lumaMode)
+  {
+    for (Int keepTotal : { 2, 3, 4 })
+    {
+      for (Int p = 0; p < 12; ++p)
+      {
+        checkPattern(lumaMode, keepTotal, patterns[p]);
+      }
+      for (Int r = 0; r < 8; ++r)
+      {
+        const uint32_t randSad[NUM_CHROMA_MODE] = {
+          nextRng() & 3u, nextRng() & 3u, nextRng() & 3u, nextRng() & 3u, nextRng() & 3u
+        };
+        checkPattern(lumaMode, keepTotal, randSad);
+      }
+    }
+  }
+
+  // Trigger live debug equivalence asserts on real 16x16/32x32/64x64 CUs across QP 0, 22, 32, 51.
+  auto runFastCheck = [](Int srcW, Int srcH, Int encW, Int encH, Int qp, uint32_t seed)
+  {
+    std::vector<Pel> y(static_cast<size_t>(srcW) * srcH);
+    std::vector<Pel> u(static_cast<size_t>(srcW / 2) * (srcH / 2));
+    std::vector<Pel> v(static_cast<size_t>(srcW / 2) * (srcH / 2));
+    uint32_t st = seed;
+    for (Pel& p : y) p = nextXorShiftByte(st);
+    for (Pel& p : u) p = static_cast<Pel>(64u + (nextXorShiftByte(st) & 127u));
+    for (Pel& p : v) p = static_cast<Pel>(64u + (nextXorShiftByte(st) & 127u));
+    const std::array<CPelBuf, MAX_NUM_COMPONENT> org = {
+      CPelBuf(y.data(), srcW, static_cast<UInt>(srcW), static_cast<UInt>(srcH)),
+      CPelBuf(u.data(), srcW / 2, static_cast<UInt>(srcW / 2), static_cast<UInt>(srcH / 2)),
+      CPelBuf(v.data(), srcW / 2, static_cast<UInt>(srcW / 2), static_cast<UInt>(srcH / 2)),
+    };
+    EncCfg cfg;
+    cfg.mode              = EncMode::Fast;
+    cfg.sourceWidth       = encW;
+    cfg.sourceHeight      = encH;
+    cfg.confWinRight      = encW - srcW;
+    cfg.confWinBottom     = encH - srcH;
+    cfg.framesToBeEncoded = 1;
+    cfg.qp                = qp;
+    cfg.useSAO            = true;
+    EncLib enc;
+    std::string errMsg;
+    TEST_CHECK(enc.init(cfg, &errMsg));
+    std::vector<NalUnitPacket> au;
+    Picture                    rec;
+    EncFrameStats              stats;
+    enc.encodePicture(0, org, au, rec, &stats);
+    TEST_CHECK(!au.empty() && stats.bits > 0u);
+    enc.destroy();
+  };
+
+  for (Int qp : { 0, 22, 32, 51 })
+  {
+    runFastCheck(64, 64, 64, 64, qp, static_cast<uint32_t>(1100 + qp));
+    runFastCheck(128, 128, 128, 128, qp, static_cast<uint32_t>(2200 + qp));
+    runFastCheck(130, 98, 136, 104, qp, static_cast<uint32_t>(3300 + qp));
+  }
+}
+
 } // namespace
 
 void runOptimizationAndSafetyTests()
@@ -1845,6 +2012,7 @@ void runOptimizationAndSafetyTests()
   testParallelRdoqModesAndTsGating();
   testWorstCaseBinByteSafetyValve();
   testHardeningBoundsChroma400AndChromaTsCausality();
+  testChromaSadEquivalenceAndTies();
 #ifdef EDABK_ENABLE_BENCH_COUNTERS
   testBenchCountersExactGeometry();
   testBenchCountersCabacAndTileImbalance();

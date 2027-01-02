@@ -65,6 +65,19 @@ public:
     std::array<uint8_t, kMaxPreAnalysisPus>                                             puFlags{};
     std::array<uint8_t, kMaxEdgePruneCus>                                               skipCuSplitByEdge{};
     std::array<uint8_t, kMaxTs4x4Blocks>                                                allowTs4x4{};
+#ifdef EDABK_RMD_RECON_REF
+    uint64_t                                                                            skipCu8NxNMask = 0ull;
+
+    static constexpr uint32_t cu8SlotIndex(uint32_t lx, uint32_t ly)
+    {
+      return ((ly >> 3u) << 3u) | (lx >> 3u);
+    }
+
+    bool shouldSkipCu8NxN(uint32_t lx, uint32_t ly) const
+    {
+      return ((skipCu8NxNMask >> cu8SlotIndex(lx, ly)) & 1ull) != 0ull;
+    }
+#endif
 
     static constexpr uint32_t ts4x4SlotIndex(uint32_t lx, uint32_t ly)
     {
@@ -107,6 +120,10 @@ public:
   void recordUsage() const;
 #endif
 
+#ifdef EDABK_RMD_RECON_REF
+  bool hasAllowTs4x4InBlock(uint32_t lx, uint32_t ly, uint32_t blockSize) const;
+#endif
+
   // With EDABK_RMD_RECON_REF OFF, late MPMs use the same original luma as the seven base modes.
   void initOrigIntraPattern(uint32_t lx, uint32_t ly, uint32_t puWidth, uint32_t puHeight,
                             Int bitDepth, bool useStrongIntraSmoothing, IntraPredictionScratch& scratch) const;
@@ -114,6 +131,18 @@ public:
 private:
   void computeCtuEdgeMaps(uint32_t clipW, uint32_t clipH);
   void computeCtuTsFlags(uint32_t clipW, uint32_t clipH);
+#ifdef EDABK_RMD_RECON_REF
+  struct Cu8GradAniso
+  {
+    uint32_t maxM4 = 0u;
+    uint32_t m8    = 0u;
+    uint32_t d8    = 0u;
+    uint32_t ah8   = 0u;
+    uint32_t ad8   = 0u;
+    uint32_t sg8   = 0u;
+  };
+  Cu8GradAniso computeCu8Aniso(uint32_t lx, uint32_t ly) const;
+#endif
   void computeBlockEdgeMetrics(uint32_t lx,
                                uint32_t ly,
                                uint32_t blockSize,

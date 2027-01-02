@@ -36,6 +36,9 @@ struct BenchCounters
   uint64_t lateSatdSamples           = 0;
   uint64_t curCtuLateSatdSamples     = 0;
   uint64_t maxLateSatdSamplesPerCtu  = 0;
+  uint64_t chromaSadSamples          = 0;
+  uint64_t curCtuChromaSadSamples    = 0;
+  uint64_t maxChromaSadSamplesPerCtu = 0;
   uint64_t preAnalysisPus            = 0;
   uint64_t usedPreAnalysisPus        = 0;
   uint64_t wastedSatdSamples         = 0;
@@ -97,6 +100,9 @@ struct BenchCounters
     lateSatdSamples            = 0;
     curCtuLateSatdSamples      = 0;
     maxLateSatdSamplesPerCtu   = 0;
+    chromaSadSamples           = 0;
+    curCtuChromaSadSamples     = 0;
+    maxChromaSadSamplesPerCtu  = 0;
     preAnalysisPus             = 0;
     usedPreAnalysisPus         = 0;
     wastedSatdSamples          = 0;
@@ -155,6 +161,7 @@ struct BenchCounters
     curCtuSatdSamples       = 0;
     curCtuStage1SatdSamples = 0;
     curCtuLateSatdSamples   = 0;
+    curCtuChromaSadSamples  = 0;
     curCtuTuSamples         = 0;
     for (int i = 0; i < 4; ++i)
     {
@@ -258,6 +265,17 @@ struct BenchCounters
     addSatdSamples(width, height);
   }
 
+  void addChromaSadSamples(uint32_t width, uint32_t height)
+  {
+    const uint64_t samples = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    chromaSadSamples += samples;
+    curCtuChromaSadSamples += samples;
+    if (curCtuChromaSadSamples > maxChromaSadSamplesPerCtu)
+    {
+      maxChromaSadSamplesPerCtu = curCtuChromaSadSamples;
+    }
+  }
+
   void recordPreAnalysisUsage(uint32_t prePus, uint32_t usedPus, uint64_t wastedSatd)
   {
     preAnalysisPus += prePus;
@@ -359,6 +377,7 @@ struct BenchCounters
 #define EDABK_BENCH_ADD_SATD_SAMPLES(w, h)         (BenchCounters::instance().addSatdSamples((w), (h)))
 #define EDABK_BENCH_ADD_STAGE1_SATD_SAMPLES(w, h)  (BenchCounters::instance().addStage1SatdSamples((w), (h)))
 #define EDABK_BENCH_ADD_LATE_SATD_SAMPLES(w, h)    (BenchCounters::instance().addLateSatdSamples((w), (h)))
+#define EDABK_BENCH_ADD_CHROMA_SAD_SAMPLES(w, h)   (BenchCounters::instance().addChromaSadSamples((w), (h)))
 #define EDABK_BENCH_RECORD_PRE_USAGE(p, u, w)      (BenchCounters::instance().recordPreAnalysisUsage((p), (u), (w)))
 #define EDABK_BENCH_RECORD_STAGE2_MPM0(hit)        (BenchCounters::instance().recordStage2Mpm0((hit)))
 #define EDABK_BENCH_BEGIN_CABAC_CTU(tileIdx)       (BenchCounters::instance().beginCabacCtu((tileIdx)))
@@ -379,6 +398,7 @@ struct BenchCounters
 #define EDABK_BENCH_ADD_SATD_SAMPLES(w, h)         ((void)0)
 #define EDABK_BENCH_ADD_STAGE1_SATD_SAMPLES(w, h)  ((void)0)
 #define EDABK_BENCH_ADD_LATE_SATD_SAMPLES(w, h)    ((void)0)
+#define EDABK_BENCH_ADD_CHROMA_SAD_SAMPLES(w, h)   ((void)0)
 #define EDABK_BENCH_RECORD_PRE_USAGE(p, u, w)      ((void)0)
 #define EDABK_BENCH_RECORD_STAGE2_MPM0(hit)        ((void)0)
 #define EDABK_BENCH_BEGIN_CABAC_CTU(tileIdx)       ((void)0)

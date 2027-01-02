@@ -186,6 +186,21 @@ public:
     const std::array<uint8_t, IntraPreAnalysis::kPreAnalysisAngModes>& angles,
     const Int mpm[NUM_MOST_PROBABLE_MODES], UInt outModes[kMaxGradientRmdCandidates]);
 
+  /// Number of chroma modes evaluated in closed-loop RDO for CU >= 16x16 when EDABK_RMD_RECON_REF is enabled
+  /// (DM mode plus the two lowest-SAD non-DM modes).
+  static constexpr Int kChromaSadKeepCount = 3;
+  static constexpr std::array<UInt, NUM_CHROMA_MODE> kChromaParallelFixed5 = {
+    PLANAR_IDX, VER_IDX, HOR_IDX, DC_IDX, 34u
+  };
+  static Int selectChromaModesFromSad4(const UInt     uiModeList[NUM_CHROMA_MODE],
+                                       const uint32_t sad4[4],
+                                       Int            keepTotal,
+                                       UInt           outModes[NUM_CHROMA_MODE]);
+  static Int selectChromaModesFromSad5(UInt           lumaMode,
+                                       const uint32_t sad5[NUM_CHROMA_MODE],
+                                       Int            keepTotal,
+                                       UInt           outModes[NUM_CHROMA_MODE]);
+
 private:
   void buildDeterministicRqtDepth1(const Area& cuArea, PartSize partSize, UInt tuLog2Max);
 
